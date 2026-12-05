@@ -217,8 +217,16 @@ def api_artist(channel_id: str) -> dict[str, Any]:
 
 
 @app.get("/api/radio/{video_id}")
-def api_radio(video_id: str, limit: int = Query(18)) -> dict[str, Any]:
+def api_radio(
+    video_id: str,
+    limit: int = Query(18),
+    mode: str = Query("radio"),
+    title: str = Query(""),
+    artist: str = Query(""),
+) -> dict[str, Any]:
     try:
+        if mode == "hybrid":
+            return {"tracks": ytm_service.get_hybrid_radio(video_id, title=title, artist=artist, limit=limit)}
         return {"tracks": ytm_service.get_radio_tracks(video_id, limit=limit)}
     except Exception as exc:
         return {"tracks": [], "error": str(exc)}
@@ -270,6 +278,12 @@ def api_lyrics_override(body: LyricsOverrideBody) -> dict[str, Any]:
         offset=body.offset,
     )
     return {"ok": True, "saved": saved}
+
+
+@app.delete("/api/lyrics/override/{track_id}")
+def api_lyrics_override_delete(track_id: str) -> dict[str, Any]:
+    removed = lyrics_service.clear_override(track_id)
+    return {"ok": True, "removed": removed}
 
 
 @app.post("/api/prefetch")

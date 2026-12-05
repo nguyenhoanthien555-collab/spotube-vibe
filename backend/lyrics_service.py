@@ -165,11 +165,18 @@ def build_query_variants(title: str, artist: str) -> list[tuple[str, str]]:
                 add(part, p_art)
             add(part, "")
 
+    # 4.5 Unaccented normalized variant (catches LRCLib/NetEase uploads stripped of Vietnamese diacritics)
+    unacc = _fold(clean_norm).strip()
+    if unacc and unacc != clean_norm.lower():
+        if not generic_ch:
+            add(unacc, _fold(p_art).strip())
+        add(unacc, "")
+
     # 5. Fallback with raw channel artist if we skipped it earlier
     if generic_ch and p_art:
         add(clean_norm, p_art)
 
-    return variants[:6]
+    return variants[:7]
 
 
 def score_candidate(
@@ -322,6 +329,17 @@ class LyricsService:
                     self._cache.pop(k, None)
             return cur
 
+    def clear_override(self, track_id: str) -> bool:
+        with self._lock:
+            removed = track_id in self._overrides
+            self._overrides.pop(track_id, None)
+            if removed:
+                self._save_overrides()
+            for k in list(self._cache.keys()):
+                if k.startswith(f"id:{track_id}|"):
+                    self._cache.pop(k, None)
+            return removed
+
     def fetch(self, title: str, artist: str, duration: int = 0, track_id: str = "") -> dict[str, Any]:
         saved_offset = 0.0
         if track_id:
@@ -364,7 +382,8 @@ class LyricsService:
             if exact:
                 sc = score_candidate(exact, title, clean, artist, duration)
                 exact["score"] = sc
-                if sc >= 85.0 and exact["hasSynced"]:
+                dur_ok = duration <= 20 or int(exact.get("duration") or 0) <= 20 or abs(duration - int(exact.get("duration") or 0)) <= 6
+                if sc >= 85.0 and exact["hasSynced"] and dur_ok:
                     return {
                         "synced": exact["synced"],
                         "plain": exact["plain"],
@@ -375,7 +394,7 @@ class LyricsService:
                     }
                 candidates.append(exact)
 
-        # 2. Search LRCLib across smart cleaned variants until we get a high-confidence synced hit
+        # 2. Search LRCLib across smart cleaned variants until we get a high-confidence tight-duration synced hit
         for t_var, a_var in variants:
             q = f"{t_var} {a_var}".strip()
             items = self._lrclib_search_list(q, duration, limit=6)
@@ -386,23 +405,45 @@ class LyricsService:
             if best_so_far >= 88.0:
                 break
 
-        # 3. If LRCLib didn't yield a strong synced match, query NetEase (with the SAME strict scorer!)
+        # 3. Query NetEase + YTMusic Official Timed Lyrics (Musixmatch/LyricFind via _ytm_public)
         best_lrc_synced = max((c["score"] for c in candidates if c["hasSynced"]), default=-100.0)
-        if best_lrc_synced < 78.0:
+        if best_lrc_synced < 82.0:
             for t_var, a_var in variants[:2]:
                 q = f"{t_var} {a_var}".strip()
                 ne_items = self._netease_search_list(q, limit=4)
                 for it in ne_items:
                     it["score"] = score_candidate(it, title, clean, artist, duration)
                     candidates.append(it)
-                if max((c["score"] for c in candidates if c["hasSynced"]), default=-100.0) >= 85.0:
+                if max((c["score"] for c in candidates if c["hasSynced"]), default=-100.0) >= 88.0:
                     break
+
+        if track_id and not track_id.startswith("local::") and self._ytm is not None:
+            best_now = max((c["score"] for c in candidates if c["hasSynced"]), default=-100.0)
+            if best_now < 86.0:
+                ytm_timed = self._ytmusic_timed_or_plain(track_id, clean, p_art, duration)
+                if ytm_timed:
+                    ytm_timed["score"] = float(ytm_timed.get("score") or 92.0)
+                    candidates.append(ytm_timed)
 
         # Pick best candidate above strict acceptance threshold (synced preferred among valid matches)
         valid_synced = [c for c in candidates if c["hasSynced"] and c["score"] >= MIN_ACCEPT_SCORE]
         if valid_synced:
             valid_synced.sort(key=lambda x: x["score"], reverse=True)
             best = valid_synced[0]
+            b_dur = int(best.get("duration") or 0)
+            tight_dur = duration <= 20 or b_dur <= 20 or abs(duration - b_dur) <= 6
+            # If DB match duration differs >6s (e.g. MV with 10s intro vs Audio track), prefer direct YouTube CC on track_id!
+            if not tight_dur and track_id and not track_id.startswith("local::"):
+                direct_cc = self._extract_yt_json3_subs(track_id)
+                if direct_cc:
+                    return {
+                        "synced": direct_cc,
+                        "plain": "\n".join(ln["text"] for ln in direct_cc),
+                        "source": "YouTube CC",
+                        "matchedTitle": clean,
+                        "matchedArtist": p_art,
+                        "score": 93.0,
+                    }
             return {
                 "synced": best["synced"],
                 "plain": best["plain"],
@@ -411,6 +452,12 @@ class LyricsService:
                 "matchedArtist": best["artist"],
                 "score": best["score"],
             }
+
+        # 4. YouTube Official Video / Track Manual Timed Subtitles (YouTube CC)
+        if track_id and not track_id.startswith("local::"):
+            yt_cc = self._youtube_timed_subtitles(track_id, clean, p_art)
+            if yt_cc and yt_cc["synced"]:
+                return yt_cc
 
         valid_plain = [c for c in candidates if c["plain"] and c["score"] >= MIN_ACCEPT_SCORE]
         if valid_plain:
@@ -425,37 +472,67 @@ class LyricsService:
                 "score": best["score"],
             }
 
-        # 4. YouTube Official Video / Track Manual Timed Subtitles (YouTube CC)
-        #    Unlocks Day-1 synced lyrics for brand-new releases (e.g. SUPERCAR - Sơn Tùng M-TP)!
-        if track_id and not track_id.startswith("local::"):
-            yt_cc = self._youtube_timed_subtitles(track_id, clean, p_art)
-            if yt_cc and yt_cc["synced"]:
-                return yt_cc
-
-        # 5. Official YouTube Music plain lyrics (exact videoId -> zero false-match risk!)
-        if track_id and not track_id.startswith("local::") and self._ytm is not None:
-            ytm_res = self._ytmusic_plain(track_id)
-            if ytm_res:
-                return ytm_res
-
         return {"synced": [], "plain": "", "source": "none", "score": 0.0}
 
+    def _parse_vtt_subs(self, vtt_text: str) -> list[dict[str, Any]]:
+        lines: list[dict[str, Any]] = []
+        ts_re = re.compile(r"(?:(\d{1,2}):)?(\d{1,2}):(\d{2})[\.,](\d{3})\s*-->")
+        cur_time: float | None = None
+        buf: list[str] = []
+        for raw in (vtt_text or "").splitlines():
+            s = raw.strip()
+            m = ts_re.search(s)
+            if m:
+                if cur_time is not None and buf:
+                    txt = re.sub(r"<[^>]+>", "", " ".join(buf)).strip()
+                    txt = re.sub(r"\s+", " ", txt)
+                    if txt and not _CREDIT_LINE.match(txt):
+                        lines.append({"time": round(cur_time, 3), "text": txt})
+                hrs = int(m.group(1) or 0)
+                mins = int(m.group(2))
+                secs = int(m.group(3))
+                ms = int(m.group(4))
+                cur_time = hrs * 3600 + mins * 60 + secs + ms / 1000.0
+                buf = []
+            elif not s:
+                if cur_time is not None and buf:
+                    txt = re.sub(r"<[^>]+>", "", " ".join(buf)).strip()
+                    txt = re.sub(r"\s+", " ", txt)
+                    if txt and not _CREDIT_LINE.match(txt):
+                        lines.append({"time": round(cur_time, 3), "text": txt})
+                cur_time = None
+                buf = []
+            elif cur_time is not None and not s.isdigit() and not s.startswith("WEBVTT"):
+                buf.append(s)
+        if cur_time is not None and buf:
+            txt = re.sub(r"<[^>]+>", "", " ".join(buf)).strip()
+            if txt and not _CREDIT_LINE.match(txt):
+                lines.append({"time": round(cur_time, 3), "text": txt})
+        return lines if len(lines) >= 6 else []
+
     def _extract_yt_json3_subs(self, video_id: str) -> list[dict[str, Any]]:
-        opts = {
-            "quiet": True,
-            "no_warnings": True,
-            "skip_download": True,
-            "writesubtitles": True,
-            "socket_timeout": 7,
-            "extractor_args": {"youtube": {"player_client": ["android_music"]}},
-        }
+        subs: dict[str, Any] = {}
+        for client_args in ({"youtube": {"player_client": ["android_music"]}}, None):
+            opts: dict[str, Any] = {
+                "quiet": True,
+                "no_warnings": True,
+                "skip_download": True,
+                "writesubtitles": True,
+                "socket_timeout": 6,
+            }
+            if client_args:
+                opts["extractor_args"] = client_args
+            try:
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
+                subs = (info or {}).get("subtitles") or {}
+                if subs:
+                    break
+            except Exception:
+                continue
+        if not subs:
+            return []
         try:
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
-            subs = info.get("subtitles") or {}
-            if not subs:
-                return []
-            # Preferred subtitle languages order (skip live_chat)
             lang_order = ["vi", "vi-VN", "en", "en-US", "ja", "ko", "zh", "zh-Hans"]
             chosen_list = None
             for lang in lang_order:
@@ -470,19 +547,24 @@ class LyricsService:
             if not chosen_list:
                 return []
             json3_entry = next((f for f in chosen_list if f.get("ext") == "json3"), None)
-            if not json3_entry or not json3_entry.get("url"):
-                return []
-            data = self._http.get(json3_entry["url"], timeout=6).json()
-            lines: list[dict[str, Any]] = []
-            for ev in data.get("events") or []:
-                segs = ev.get("segs") or []
-                txt = "".join(s.get("utf8", "") for s in segs).replace("\n", " ").strip()
-                txt = re.sub(r"\s+", " ", txt)
-                if txt and not _CREDIT_LINE.match(txt):
-                    lines.append({"time": round((ev.get("tStartMs") or 0) / 1000.0, 3), "text": txt})
-            return lines if len(lines) >= 6 else []
+            if json3_entry and json3_entry.get("url"):
+                data = self._http.get(json3_entry["url"], timeout=6).json()
+                lines: list[dict[str, Any]] = []
+                for ev in data.get("events") or []:
+                    segs = ev.get("segs") or []
+                    txt = "".join(s.get("utf8", "") for s in segs).replace("\n", " ").strip()
+                    txt = re.sub(r"\s+", " ", txt)
+                    if txt and not _CREDIT_LINE.match(txt):
+                        lines.append({"time": round((ev.get("tStartMs") or 0) / 1000.0, 3), "text": txt})
+                if len(lines) >= 6:
+                    return lines
+            vtt_entry = next((f for f in chosen_list if f.get("ext") == "vtt"), None)
+            if vtt_entry and vtt_entry.get("url"):
+                vtt_txt = self._http.get(vtt_entry["url"], timeout=6).text
+                return self._parse_vtt_subs(vtt_txt)
         except Exception:
-            return []
+            pass
+        return []
 
     def _youtube_timed_subtitles(self, track_id: str, clean_title: str, p_art: str) -> dict[str, Any] | None:
         # Try direct video first
@@ -652,16 +734,96 @@ class LyricsService:
             pass
         return out
 
-    def _ytmusic_plain(self, video_id: str) -> dict[str, Any] | None:
+    def _pull_ytm_public_lyrics(self, vid: str, match_title: str = "", match_artist: str = "", dur: int = 0) -> dict[str, Any] | None:
+        if self._ytm is None:
+            return None
+        pub = getattr(self._ytm, "_ytm_public", None) or self._ytm._client()
         try:
-            wp = self._ytm._client().get_watch_playlist(videoId=video_id, limit=1)
+            wp = pub.get_watch_playlist(videoId=vid, limit=1)
             lbid = (wp or {}).get("lyrics")
             if not lbid:
                 return None
-            ld = self._ytm._client().get_lyrics(lbid, timestamps=False)
-            txt = (ld or {}).get("lyrics")
-            if isinstance(txt, str) and txt.strip():
-                return {"synced": [], "plain": txt.strip(), "source": "YTMusic"}
+            try:
+                ld = pub.get_lyrics(lbid, timestamps=True)
+            except Exception:
+                ld = pub.get_lyrics(lbid, timestamps=False)
+            if not isinstance(ld, dict):
+                return None
+            raw_lyr = ld.get("lyrics")
+            if ld.get("hasTimestamps") and isinstance(raw_lyr, list):
+                synced: list[dict[str, Any]] = []
+                for ln in raw_lyr:
+                    txt = (getattr(ln, "text", None) or (ln.get("text") if isinstance(ln, dict) else "") or "").strip()
+                    st_ms = getattr(ln, "start_time", None) if not isinstance(ln, dict) else ln.get("start_time")
+                    if txt and st_ms is not None and not _CREDIT_LINE.match(txt):
+                        synced.append({"time": round(float(st_ms) / 1000.0, 3), "text": txt})
+                if len(synced) >= 4:
+                    src_note = str(ld.get("source") or "")
+                    src_lbl = "YTMusic (Musixmatch)" if "musixmatch" in src_note.lower() else "YTMusic Synced"
+                    return {
+                        "title": match_title,
+                        "artist": match_artist,
+                        "duration": dur,
+                        "hasSynced": True,
+                        "lineCount": len(synced),
+                        "source": src_lbl,
+                        "synced": synced,
+                        "plain": "\n".join(x["text"] for x in synced),
+                        "score": 91.0,
+                    }
+            if isinstance(raw_lyr, str) and raw_lyr.strip():
+                plain = raw_lyr.strip()
+                return {
+                    "title": match_title,
+                    "artist": match_artist,
+                    "duration": dur,
+                    "hasSynced": False,
+                    "lineCount": len(plain.splitlines()),
+                    "source": "YTMusic",
+                    "synced": [],
+                    "plain": plain,
+                    "score": 68.0,
+                }
+        except Exception:
+            pass
+        return None
+
+    def _ytmusic_timed_or_plain(
+        self,
+        video_id: str,
+        clean_title: str = "",
+        p_art: str = "",
+        track_duration: int = 0,
+    ) -> dict[str, Any] | None:
+        direct = self._pull_ytm_public_lyrics(video_id, clean_title, p_art, track_duration)
+        if direct:
+            return direct
+        if self._ytm is None or not clean_title:
+            return None
+        # Fallback: look up matching official YTM song (e.g. when playing an MV or upload) with strict <=6s duration check
+        pub = getattr(self._ytm, "_ytm_public", None) or self._ytm._client()
+        try:
+            q = f"{clean_title} {p_art}".strip()
+            items = pub.search(q, filter="songs", limit=4) or []
+            for it in items:
+                cid = it.get("videoId")
+                if not cid or cid == video_id:
+                    continue
+                ctitle = it.get("title") or ""
+                carts = ", ".join(a.get("name", "") for a in (it.get("artists") or []) if isinstance(a, dict) and a.get("name"))
+                cdur = int(it.get("duration_seconds") or 0)
+                if not cdur and isinstance(it.get("duration"), str) and ":" in it["duration"]:
+                    pts = it["duration"].split(":")
+                    if len(pts) == 2 and pts[0].isdigit() and pts[1].isdigit():
+                        cdur = int(pts[0]) * 60 + int(pts[1])
+                if track_duration > 20 and cdur > 20 and abs(track_duration - cdur) > 6:
+                    continue
+                pseudo = {"title": ctitle, "artist": carts, "duration": cdur, "hasSynced": True, "lineCount": 20}
+                if score_candidate(pseudo, clean_title, clean_title, p_art, track_duration) < 72.0:
+                    continue
+                hit = self._pull_ytm_public_lyrics(cid, ctitle, carts, cdur)
+                if hit:
+                    return hit
         except Exception:
             pass
         return None

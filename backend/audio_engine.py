@@ -294,13 +294,33 @@ class AudioEngine:
                 win_end = min(win_end, target_end)
             hdrs = dict(si.http_headers)
             hdrs["Range"] = f"bytes={offset}-{win_end}"
-            resp = self._http.get(si.url, headers=hdrs, stream=True, timeout=(6, 15))
-            if resp.status_code in (403, 410):
-                resp.close()
-                si = self.resolve_stream(si.video_id, force_refresh=True)
-                hdrs = dict(si.http_headers)
-                hdrs["Range"] = f"bytes={offset}-{win_end}"
-                resp = self._http.get(si.url, headers=hdrs, stream=True, timeout=(6, 15))
+            resp = None
+            for attempt in range(2):
+                try:
+                    resp = self._http.get(si.url, headers=hdrs, stream=True, timeout=(6, 15))
+                    if resp.status_code in (403, 410) and attempt == 0:
+                        resp.close()
+                        resp = None
+                        si = self.resolve_stream(si.video_id, force_refresh=True)
+                        hdrs = dict(si.http_headers)
+                        hdrs["Range"] = f"bytes={offset}-{win_end}"
+                        continue
+                    break
+                except requests.RequestException:
+                    if resp is not None:
+                        try:
+                            resp.close()
+                        except Exception:
+                            pass
+                        resp = None
+                    if attempt == 0:
+                        si = self.resolve_stream(si.video_id, force_refresh=True)
+                        hdrs = dict(si.http_headers)
+                        hdrs["Range"] = f"bytes={offset}-{win_end}"
+                    else:
+                        return
+            if resp is None:
+                break
             if resp.status_code == 416:
                 resp.close()
                 break

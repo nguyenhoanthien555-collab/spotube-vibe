@@ -1,6 +1,17 @@
 # Spotube Vibe — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
-- **Thời gian hoàn thành**: `2026-12-05 16:05 (+07:00)`
+- **Thời gian hoàn thành**: `2026-12-05 16:26 (+07:00)`
+
+### Hybrid Search Queue, Lyrics Sync Đa Nguồn & Đa Giao Diện Multi-Theme Studio (`v1.5.0` - `2026-12-05 16:26`):
+- **Hàng đợi Search thông minh (`ytm_service.get_hybrid_radio` + `playSearchTrackHybrid`)**:
+  - Khi bấm phát bài từ trang Search (ví dụ `"taivisao"`), phát ngay bài đó và tự trộn hàng đợi **Hybrid**: tối đa **4 bài khác của cùng tác giả** (`RPT MCK`: *Chìm Sâu*, *TAY TO*, *SODA*, *Anh Đã Ổn Hơn*) xen kẽ tự nhiên với các bài liên quan từ **nhiều nghệ sĩ khác** (*Hà Nội — Obito*, *Muốn anh đau — Winno*, *Quay Xe — Wxrdie*, *Bigcityboi — Binz*...), lọc sạch toàn bộ bản cover/remix/reup trùng tên bài vừa tìm.
+- **Mở rộng nguồn Lyrics & Đảm bảo Sync chuẩn (`backend/lyrics_service.py`)**:
+  - Bổ sung nguồn **`YTMusic Synced` (Musixmatch/LyricFind)** qua client công khai `_ytm_public.get_lyrics(..., timestamps=True)` (vượt lỗi HTTP 400 của `_ytm_auth`), hỗ trợ khớp cả video YouTube với bài chính thức trên YTM nếu thời lượng lệch `<= 6s`.
+  - Bổ sung truy vấn không dấu tiếng Việt vào `build_query_variants`, hỗ trợ fallback phụ đề `.vtt`, ưu tiên phụ đề **YouTube CC trực tiếp trên video** nếu nguồn DB lệch intro quá `6s` (đã verify `SUPERCAR` Audio `155s` bắt đầu `1.8s` từ NetEase vs MV `173s` bắt đầu `11.686s` từ YouTube CC).
+  - Xóa bản ghi override Trung Quốc bị lưu nhầm trước đây cho `L9igl6Q7LM4` (`SUPERCAR`) và bổ sung nút **`↻ Tìm lại`** (`DELETE /api/lyrics/override/{id}`) trong Now Playing.
+- **Đa chế độ giao diện (`Multi-Theme UI Studio`, mặc định vẫn là `Obsidian Dark`)**:
+  - Bổ sung **7 phong cách thiết kế**: `Obsidian Dark` (mặc định `#0b0b0d`), `Liquid Glass`, `Aurora & Mesh`, `Claymorphism 3D`, `Velvet Sunset`, `Neon Synthwave`, và `Frost Daylight`.
+  - Đổi theme tức thì không dừng nhạc qua nút Bảng màu ở góc trên hoặc gallery trực quan trong **Settings**, tự động lưu vào `data/state.json`.
 
 ### Tối ưu tốc độ Search, Cold-Start ngoài hàng đợi, mở rộng Home & Port Rust (`v1.4.0` - `2026-12-05 16:05`):
 - **Tăng tốc tìm kiếm (`ytm_service.search_youtube` + `app.js`)**: Đua song song HTTP keep-alive Innertube (`www.youtube.com/youtubei/v1/search`) với YTM `videos` + giảm debounce tìm kiếm còn `200ms`. Tìm `"biên giới long bình"` nguồn `YouTube (Mọi video/remix)` trả về **25 kết quả trong `1.12s`** trên UI thật.

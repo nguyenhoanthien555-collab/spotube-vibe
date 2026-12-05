@@ -115,11 +115,111 @@ const appState = {
   searchResults: [],
   homeSections: null,
   loadingRadio: false,
-  appVersion: "1.4.0",
+  theme: "obsidian",
+  appVersion: "1.5.0",
   updateInfo: null,
   updatingNow: false,
   lastUpdateCheckAt: 0,
 };
+
+const THEMES = [
+  {
+    id: "obsidian",
+    name: "Obsidian Dark",
+    shortName: "Obsidian",
+    desc: "Màu đen sâu mặc định, tối giản chuẩn studio",
+    swatch: "linear-gradient(135deg, #0b0b0d 0%, #1c1c24 100%)",
+    dot: "#22c55e",
+  },
+  {
+    id: "liquid-glass",
+    name: "Liquid Glass",
+    shortName: "Liquid Glass",
+    desc: "Kính lỏng trong suốt iOS/VisionOS, viền sáng specular",
+    swatch: "linear-gradient(135deg, #0b1a3d 0%, #38bdf8 55%, #818cf8 100%)",
+    dot: "#7dd3fc",
+  },
+  {
+    id: "aurora-mesh",
+    name: "Aurora & Mesh",
+    shortName: "Aurora",
+    desc: "Dải cực quang chuyển động mượt trên nền mesh đa sắc",
+    swatch: "linear-gradient(135deg, #064e3b 0%, #4f46e5 55%, #db2777 100%)",
+    dot: "#34d399",
+  },
+  {
+    id: "clay-soft3d",
+    name: "Claymorphism 3D",
+    shortName: "Clay 3D",
+    desc: "Đất sét nổi khối 3D mềm mại, sáng dịu & bóng 2 tầng",
+    swatch: "linear-gradient(135deg, #e5eaf4 0%, #c7d2fe 55%, #bbf7d0 100%)",
+    dot: "#4f46e5",
+  },
+  {
+    id: "velvet-sunset",
+    name: "Velvet Sunset",
+    shortName: "Velvet",
+    desc: "Không gian đĩa than ấm áp, rượu vang & hổ phách",
+    swatch: "linear-gradient(135deg, #270e18 0%, #9d174d 55%, #f59e0b 100%)",
+    dot: "#f59e0b",
+  },
+  {
+    id: "cyber-neon",
+    name: "Neon Synthwave",
+    shortName: "Synthwave",
+    desc: "Tối sâu tương phản cao, viền sáng cyan & magenta",
+    swatch: "linear-gradient(135deg, #060417 0%, #0891b2 55%, #d946ef 100%)",
+    dot: "#22d3ee",
+  },
+  {
+    id: "frost-light",
+    name: "Frost Daylight",
+    shortName: "Frost Light",
+    desc: "Kính mờ bạch kim sáng dịu tinh khiết cho ban ngày",
+    swatch: "linear-gradient(135deg, #f8fafc 0%, #e0f2fe 55%, #ede9fe 100%)",
+    dot: "#0f172a",
+  },
+];
+
+function applyTheme(themeId, persist = true) {
+  const found = THEMES.find((t) => t.id === themeId) || THEMES[0];
+  appState.theme = found.id;
+  if (found.id === "obsidian") {
+    document.documentElement.removeAttribute("data-theme");
+  } else {
+    document.documentElement.setAttribute("data-theme", found.id);
+  }
+  const lbl = $("#theme-quick-label");
+  if (lbl) lbl.textContent = found.shortName;
+  renderThemePopover();
+  if (appState.view === "settings") {
+    $$(".theme-card").forEach((el) => el.classList.toggle("active", el.dataset.themeId === found.id));
+  }
+  if (persist) scheduleSaveState();
+}
+
+function renderThemePopover() {
+  const pop = $("#theme-popover");
+  if (!pop) return;
+  pop.innerHTML = THEMES.map((t) => `
+    <button class="theme-pop-item ${appState.theme === t.id ? "active" : ""}" data-theme-id="${t.id}">
+      <span class="theme-swatch" style="background:${t.swatch}"></span>
+      <span class="theme-pop-meta">
+        <div class="theme-pop-name">${esc(t.name)}</div>
+        <div class="theme-pop-sub">${esc(t.desc)}</div>
+      </span>
+    </button>
+  `).join("");
+  pop.querySelectorAll(".theme-pop-item").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      applyTheme(btn.dataset.themeId, true);
+      pop.style.display = "none";
+      const found = THEMES.find((x) => x.id === btn.dataset.themeId);
+      if (found) toast(`Giao diện: ${found.name}`);
+    });
+  });
+}
 
 let saveStateTimer = null;
 function scheduleSaveState() {
@@ -137,6 +237,7 @@ function scheduleSaveState() {
         repeat: appState.repeat,
         endlessPlayback: appState.endlessPlayback,
         prefetchCount: appState.prefetchCount,
+        theme: appState.theme,
         likedIds: Array.from(appState.likedIds),
       }),
     }).catch(() => {});
@@ -732,6 +833,35 @@ function playTracksList(tracks, startIndex = 0) {
   renderQueueIfOpen();
 }
 
+async function playSearchTrackHybrid(track) {
+  if (!track) return;
+  appState.queue = [{ ...track }];
+  player.standbyTrackId = null;
+  player.loadAndPlay(0, { autoplay: true });
+  renderQueueIfOpen();
+
+  if (track.source === "local" || String(track.id).startsWith("local::")) return;
+  const myToken = player.playToken;
+  try {
+    const q = new URLSearchParams({
+      mode: "hybrid",
+      limit: "18",
+      title: track.title || "",
+      artist: track.artist || "",
+    });
+    const data = await api(`/api/radio/${encodeURIComponent(track.id)}?${q.toString()}`);
+    if (player.playToken !== myToken) return;
+    const seen = new Set(appState.queue.map((t) => t.id));
+    const fresh = (data.tracks || []).filter((t) => t && t.id && !seen.has(t.id));
+    if (fresh.length) {
+      appState.queue.push(...fresh);
+      scheduleSaveState();
+      renderQueueIfOpen();
+      player.triggerUpcomingPrefetch();
+    }
+  } catch {}
+}
+
 function addTrackToQueue(track, playNext = false) {
   if (!track) return;
   if (!appState.queue.length) {
@@ -827,6 +957,7 @@ function renderNowPlayingView() {
               <span id="lyric-offset-val" title="Bấm để đặt về 0.0s">${off >= 0 ? "+" : ""}${off.toFixed(1)}s</span>
               <button id="btn-off-plus">+</button>
             </div>` : ""}
+          <button class="chip-btn" id="btn-lyric-refresh" title="Xóa cache/ghi đè cũ & tìm lại lời tự động">↻ Tìm lại</button>
           <button class="chip-btn" id="btn-lyric-search-open" title="Tìm & chọn lời Synced thủ công từ LRCLib / NetEase">🔍 Tìm lời</button>
         </div>
       </div>
@@ -857,6 +988,15 @@ function renderNowPlayingView() {
   $("#btn-off-minus")?.addEventListener("click", () => adjustLyricsOffset(-0.5));
   $("#btn-off-plus")?.addEventListener("click", () => adjustLyricsOffset(0.5));
   $("#lyric-offset-val")?.addEventListener("click", () => adjustLyricsOffset(0));
+  $("#btn-lyric-refresh")?.addEventListener("click", async () => {
+    const cur = appState.queue[appState.currentIndex];
+    if (!cur) return;
+    toast("Đang tìm lại lời đồng bộ mới nhất...");
+    try { await fetch(`/api/lyrics/override/${encodeURIComponent(cur.id)}`, { method: "DELETE" }); } catch {}
+    appState.lyricsTrackId = null;
+    appState.lyricsMode = "synced";
+    fetchLyricsFor(cur);
+  });
   $("#btn-lyric-search-open")?.addEventListener("click", () => {
     appState.lyricsMode = appState.lyricsMode === "search" ? "synced" : "search";
     renderLyricsPanel();
@@ -1219,7 +1359,7 @@ function renderSearchResults() {
     return;
   }
   if (appState.searchFilter === "songs" || appState.searchFilter === "youtube" || (items[0] && items[0].kind === "track")) {
-    renderTrackTable(box, items);
+    renderTrackTable(box, items, { hybridRadio: true });
   } else {
     box.innerHTML = `<div class="media-shelf">${items.map((it, idx) => `
       <div class="media-tile" data-sidx="${idx}">
@@ -1391,10 +1531,27 @@ function renderSettingsView() {
     <div class="view-header">
       <div>
         <h1 class="view-title">Settings</h1>
-        <p class="view-subtitle">Tài khoản YouTube Music, engine chuyển bài tức thì & cache</p>
+        <p class="view-subtitle">Giao diện (Themes), tài khoản YouTube Music, engine & cache</p>
       </div>
     </div>
     <div class="settings-grid">
+      <div class="setting-panel">
+        <h3>Giao diện & Chất liệu UI (Multi-Theme Studio)</h3>
+        <div class="setting-desc">Chọn phong cách hiển thị — đổi tức thì không dừng nhạc (Mặc định: Obsidian Dark)</div>
+        <div class="theme-gallery">
+          ${THEMES.map((t) => `
+            <button class="theme-card ${appState.theme === t.id ? "active" : ""}" data-theme-id="${t.id}">
+              <div class="theme-preview-box" style="background:${t.swatch}">
+                <div class="theme-preview-pill"></div>
+                <div class="theme-preview-dot" style="background:${t.dot}"></div>
+              </div>
+              <div class="theme-card-title">${esc(t.name)}</div>
+              <div class="theme-card-desc">${esc(t.desc)}</div>
+            </button>
+          `).join("")}
+        </div>
+      </div>
+
       <div class="setting-panel">
         <h3>Tài khoản YouTube Music</h3>
         <div class="setting-row">
@@ -1477,6 +1634,14 @@ function renderSettingsView() {
         </div>
       </div>
     </div>`;
+
+  $$(".theme-card[data-theme-id]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      applyTheme(btn.dataset.themeId, true);
+      const found = THEMES.find((x) => x.id === btn.dataset.themeId);
+      if (found) toast(`Đã chuyển giao diện: ${found.name}`);
+    });
+  });
 
   $("#btn-ytm-login")?.addEventListener("click", () => openYouTubeLogin(appState.authenticated));
   $("#btn-ytm-logout")?.addEventListener("click", async () => {
@@ -1632,7 +1797,7 @@ function updateUpdatePill() {
 }
 
 /* --- SHARED TRACK TABLE --- */
-function renderTrackTable(container, tracks) {
+function renderTrackTable(container, tracks, opts = {}) {
   const curId = appState.queue[appState.currentIndex]?.id;
   container.innerHTML = `<div class="track-table">${tracks.map((tr, i) => `
     <div class="track-row ${tr.id === curId ? "playing" : ""}" data-tidx="${i}" data-tid="${esc(tr.id)}">
@@ -1669,7 +1834,11 @@ function renderTrackTable(container, tracks) {
         triggerDownload(tr);
         return;
       }
-      playTracksList(tracks, idx);
+      if (opts.hybridRadio) {
+        playSearchTrackHybrid(tr);
+      } else {
+        playTracksList(tracks, idx);
+      }
     });
   });
   // Pre-resolve stream URLs for top 4 visible tracks so clicking any top result skips yt-dlp delay!
@@ -1789,6 +1958,19 @@ function bindEvents() {
 
   $("#topbar-search-trigger").addEventListener("click", () => navigate("search"));
   $("#update-pill")?.addEventListener("click", () => applySeamlessUpdate());
+  $("#btn-theme-quick")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const pop = $("#theme-popover");
+    if (!pop) return;
+    renderThemePopover();
+    pop.style.display = pop.style.display === "none" ? "flex" : "none";
+  });
+  document.addEventListener("click", (e) => {
+    const pop = $("#theme-popover");
+    if (pop && pop.style.display !== "none" && !e.target.closest(".theme-picker-wrap")) {
+      pop.style.display = "none";
+    }
+  });
 
   $$(".sidebar .nav-item").forEach((btn) => {
     btn.addEventListener("click", () => navigate(btn.dataset.view));
@@ -1916,6 +2098,7 @@ async function boot() {
     appState.repeat = st.repeat || "off";
     appState.endlessPlayback = st.endlessPlayback ?? true;
     appState.prefetchCount = st.prefetchCount ?? 2;
+    applyTheme(st.theme || "obsidian", false);
     appState.likedIds = new Set(st.likedIds || []);
     appState.authenticated = !!st.authenticated;
     appState.cache = st.cache || appState.cache;

@@ -1,6 +1,6 @@
 {
-  "version": "1.4.0",
+  "version": "1.5.0",
   "repo": "nguyenhoanthien555-collab/spotube-vibe",
   "branch": "main",
-  "changelog": "Tối ưu tốc độ tìm kiếm & phát ngay bài ngoài hàng đợi (Prewarm + Range windows + Rust PyO3 fast-anything), mở rộng Home 12 danh mục đề xuất cá nhân."
+  "changelog": "Hybrid Queue khi phát từ Search (không lặp cùng bài), nguồn YTMusic Timed Lyrics (Musixmatch) + Sync chuẩn Audio/MV + nút Tìm lại, và 7 chế độ giao diện Multi-Theme Studio (Liquid Glass, Aurora Mesh, Claymorphism 3D...)."
 }

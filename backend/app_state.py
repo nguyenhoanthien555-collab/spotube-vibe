@@ -34,6 +34,7 @@ class AppState:
             "repeat": "off",  # off | all | one
             "endlessPlayback": True,
             "prefetchCount": 2,
+            "theme": "obsidian",
             "likedIds": [],
             "localFolders": local_folders,
             "recentTracks": [],
@@ -79,6 +80,7 @@ class AppState:
                 "repeat",
                 "endlessPlayback",
                 "prefetchCount",
+                "theme",
                 "likedIds",
                 "localFolders",
                 "recentTracks",
