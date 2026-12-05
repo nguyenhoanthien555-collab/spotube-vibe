@@ -1,6 +1,14 @@
 # Spotube Vibe — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
-- **Thời gian hoàn thành**: `2026-12-06 01:18 (+07:00)`
+- **Thời gian hoàn thành**: `2026-12-06 01:48 (+07:00)`
+
+### Multi-Theme UI Studio (22 Core Themes + 805+ Anime/Japanese Adaptive Themes) (`v1.6.0` - `2026-12-06 01:48`):
+- **Mở rộng 22 Core Themes chia 4 nhóm mềm mại dễ nhìn (`frontend/styles.css`, `frontend/app.js`)**:
+  - Giữ nguyên mặc định **Obsidian Dark (`#0b0b0d`)**, bổ sung 15 theme mới cùng 7 theme nền tảng trong 4 nhóm `Glass & Aurora` (`Rosé Quartz`, `Iridescent Holo`), `Dark & Hi-Fi` (`Black & Gold`, `AMOLED Pitch`, `Emerald Lounge`, `Crimson Noir`, `Tokyo Night`, `Catppuccin Mocha`, `Nordic Fjord`, `Dracula Bloom`), `3D & Nghệ thuật` (`Dark Clay 3D`, `Swiss Editorial`), và `Sáng & Editorial` (`Sakura Mist`, `Matcha Zen`, `Cream Editorial`).
+  - Thống nhất hệ tương phản `html[data-tone="light"]` cho toàn bộ theme sáng, làm mới Settings Theme Studio toàn chiều rộng (`grid-column: 1 / -1`, `max-width: 1160px`), tab lọc theo nhóm, nút `🎲 Ngẫu nhiên`, và popover chọn nhanh có cuộn gọn (`max-height: 440px`).
+- **Category riêng `🌸 Anime / Japanese` với 805 tác phẩm osu! Fanart Contest + tự phối màu theo ảnh (`scripts/build_anime_manifest.py`, `assets/anime_themes.json`, `backend/server.py`, `backend/app_state.py`, `main.py`)**:
+  - Lập chỉ mục **805 tác phẩm từ 46 thư mục cuộc thi** trên Google Drive, tính sẵn bảng màu thích ứng (`accent`, `accent2`, `bgTint`, `glow`) cho từng ảnh để **mỗi theme Anime đều thay đổi đồng bộ màu sắc toàn app**, thanh progress, viền kính dịu mắt, và lớp phủ scrim chữ rõ nét.
+  - Bổ sung proxy cache ảnh nền `/api/themes/wallpaper/{file_id}` (`w400` / `w1600`, LRU 160 file trong `data/theme_wallpapers/`), endpoint chọn ảnh máy cá nhân `/api/themes/custom-wallpaper` + `DesktopBridge.pick_wallpaper_file` + trích xuất bảng màu HTML5 `<canvas>` (không cần `Pillow` ở runtime), thanh lọc thư mục/tìm kiếm và 2 slider chỉnh **Độ mờ nền (Blur)** / **Độ dịu (Dim)**.
 
 ### Sửa triệt để lỗi không bật app & ghim Taskbar biến thành Python (`v1.5.2` - `2026-12-06 01:18`):
 - **Sửa lỗi import `HRESULT` trong `_bind_taskbar_app_properties` (`main.py`)**: Sửa `from ctypes.wintypes import HRESULT` (vốn luôn ném `ImportError` ngầm khiến Windows không nhận `PKEY_AppUserModel_RelaunchCommand` & `RelaunchIconResource` khi ghim Taskbar) thành `from ctypes import HRESULT`, kèm ghi log rõ thay vì nuốt lỗi im lặng.

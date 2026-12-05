@@ -377,6 +377,19 @@ class DesktopBridge:
             return folders
         return state_store.get().get("localFolders") or []
 
+    def pick_wallpaper_file(self) -> str | None:
+        if not self._window:
+            return None
+        dlg_type = getattr(getattr(webview, "FileDialog", None), "OPEN", None) or getattr(webview, "OPEN_DIALOG", 10)
+        res = self._window.create_file_dialog(
+            dlg_type,
+            allow_multiple=False,
+            file_types=("Image Files (*.png;*.jpg;*.jpeg;*.webp)",),
+        )
+        if res and len(res) > 0:
+            return str(res[0])
+        return None
+
 
 def start_server(port: int) -> None:
     config = uvicorn.Config(
@@ -474,7 +487,7 @@ def main() -> None:
 
         window = webview.create_window(
             title="Spotube",
-            url=f"http://127.0.0.1:{port}/?v=12",
+            url=f"http://127.0.0.1:{port}/?v=13",
             width=width,
             height=height,
             min_size=(960, 620),

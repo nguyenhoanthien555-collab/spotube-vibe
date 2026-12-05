@@ -1511,7 +1511,7 @@ html, body {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
   gap: 16px;
-  max-width: 920px;
+  max-width: 1160px;
 }
 
 .setting-panel {
@@ -1619,8 +1619,140 @@ html, body {
 }
 
 /* ==========================================================================
-   MULTI-THEME ENGINE & BACKDROP LAYERS (Default obsidian remains untouched!)
+   MULTI-THEME ENGINE & ANIME WALLPAPER BACKDROP (Default obsidian untouched!)
    ========================================================================== */
+:root {
+  --wp-blur: 6px;
+  --wp-dim: 0.56;
+  --anime-tint: #0d1322;
+  --anime-accent: #38bdf8;
+  --anime-accent2: #a78bfa;
+  --anime-glow: 56, 189, 248;
+  --ease-soft: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.theme-wallpaper-layer {
+  position: fixed;
+  inset: -24px;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0;
+  transition: opacity 500ms var(--ease-soft);
+  overflow: hidden;
+}
+
+html[data-has-wallpaper="1"] .theme-wallpaper-layer {
+  opacity: 1;
+}
+
+.theme-wallpaper-img {
+  position: absolute;
+  inset: 0;
+  background-size: cover;
+  background-position: center center;
+  background-repeat: no-repeat;
+  filter: blur(var(--wp-blur)) saturate(1.12);
+  transform: scale(1.04);
+  transition: background-image 450ms ease, filter 240ms ease;
+}
+
+.theme-wallpaper-scrim {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(ellipse 75% 65% at 50% 30%, rgba(var(--anime-glow), 0.16), transparent 72%),
+    linear-gradient(155deg, color-mix(in srgb, var(--anime-tint) 82%, black) 0%, rgba(7, 9, 14, var(--wp-dim)) 55%, color-mix(in srgb, var(--anime-tint) 86%, black) 100%);
+  opacity: calc(0.45 + var(--wp-dim) * 0.52);
+  transition: background 450ms ease, opacity 240ms ease;
+}
+
+/* Soft frosted adaptation when Anime / custom wallpaper is active */
+html[data-has-wallpaper="1"] {
+  --accent-ready: var(--anime-accent);
+  --border-hairline: rgba(var(--anime-glow), 0.16);
+  --border-strong: rgba(var(--anime-glow), 0.34);
+}
+
+html[data-has-wallpaper="1"] .ambient-bg {
+  opacity: 0.22;
+}
+
+html[data-has-wallpaper="1"] .titlebar,
+html[data-has-wallpaper="1"] .sidebar,
+html[data-has-wallpaper="1"] .player-bar,
+html[data-has-wallpaper="1"] .queue-drawer {
+  background: color-mix(in srgb, var(--anime-tint) 80%, rgba(8, 10, 16, 0.84));
+  backdrop-filter: blur(18px) saturate(140%);
+  border-color: rgba(var(--anime-glow), 0.18);
+}
+
+html[data-has-wallpaper="1"] .setting-panel,
+html[data-has-wallpaper="1"] .media-tile,
+html[data-has-wallpaper="1"] .quick-search-pill,
+html[data-has-wallpaper="1"] .search-input-box,
+html[data-has-wallpaper="1"] .segmented {
+  background: color-mix(in srgb, var(--anime-tint) 70%, rgba(12, 14, 22, 0.78));
+  border-color: rgba(var(--anime-glow), 0.22);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+
+html[data-has-wallpaper="1"] .media-tile:hover {
+  background: color-mix(in srgb, var(--anime-tint) 58%, rgba(24, 28, 42, 0.84));
+  border-color: rgba(var(--anime-glow), 0.46);
+}
+
+html[data-has-wallpaper="1"] .brand-tag,
+html[data-has-wallpaper="1"] .engine-pill.ready,
+html[data-has-wallpaper="1"] .lyric-source-tag,
+html[data-has-wallpaper="1"] .badge-mini.ready {
+  color: var(--anime-accent);
+  background: rgba(var(--anime-glow), 0.14);
+  border-color: rgba(var(--anime-glow), 0.35);
+}
+
+html[data-has-wallpaper="1"] .engine-pill.ready .engine-dot,
+html[data-has-wallpaper="1"] .ytm-account-btn.connected .ytm-dot {
+  background: var(--anime-accent);
+  box-shadow: 0 0 8px rgba(var(--anime-glow), 0.65);
+}
+
+html[data-has-wallpaper="1"] .progress-fill,
+html[data-has-wallpaper="1"] .play-btn,
+html[data-has-wallpaper="1"] .primary-btn,
+html[data-has-wallpaper="1"] .tile-play-fab,
+html[data-has-wallpaper="1"] .theme-cat-btn.active {
+  background: linear-gradient(135deg, var(--anime-accent), var(--anime-accent2));
+  color: #090b12;
+  border-color: transparent;
+}
+
+html[data-has-wallpaper="1"] .progress-thumb {
+  background: #ffffff;
+  box-shadow: 0 0 10px rgba(var(--anime-glow), 0.7);
+}
+
+html[data-has-wallpaper="1"] .nav-item.active,
+html[data-has-wallpaper="1"] .track-row.playing,
+html[data-has-wallpaper="1"] .theme-card.active {
+  background: rgba(var(--anime-glow), 0.15);
+  border-color: rgba(var(--anime-glow), 0.45);
+  box-shadow: 0 0 0 1px rgba(var(--anime-glow), 0.28);
+}
+
+html[data-has-wallpaper="1"] .track-row.playing .tr-title,
+html[data-has-wallpaper="1"] .icon-btn.active {
+  color: var(--anime-accent);
+}
+
+html[data-has-wallpaper="1"] .lyric-line {
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.55);
+}
+
+html[data-has-wallpaper="1"] .lyric-line.active {
+  color: #ffffff;
+  text-shadow: 0 2px 18px rgba(var(--anime-glow), 0.65);
+}
+
 .theme-backdrop {
   position: fixed;
   inset: 0;
@@ -1647,7 +1779,7 @@ html, body {
   font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
-  transition: all 160ms var(--ease-snappy);
+  transition: all 180ms var(--ease-soft);
 }
 
 .theme-btn-quick:hover {
@@ -1660,25 +1792,39 @@ html, body {
   position: absolute;
   top: 34px;
   right: 0;
-  width: 268px;
+  width: 288px;
+  max-height: 440px;
+  overflow-y: auto;
   padding: 10px;
-  border-radius: 16px;
+  border-radius: 18px;
   background: rgba(15, 15, 20, 0.96);
   border: 1px solid var(--border-strong);
-  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65);
-  backdrop-filter: blur(24px);
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.65);
+  backdrop-filter: blur(26px);
   z-index: 90;
   display: flex;
   flex-direction: column;
   gap: 4px;
 }
 
+.theme-pop-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 6px 8px;
+  border-bottom: 1px solid var(--border-hairline);
+  margin-bottom: 4px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
 .theme-pop-item {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 10px;
-  border-radius: 10px;
+  padding: 7px 10px;
+  border-radius: 12px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-primary);
@@ -1699,7 +1845,7 @@ html, body {
 .theme-swatch {
   width: 26px;
   height: 26px;
-  border-radius: 8px;
+  border-radius: 9px;
   flex-shrink: 0;
   border: 1px solid rgba(255, 255, 255, 0.18);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3);
@@ -1724,10 +1870,60 @@ html, body {
   text-overflow: ellipsis;
 }
 
-/* Settings Visual Theme Gallery */
+/* Soft Multi-Theme Studio Panel (Full Width in Settings) */
+.setting-panel.theme-studio-panel {
+  grid-column: 1 / -1;
+  border-radius: 18px;
+}
+
+.theme-studio-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.theme-studio-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.theme-cat-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.theme-cat-btn {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border-hairline);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 160ms var(--ease-soft);
+}
+
+.theme-cat-btn:hover {
+  background: rgba(255, 255, 255, 0.09);
+  color: var(--text-primary);
+}
+
+.theme-cat-btn.active {
+  background: var(--text-primary);
+  color: var(--bg-canvas);
+  border-color: transparent;
+}
+
 .theme-gallery {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(172px, 1fr));
   gap: 12px;
   margin-top: 6px;
 }
@@ -1738,30 +1934,30 @@ html, body {
   flex-direction: column;
   gap: 8px;
   padding: 10px;
-  border-radius: 14px;
+  border-radius: 16px;
   border: 1px solid var(--border-hairline);
   background: rgba(255, 255, 255, 0.03);
   color: var(--text-primary);
   text-align: left;
   cursor: pointer;
-  transition: transform 160ms var(--ease-snappy), border-color 160ms ease, background 160ms ease;
+  transition: transform 180ms var(--ease-soft), border-color 180ms ease, background 180ms ease;
 }
 
 .theme-card:hover {
   transform: translateY(-2px);
   border-color: var(--border-strong);
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.065);
 }
 
 .theme-card.active {
   border-color: var(--accent-ready);
   box-shadow: 0 0 0 1px rgba(34, 197, 94, 0.35);
-  background: rgba(34, 197, 94, 0.08);
+  background: rgba(34, 197, 94, 0.09);
 }
 
 .theme-preview-box {
-  height: 64px;
-  border-radius: 10px;
+  height: 66px;
+  border-radius: 12px;
   padding: 8px;
   display: flex;
   align-items: flex-end;
@@ -1769,14 +1965,15 @@ html, body {
   border: 1px solid rgba(255, 255, 255, 0.14);
   overflow: hidden;
   position: relative;
+  background-size: cover;
+  background-position: center;
 }
 
 .theme-preview-pill {
   width: 58%;
   height: 22px;
-  border-radius: 7px;
-  background: rgba(255, 255, 255, 0.16);
-  backdrop-filter: blur(8px);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.2);
 }
 
 .theme-preview-dot {
@@ -1788,12 +1985,102 @@ html, body {
 .theme-card-title {
   font-size: 13px;
   font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .theme-card-desc {
   font-size: 11px;
   color: var(--text-secondary);
   line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* Anime / Japanese Studio Sub-Toolbar & Cards */
+.anime-controls-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--border-hairline);
+}
+
+.anime-select,
+.anime-search-inp {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border-hairline);
+  background: rgba(0, 0, 0, 0.28);
+  color: var(--text-primary);
+  font-size: 12px;
+  outline: none;
+}
+
+.anime-select {
+  max-width: 240px;
+}
+
+.anime-search-inp {
+  width: 170px;
+}
+
+.anime-slider-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.anime-slider-group input[type="range"] {
+  width: 78px;
+  accent-color: var(--accent-ready);
+}
+
+.anime-swatch-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: rgba(8, 10, 16, 0.76);
+  padding: 3px 6px;
+  border-radius: 999px;
+}
+
+.anime-swatch-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+}
+
+.anime-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+/* Soft global polish for gentle readability */
+.setting-panel {
+  border-radius: 16px;
+}
+
+.media-tile {
+  border-radius: 16px;
+}
+
+.tile-cover {
+  border-radius: 12px;
 }
 
 /* 1. LIQUID GLASS (VisionOS / Apple Translucent Caustics) */
@@ -2084,174 +2371,504 @@ html[data-theme="frost-light"] .setting-panel {
   box-shadow: 0 8px 24px rgba(15, 23, 42, 0.06);
 }
 
-/* SHARED LIGHT-MODE CONTRAST GUARD (clay-soft3d + frost-light) */
-html[data-theme="clay-soft3d"] .nav-item:hover,
-html[data-theme="frost-light"] .nav-item:hover,
-html[data-theme="clay-soft3d"] .secondary-btn,
-html[data-theme="frost-light"] .secondary-btn,
-html[data-theme="clay-soft3d"] .chip-btn,
-html[data-theme="frost-light"] .chip-btn,
-html[data-theme="clay-soft3d"] .theme-btn-quick,
-html[data-theme="frost-light"] .theme-btn-quick,
-html[data-theme="clay-soft3d"] .engine-pill,
-html[data-theme="frost-light"] .engine-pill,
-html[data-theme="clay-soft3d"] .ytm-account-btn,
-html[data-theme="frost-light"] .ytm-account-btn,
-html[data-theme="clay-soft3d"] .shelf-nav-btn,
-html[data-theme="frost-light"] .shelf-nav-btn,
-html[data-theme="clay-soft3d"] .filter-pill,
-html[data-theme="frost-light"] .filter-pill,
-html[data-theme="clay-soft3d"] .segmented,
-html[data-theme="frost-light"] .segmented,
-html[data-theme="clay-soft3d"] .offset-pill,
-html[data-theme="frost-light"] .offset-pill,
-html[data-theme="clay-soft3d"] .np-next-chip,
-html[data-theme="frost-light"] .np-next-chip,
-html[data-theme="clay-soft3d"] .switch-slider,
-html[data-theme="frost-light"] .switch-slider {
-  background: rgba(15, 23, 42, 0.065);
+/* 7. ROSÉ QUARTZ GLASS */
+html[data-theme="rose-quartz"] {
+  --bg-canvas: #140a11;
+  --bg-surface: rgba(42, 18, 34, 0.54);
+  --border-hairline: rgba(244, 114, 182, 0.16);
+  --border-strong: rgba(251, 182, 206, 0.34);
+  --text-primary: #fdf2f8;
+  --text-secondary: #fbcfe8;
+  --text-muted: #b87e9e;
+  --accent-ready: #f472b6;
+}
+html[data-theme="rose-quartz"] .theme-backdrop {
+  opacity: 1;
+  background:
+    radial-gradient(circle 540px at 20% 20%, rgba(244, 114, 182, 0.24), transparent 70%),
+    radial-gradient(circle 560px at 84% 78%, rgba(251, 191, 36, 0.15), transparent 72%),
+    linear-gradient(155deg, #12080f 0%, #24101d 55%, #160a13 100%);
+}
+html[data-theme="rose-quartz"] .titlebar,
+html[data-theme="rose-quartz"] .sidebar,
+html[data-theme="rose-quartz"] .player-bar,
+html[data-theme="rose-quartz"] .queue-drawer {
+  background: rgba(28, 12, 23, 0.62);
+  backdrop-filter: blur(26px) saturate(160%);
+  box-shadow: inset 0 1px 0 rgba(255, 228, 240, 0.16);
+}
+html[data-theme="rose-quartz"] .media-tile,
+html[data-theme="rose-quartz"] .setting-panel {
+  background: rgba(44, 18, 36, 0.5);
+  backdrop-filter: blur(18px);
+}
+html[data-theme="rose-quartz"] .progress-fill { background: linear-gradient(90deg, #f472b6, #fda4af); }
+
+/* 8. IRIDESCENT HOLO (Y2K Prism Glass) */
+html[data-theme="y2k-hologram"] {
+  --bg-canvas: #070815;
+  --bg-surface: rgba(22, 24, 52, 0.56);
+  --border-hairline: rgba(165, 243, 252, 0.18);
+  --border-strong: rgba(240, 171, 252, 0.38);
+  --text-primary: #f5f7ff;
+  --text-secondary: #cbd5ff;
+  --text-muted: #8b94c7;
+  --accent-ready: #67e8f9;
+}
+html[data-theme="y2k-hologram"] .theme-backdrop {
+  opacity: 1;
+  background:
+    radial-gradient(ellipse 62% 52% at 15% 18%, rgba(34, 211, 238, 0.24), transparent 70%),
+    radial-gradient(ellipse 58% 55% at 86% 24%, rgba(232, 121, 249, 0.24), transparent 70%),
+    radial-gradient(ellipse 55% 48% at 52% 92%, rgba(167, 139, 250, 0.22), transparent 72%),
+    linear-gradient(145deg, #060712 0%, #10122a 55%, #090818 100%);
+}
+html[data-theme="y2k-hologram"] .titlebar,
+html[data-theme="y2k-hologram"] .sidebar,
+html[data-theme="y2k-hologram"] .player-bar,
+html[data-theme="y2k-hologram"] .queue-drawer {
+  background: rgba(14, 16, 36, 0.58);
+  backdrop-filter: blur(28px) saturate(180%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
+}
+html[data-theme="y2k-hologram"] .media-tile,
+html[data-theme="y2k-hologram"] .setting-panel {
+  background: linear-gradient(145deg, rgba(103, 232, 249, 0.08), rgba(240, 171, 252, 0.07));
+  backdrop-filter: blur(20px);
+}
+html[data-theme="y2k-hologram"] .progress-fill { background: linear-gradient(90deg, #67e8f9, #c084fc, #f472b6); }
+
+/* 9. NEUMORPHIC DARK CLAY (Soft 3D Dark Tactile) */
+html[data-theme="dark-clay"] {
+  --bg-canvas: #1a1d26;
+  --bg-surface: #202430;
+  --border-hairline: rgba(255, 255, 255, 0.05);
+  --border-strong: rgba(255, 255, 255, 0.12);
+  --text-primary: #eef2ff;
+  --text-secondary: #a5b0c9;
+  --text-muted: #6c7794;
+  --accent-ready: #818cf8;
+}
+html[data-theme="dark-clay"] .theme-backdrop {
+  opacity: 1;
+  background: radial-gradient(circle 600px at 20% 15%, rgba(129, 140, 248, 0.08), transparent 70%), #1a1d26;
+}
+html[data-theme="dark-clay"] .titlebar,
+html[data-theme="dark-clay"] .sidebar,
+html[data-theme="dark-clay"] .player-bar {
+  background: #1e212c;
+  box-shadow: 0 4px 16px rgba(8, 10, 16, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+html[data-theme="dark-clay"] .media-tile,
+html[data-theme="dark-clay"] .setting-panel {
+  background: #222634;
+  border-radius: 22px;
+  border: 1px solid rgba(255, 255, 255, 0.045);
+  box-shadow:
+    8px 10px 22px rgba(9, 11, 18, 0.68),
+    inset 2px 2px 5px rgba(255, 255, 255, 0.06),
+    inset -3px -3px 8px rgba(10, 12, 20, 0.5);
+}
+html[data-theme="dark-clay"] .quick-search-pill,
+html[data-theme="dark-clay"] .search-input-box,
+html[data-theme="dark-clay"] .progress-track::before {
+  background: #161922;
+  box-shadow: inset 3px 3px 6px rgba(8, 10, 16, 0.7), inset -2px -2px 5px rgba(255, 255, 255, 0.04);
+}
+html[data-theme="dark-clay"] .play-btn,
+html[data-theme="dark-clay"] .primary-btn {
+  background: linear-gradient(145deg, #818cf8, #6366f1);
+  color: #ffffff;
+  box-shadow: 4px 6px 14px rgba(10, 12, 22, 0.55), inset 1px 1px 3px rgba(255, 255, 255, 0.28);
+}
+html[data-theme="dark-clay"] .progress-fill { background: linear-gradient(90deg, #818cf8, #a78bfa); }
+
+/* 10. BLACK & GOLD ATELIER */
+html[data-theme="golden-luxury"] {
+  --bg-canvas: #090806;
+  --bg-surface: rgba(24, 20, 14, 0.85);
+  --border-hairline: rgba(234, 179, 8, 0.16);
+  --border-strong: rgba(234, 179, 8, 0.36);
+  --text-primary: #fefce8;
+  --text-secondary: #d6c89c;
+  --text-muted: #8d7f59;
+  --accent-ready: #eab308;
+}
+html[data-theme="golden-luxury"] .theme-backdrop {
+  opacity: 1;
+  background:
+    radial-gradient(circle 540px at 22% 16%, rgba(234, 179, 8, 0.11), transparent 68%),
+    linear-gradient(160deg, #090806 0%, #14110b 60%, #090806 100%);
+}
+html[data-theme="golden-luxury"] .titlebar,
+html[data-theme="golden-luxury"] .sidebar,
+html[data-theme="golden-luxury"] .player-bar,
+html[data-theme="golden-luxury"] .queue-drawer { background: rgba(14, 12, 8, 0.92); }
+html[data-theme="golden-luxury"] .play-btn,
+html[data-theme="golden-luxury"] .primary-btn { background: linear-gradient(135deg, #facc15, #ca8a04); color: #090806; }
+html[data-theme="golden-luxury"] .progress-fill { background: linear-gradient(90deg, #eab308, #fef08a); }
+
+/* 11. AMOLED PITCH BLACK */
+html[data-theme="amoled-pitch"] {
+  --bg-canvas: #000000;
+  --bg-sidebar: #000000;
+  --bg-surface: #070708;
+  --bg-player: #000000;
+  --border-hairline: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.18);
+  --accent-ready: #1db954;
+}
+html[data-theme="amoled-pitch"] .ambient-bg { opacity: 0.12; }
+html[data-theme="amoled-pitch"] .titlebar,
+html[data-theme="amoled-pitch"] .sidebar,
+html[data-theme="amoled-pitch"] .player-bar,
+html[data-theme="amoled-pitch"] .queue-drawer { background: #000000; }
+html[data-theme="amoled-pitch"] .progress-fill { background: #1db954; }
+html[data-theme="amoled-pitch"] .play-btn,
+html[data-theme="amoled-pitch"] .primary-btn { background: #1db954; color: #000000; }
+
+/* 12. EMERALD LOUNGE */
+html[data-theme="spotify-emerald"] {
+  --bg-canvas: #05120c;
+  --bg-surface: rgba(12, 34, 23, 0.72);
+  --border-hairline: rgba(52, 211, 153, 0.14);
+  --border-strong: rgba(52, 211, 153, 0.28);
+  --text-primary: #ecfdf5;
+  --text-secondary: #a7f3d0;
+  --text-muted: #5fa886;
+  --accent-ready: #10b981;
+}
+html[data-theme="spotify-emerald"] .theme-backdrop {
+  opacity: 1;
+  background: radial-gradient(circle 600px at 26% 18%, rgba(16, 185, 129, 0.2), transparent 68%), linear-gradient(155deg, #040f0a 0%, #092016 55%, #040d09 100%);
+}
+html[data-theme="spotify-emerald"] .titlebar,
+html[data-theme="spotify-emerald"] .sidebar,
+html[data-theme="spotify-emerald"] .player-bar,
+html[data-theme="spotify-emerald"] .queue-drawer { background: rgba(6, 20, 14, 0.84); backdrop-filter: blur(20px); }
+html[data-theme="spotify-emerald"] .progress-fill { background: linear-gradient(90deg, #10b981, #6ee7b7); }
+
+/* 13. CRIMSON NOIR */
+html[data-theme="crimson-noir"] {
+  --bg-canvas: #0c0608;
+  --bg-surface: rgba(28, 12, 16, 0.78);
+  --border-hairline: rgba(244, 63, 94, 0.16);
+  --border-strong: rgba(244, 63, 94, 0.34);
+  --text-primary: #fff1f2;
+  --text-secondary: #fecdd3;
+  --text-muted: #9f6772;
+  --accent-ready: #f43f5e;
+}
+html[data-theme="crimson-noir"] .theme-backdrop {
+  opacity: 1;
+  background: radial-gradient(circle 540px at 78% 18%, rgba(225, 29, 72, 0.18), transparent 68%), linear-gradient(160deg, #0a0507 0%, #19090e 55%, #0a0507 100%);
+}
+html[data-theme="crimson-noir"] .titlebar,
+html[data-theme="crimson-noir"] .sidebar,
+html[data-theme="crimson-noir"] .player-bar,
+html[data-theme="crimson-noir"] .queue-drawer { background: rgba(15, 7, 10, 0.88); }
+html[data-theme="crimson-noir"] .progress-fill { background: linear-gradient(90deg, #f43f5e, #fb7185); }
+
+/* 14. TOKYO NIGHT RAIN */
+html[data-theme="tokyo-night"] {
+  --bg-canvas: #16161e;
+  --bg-surface: rgba(28, 30, 46, 0.78);
+  --border-hairline: rgba(122, 162, 247, 0.16);
+  --border-strong: rgba(187, 154, 247, 0.32);
+  --text-primary: #c0caf5;
+  --text-secondary: #9aa5ce;
+  --text-muted: #565f89;
+  --accent-ready: #7aa2f7;
+}
+html[data-theme="tokyo-night"] .theme-backdrop {
+  opacity: 1;
+  background: radial-gradient(circle 540px at 18% 20%, rgba(122, 162, 247, 0.15), transparent 68%), radial-gradient(circle 500px at 84% 80%, rgba(187, 154, 247, 0.14), transparent 70%), #16161e;
+}
+html[data-theme="tokyo-night"] .titlebar,
+html[data-theme="tokyo-night"] .sidebar,
+html[data-theme="tokyo-night"] .player-bar,
+html[data-theme="tokyo-night"] .queue-drawer { background: rgba(22, 22, 30, 0.88); backdrop-filter: blur(20px); }
+html[data-theme="tokyo-night"] .progress-fill { background: linear-gradient(90deg, #7aa2f7, #bb9af7); }
+
+/* 15. CATPPUCCIN MOCHA */
+html[data-theme="catppuccin-mocha"] {
+  --bg-canvas: #1e1e2e;
+  --bg-surface: rgba(49, 50, 68, 0.72);
+  --border-hairline: rgba(203, 166, 247, 0.15);
+  --border-strong: rgba(203, 166, 247, 0.32);
+  --text-primary: #cdd6f4;
+  --text-secondary: #bac2de;
+  --text-muted: #7f849c;
+  --accent-ready: #cba6f7;
+}
+html[data-theme="catppuccin-mocha"] .theme-backdrop {
+  opacity: 1;
+  background: radial-gradient(circle 540px at 22% 18%, rgba(203, 166, 247, 0.14), transparent 68%), radial-gradient(circle 520px at 82% 82%, rgba(245, 194, 231, 0.12), transparent 70%), #1e1e2e;
+}
+html[data-theme="catppuccin-mocha"] .titlebar,
+html[data-theme="catppuccin-mocha"] .sidebar,
+html[data-theme="catppuccin-mocha"] .player-bar,
+html[data-theme="catppuccin-mocha"] .queue-drawer { background: rgba(24, 24, 37, 0.9); }
+html[data-theme="catppuccin-mocha"] .progress-fill { background: linear-gradient(90deg, #cba6f7, #f5c2e7); }
+
+/* 16. NORDIC FJORD */
+html[data-theme="nord-polar"] {
+  --bg-canvas: #242933;
+  --bg-surface: rgba(46, 52, 64, 0.82);
+  --border-hairline: rgba(136, 192, 208, 0.16);
+  --border-strong: rgba(136, 192, 208, 0.32);
+  --text-primary: #eceff4;
+  --text-secondary: #d8dee9;
+  --text-muted: #81a1c1;
+  --accent-ready: #88c0d0;
+}
+html[data-theme="nord-polar"] .theme-backdrop {
+  opacity: 1;
+  background: radial-gradient(circle 560px at 24% 18%, rgba(136, 192, 208, 0.14), transparent 70%), #242933;
+}
+html[data-theme="nord-polar"] .titlebar,
+html[data-theme="nord-polar"] .sidebar,
+html[data-theme="nord-polar"] .player-bar,
+html[data-theme="nord-polar"] .queue-drawer { background: rgba(36, 41, 51, 0.92); }
+html[data-theme="nord-polar"] .progress-fill { background: linear-gradient(90deg, #88c0d0, #8fbcbb); }
+
+/* 17. DRACULA BLOOM */
+html[data-theme="dracula-bloom"] {
+  --bg-canvas: #1e1f29;
+  --bg-surface: rgba(40, 42, 54, 0.82);
+  --border-hairline: rgba(189, 147, 249, 0.18);
+  --border-strong: rgba(255, 121, 198, 0.35);
+  --text-primary: #f8f8f2;
+  --text-secondary: #d7d8e8;
+  --text-muted: #7f89b0;
+  --accent-ready: #ff79c6;
+}
+html[data-theme="dracula-bloom"] .theme-backdrop {
+  opacity: 1;
+  background: radial-gradient(circle 520px at 20% 20%, rgba(189, 147, 249, 0.15), transparent 68%), radial-gradient(circle 500px at 84% 78%, rgba(255, 121, 198, 0.13), transparent 70%), #1e1f29;
+}
+html[data-theme="dracula-bloom"] .titlebar,
+html[data-theme="dracula-bloom"] .sidebar,
+html[data-theme="dracula-bloom"] .player-bar,
+html[data-theme="dracula-bloom"] .queue-drawer { background: rgba(30, 31, 41, 0.9); }
+html[data-theme="dracula-bloom"] .progress-fill { background: linear-gradient(90deg, #bd93f9, #ff79c6); }
+
+/* 18. SAKURA MIST (Soft Pastel Pink Glass - Light) */
+html[data-theme="sakura-cloud"] {
+  --bg-canvas: #fdf2f6;
+  --bg-surface: rgba(255, 255, 255, 0.78);
+  --border-hairline: rgba(219, 39, 119, 0.11);
+  --border-strong: rgba(219, 39, 119, 0.24);
+  --text-primary: #3b0a24;
+  --text-secondary: #7d3659;
+  --text-muted: #a66282;
+  --accent-ready: #db2777;
+  --light-accent: #db2777;
+}
+html[data-theme="sakura-cloud"] .theme-backdrop {
+  opacity: 1;
+  background: radial-gradient(circle 560px at 18% 18%, rgba(251, 207, 232, 0.65), transparent 70%), radial-gradient(circle 560px at 86% 80%, rgba(254, 215, 170, 0.45), transparent 70%), #fdf2f6;
+}
+html[data-theme="sakura-cloud"] .titlebar,
+html[data-theme="sakura-cloud"] .sidebar,
+html[data-theme="sakura-cloud"] .player-bar,
+html[data-theme="sakura-cloud"] .queue-drawer { background: rgba(255, 248, 251, 0.8); backdrop-filter: blur(24px); }
+html[data-theme="sakura-cloud"] .media-tile,
+html[data-theme="sakura-cloud"] .setting-panel { background: rgba(255, 255, 255, 0.82); box-shadow: 0 8px 24px rgba(190, 24, 93, 0.06); }
+
+/* 19. MATCHA ZEN (Soft Japanese Tea - Light) */
+html[data-theme="matcha-sage"] {
+  --bg-canvas: #eff4eb;
+  --bg-surface: rgba(248, 251, 245, 0.88);
+  --border-hairline: rgba(63, 98, 18, 0.12);
+  --border-strong: rgba(63, 98, 18, 0.26);
+  --text-primary: #1a2812;
+  --text-secondary: #435935;
+  --text-muted: #6d845f;
+  --accent-ready: #4d7c0f;
+  --light-accent: #4d7c0f;
+}
+html[data-theme="matcha-sage"] .theme-backdrop {
+  opacity: 1;
+  background: radial-gradient(circle 580px at 22% 18%, rgba(190, 242, 100, 0.25), transparent 70%), radial-gradient(circle 540px at 84% 82%, rgba(167, 243, 208, 0.28), transparent 70%), #eff4eb;
+}
+html[data-theme="matcha-sage"] .titlebar,
+html[data-theme="matcha-sage"] .sidebar,
+html[data-theme="matcha-sage"] .player-bar,
+html[data-theme="matcha-sage"] .queue-drawer { background: rgba(244, 248, 240, 0.88); backdrop-filter: blur(20px); }
+html[data-theme="matcha-sage"] .media-tile,
+html[data-theme="matcha-sage"] .setting-panel { background: rgba(251, 253, 249, 0.9); box-shadow: 0 8px 24px rgba(54, 83, 20, 0.06); }
+
+/* 20. CREAM EDITORIAL (Warm Paper Magazine - Light) */
+html[data-theme="solar-cream"] {
+  --bg-canvas: #f7f1e3;
+  --bg-surface: #fbf7ed;
+  --border-hairline: rgba(120, 82, 42, 0.13);
+  --border-strong: rgba(120, 82, 42, 0.28);
+  --text-primary: #2b2118;
+  --text-secondary: #634d39;
+  --text-muted: #8c755e;
+  --accent-ready: #c2410c;
+  --light-accent: #c2410c;
+}
+html[data-theme="solar-cream"] .theme-backdrop {
+  opacity: 1;
+  background: radial-gradient(circle 580px at 80% 18%, rgba(253, 230, 138, 0.35), transparent 70%), #f7f1e3;
+}
+html[data-theme="solar-cream"] .titlebar,
+html[data-theme="solar-cream"] .sidebar,
+html[data-theme="solar-cream"] .player-bar,
+html[data-theme="solar-cream"] .queue-drawer { background: rgba(250, 245, 232, 0.92); }
+html[data-theme="solar-cream"] .media-tile,
+html[data-theme="solar-cream"] .setting-panel { background: #fdfaf2; box-shadow: 0 6px 20px rgba(92, 60, 24, 0.06); }
+
+/* 21. SWISS BRUTALIST (High-Contrast Poster - Light) */
+html[data-theme="brutalist-mono"] {
+  --bg-canvas: #f4f4ee;
+  --bg-surface: #ffffff;
+  --border-hairline: rgba(17, 17, 17, 0.85);
+  --border-strong: #111111;
+  --text-primary: #111111;
+  --text-secondary: #3f3f46;
+  --text-muted: #52525b;
+  --accent-ready: #111111;
+  --light-accent: #111111;
+}
+html[data-theme="brutalist-mono"] .theme-backdrop { opacity: 0; }
+html[data-theme="brutalist-mono"] .ambient-bg { opacity: 0; }
+html[data-theme="brutalist-mono"] .titlebar,
+html[data-theme="brutalist-mono"] .sidebar,
+html[data-theme="brutalist-mono"] .player-bar,
+html[data-theme="brutalist-mono"] .queue-drawer {
+  background: #ffffff;
+  border-color: #111111;
+}
+html[data-theme="brutalist-mono"] .media-tile,
+html[data-theme="brutalist-mono"] .setting-panel {
+  background: #ffffff;
+  border: 1.5px solid #111111;
+  border-radius: 10px;
+  box-shadow: 3px 3px 0 #111111;
+}
+html[data-theme="brutalist-mono"] .media-tile:hover {
+  transform: translate(-1px, -2px);
+  box-shadow: 5px 5px 0 #111111;
+}
+
+/* ==========================================================================
+   UNIFIED LIGHT-TONE CONTRAST SYSTEM (All light themes share data-tone="light")
+   ========================================================================== */
+html[data-tone="light"] .nav-item:hover,
+html[data-tone="light"] .secondary-btn,
+html[data-tone="light"] .chip-btn,
+html[data-tone="light"] .theme-btn-quick,
+html[data-tone="light"] .engine-pill,
+html[data-tone="light"] .ytm-account-btn,
+html[data-tone="light"] .shelf-nav-btn,
+html[data-tone="light"] .filter-pill,
+html[data-tone="light"] .segmented,
+html[data-tone="light"] .offset-pill,
+html[data-tone="light"] .np-next-chip,
+html[data-tone="light"] .switch-slider,
+html[data-tone="light"] .theme-cat-btn,
+html[data-tone="light"] .anime-select,
+html[data-tone="light"] .anime-search-inp,
+html[data-tone="light"] .anime-controls-bar {
+  background: rgba(15, 23, 42, 0.06);
   color: var(--text-primary);
   border-color: var(--border-hairline);
 }
 
-html[data-theme="clay-soft3d"] .nav-item.active,
-html[data-theme="frost-light"] .nav-item.active,
-html[data-theme="clay-soft3d"] .track-row:hover,
-html[data-theme="frost-light"] .track-row:hover,
-html[data-theme="clay-soft3d"] .q-item:hover,
-html[data-theme="frost-light"] .q-item:hover {
-  background: rgba(15, 23, 42, 0.08);
+html[data-tone="light"] .nav-item.active,
+html[data-tone="light"] .track-row:hover,
+html[data-tone="light"] .q-item:hover,
+html[data-tone="light"] .theme-cat-btn:hover {
+  background: rgba(15, 23, 42, 0.085);
   color: var(--text-primary);
 }
 
-html[data-theme="clay-soft3d"] .track-row.playing,
-html[data-theme="frost-light"] .track-row.playing,
-html[data-theme="clay-soft3d"] .q-item.current,
-html[data-theme="frost-light"] .q-item.current {
-  background: rgba(79, 70, 229, 0.12);
+html[data-tone="light"] .track-row.playing,
+html[data-tone="light"] .q-item.current {
+  background: rgba(15, 23, 42, 0.1);
 }
 
-html[data-theme="clay-soft3d"] .track-row.playing .tr-title,
-html[data-theme="frost-light"] .track-row.playing .tr-title {
-  color: #059669;
+html[data-tone="light"] .track-row.playing .tr-title,
+html[data-tone="light"] .icon-btn.active {
+  color: var(--light-accent, #0f172a);
 }
 
-html[data-theme="clay-soft3d"] .lyric-line,
-html[data-theme="frost-light"] .lyric-line {
-  color: rgba(15, 23, 42, 0.32);
-}
+html[data-tone="light"] .lyric-line { color: rgba(15, 23, 42, 0.34); }
+html[data-tone="light"] .lyric-line:hover { color: rgba(15, 23, 42, 0.72); }
+html[data-tone="light"] .lyric-line.past { color: rgba(15, 23, 42, 0.54); }
+html[data-tone="light"] .lyric-line.active,
+html[data-tone="light"] .lyrics-plain { color: var(--text-primary); }
 
-html[data-theme="clay-soft3d"] .lyric-line:hover,
-html[data-theme="frost-light"] .lyric-line:hover {
-  color: rgba(15, 23, 42, 0.72);
-}
-
-html[data-theme="clay-soft3d"] .lyric-line.past,
-html[data-theme="frost-light"] .lyric-line.past {
-  color: rgba(15, 23, 42, 0.52);
-}
-
-html[data-theme="clay-soft3d"] .lyric-line.active,
-html[data-theme="frost-light"] .lyric-line.active,
-html[data-theme="clay-soft3d"] .lyrics-plain,
-html[data-theme="frost-light"] .lyrics-plain {
-  color: #0f172a;
-}
-
-html[data-theme="clay-soft3d"] .icon-btn.active,
-html[data-theme="frost-light"] .icon-btn.active {
-  color: #059669;
-}
-
-html[data-theme="frost-light"] .play-btn,
-html[data-theme="frost-light"] .primary-btn,
-html[data-theme="frost-light"] .tile-play-fab,
-html[data-theme="frost-light"] .filter-pill.active,
-html[data-theme="frost-light"] .seg-btn.active {
-  background: #0f172a;
+html[data-tone="light"] .play-btn,
+html[data-tone="light"] .primary-btn,
+html[data-tone="light"] .tile-play-fab,
+html[data-tone="light"] .filter-pill.active,
+html[data-tone="light"] .seg-btn.active,
+html[data-tone="light"] .theme-cat-btn.active {
+  background: var(--light-accent, #0f172a);
   color: #ffffff;
 }
 
-html[data-theme="frost-light"] .progress-fill,
-html[data-theme="frost-light"] .progress-thumb {
-  background: #0f172a;
+html[data-tone="light"] .progress-fill,
+html[data-tone="light"] .progress-thumb,
+html[data-tone="light"] #volume-slider::-webkit-slider-thumb {
+  background: var(--light-accent, #0f172a);
 }
 
-html[data-theme="frost-light"] .progress-track::before,
-html[data-theme="frost-light"] #volume-slider {
-  background: rgba(15, 23, 42, 0.14);
+html[data-tone="light"] .progress-track::before,
+html[data-tone="light"] #volume-slider {
+  background: rgba(15, 23, 42, 0.16);
 }
 
-html[data-theme="clay-soft3d"] .theme-popover,
-html[data-theme="frost-light"] .theme-popover,
-html[data-theme="clay-soft3d"] .toast,
-html[data-theme="frost-light"] .toast {
+html[data-tone="light"] .theme-popover,
+html[data-tone="light"] .toast {
   background: rgba(255, 255, 255, 0.96);
   color: #0f172a;
   border-color: rgba(15, 23, 42, 0.14);
   box-shadow: 0 18px 40px rgba(15, 23, 42, 0.14);
 }
 
-html[data-theme="clay-soft3d"] .engine-pill.ready,
-html[data-theme="frost-light"] .engine-pill.ready {
+html[data-tone="light"] .theme-pop-item:hover {
+  background: rgba(15, 23, 42, 0.06);
+}
+
+html[data-tone="light"] .engine-pill.ready,
+html[data-tone="light"] .lyric-source-tag,
+html[data-tone="light"] .badge-mini.ready {
   color: #065f46;
-  background: rgba(16, 185, 129, 0.14);
+  background: rgba(16, 185, 129, 0.15);
   border-color: rgba(16, 185, 129, 0.35);
 }
 
-html[data-theme="clay-soft3d"] .update-pill,
-html[data-theme="frost-light"] .update-pill {
+html[data-tone="light"] .update-pill {
   color: #0369a1;
   background: rgba(14, 165, 233, 0.14);
 }
 
-html[data-theme="clay-soft3d"] .lyric-source-tag,
-html[data-theme="frost-light"] .lyric-source-tag,
-html[data-theme="clay-soft3d"] .badge-mini.ready,
-html[data-theme="frost-light"] .badge-mini.ready {
-  color: #065f46;
-  background: rgba(16, 185, 129, 0.15);
-}
-
-html[data-theme="clay-soft3d"] ::-webkit-scrollbar-thumb,
-html[data-theme="frost-light"] ::-webkit-scrollbar-thumb {
-  background: rgba(15, 23, 42, 0.18);
-}
-
-html[data-theme="clay-soft3d"] .quick-search-pill kbd,
-html[data-theme="frost-light"] .quick-search-pill kbd,
-html[data-theme="clay-soft3d"] .badge-mini.idle,
-html[data-theme="frost-light"] .badge-mini.idle {
+html[data-tone="light"] ::-webkit-scrollbar-thumb { background: rgba(15, 23, 42, 0.18); }
+html[data-tone="light"] .quick-search-pill kbd,
+html[data-tone="light"] .badge-mini.idle {
   background: rgba(15, 23, 42, 0.1);
   color: var(--text-secondary);
 }
-
-html[data-theme="clay-soft3d"] .search-input-box input,
-html[data-theme="frost-light"] .search-input-box input {
-  color: var(--text-primary);
-}
-
-html[data-theme="clay-soft3d"] .play-btn .spinner,
-html[data-theme="frost-light"] .play-btn .spinner {
+html[data-tone="light"] .search-input-box input { color: var(--text-primary); }
+html[data-tone="light"] .play-btn .spinner {
   border-color: rgba(255, 255, 255, 0.3);
   border-top-color: #ffffff;
 }
+html[data-tone="light"] .switch-slider::before { box-shadow: 0 1px 4px rgba(15, 23, 42, 0.25); }
 
-html[data-theme="clay-soft3d"] #volume-slider,
-html[data-theme="frost-light"] #volume-slider {
-  background: rgba(15, 23, 42, 0.16);
-}
-
-html[data-theme="clay-soft3d"] #volume-slider::-webkit-slider-thumb {
-  background: #4f46e5;
-  box-shadow: 0 2px 6px rgba(79, 70, 229, 0.35);
-}
-
-html[data-theme="frost-light"] #volume-slider::-webkit-slider-thumb {
-  background: #0f172a;
-}
-
-html[data-theme="clay-soft3d"] .switch-slider::before,
-html[data-theme="frost-light"] .switch-slider::before {
-  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.25);
+/* Clay 3D retains signature gradient indigo controls over unified light base */
+html[data-theme="clay-soft3d"] { --light-accent: #4f46e5; }
+html[data-theme="clay-soft3d"] .play-btn,
+html[data-theme="clay-soft3d"] .primary-btn,
+html[data-theme="clay-soft3d"] .tile-play-fab,
+html[data-theme="clay-soft3d"] .filter-pill.active,
+html[data-theme="clay-soft3d"] .seg-btn.active {
+  background: linear-gradient(145deg, #6366f1, #4f46e5);
+  box-shadow: 4px 6px 14px rgba(79, 70, 229, 0.34), inset 1px 2px 3px rgba(255, 255, 255, 0.35);
 }

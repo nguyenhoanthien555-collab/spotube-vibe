@@ -116,15 +116,41 @@ const appState = {
   homeSections: null,
   loadingRadio: false,
   theme: "obsidian",
-  appVersion: "1.5.2",
+  themeCustom: {
+    blur: 6,
+    dim: 58,
+    customPath: "",
+    accent: "#38bdf8",
+    accent2: "#a78bfa",
+    bgTint: "#0b1120",
+    glow: "56, 189, 248",
+  },
+  themeCategory: "all",
+  animeThemesData: null,
+  animeThemesLoading: false,
+  animeFolderFilter: "all",
+  animeSearchQuery: "",
+  animeVisibleCount: 24,
+  appVersion: "1.6.0",
   updateInfo: null,
   updatingNow: false,
   lastUpdateCheckAt: 0,
 };
 
+const THEME_CATEGORIES = [
+  { id: "all", label: "Tất cả (22)" },
+  { id: "glass", label: "Glass & Aurora" },
+  { id: "dark", label: "Dark & Hi-Fi" },
+  { id: "3d", label: "3D & Nghệ thuật" },
+  { id: "light", label: "Sáng & Editorial" },
+  { id: "anime", label: "🌸 Anime / Japanese" },
+];
+
 const THEMES = [
   {
     id: "obsidian",
+    cat: "dark",
+    tone: "dark",
     name: "Obsidian Dark",
     shortName: "Obsidian",
     desc: "Màu đen sâu mặc định, tối giản chuẩn studio",
@@ -133,6 +159,8 @@ const THEMES = [
   },
   {
     id: "liquid-glass",
+    cat: "glass",
+    tone: "dark",
     name: "Liquid Glass",
     shortName: "Liquid Glass",
     desc: "Kính lỏng trong suốt iOS/VisionOS, viền sáng specular",
@@ -141,6 +169,8 @@ const THEMES = [
   },
   {
     id: "aurora-mesh",
+    cat: "glass",
+    tone: "dark",
     name: "Aurora & Mesh",
     shortName: "Aurora",
     desc: "Dải cực quang chuyển động mượt trên nền mesh đa sắc",
@@ -148,7 +178,29 @@ const THEMES = [
     dot: "#34d399",
   },
   {
+    id: "rose-quartz",
+    cat: "glass",
+    tone: "dark",
+    name: "Rosé Quartz",
+    shortName: "Rosé Quartz",
+    desc: "Kính mờ thạch anh hồng dịu mắt, ánh hoàng hôn mềm mại",
+    swatch: "linear-gradient(135deg, #24101d 0%, #f472b6 58%, #fda4af 100%)",
+    dot: "#f472b6",
+  },
+  {
+    id: "y2k-hologram",
+    cat: "glass",
+    tone: "dark",
+    name: "Iridescent Holo",
+    shortName: "Holo Glass",
+    desc: "Kính cầu vồng Y2K chuyển sắc cyan, tím lavender & hồng",
+    swatch: "linear-gradient(135deg, #0b0d24 0%, #67e8f9 50%, #e879f9 100%)",
+    dot: "#67e8f9",
+  },
+  {
     id: "clay-soft3d",
+    cat: "3d",
+    tone: "light",
     name: "Claymorphism 3D",
     shortName: "Clay 3D",
     desc: "Đất sét nổi khối 3D mềm mại, sáng dịu & bóng 2 tầng",
@@ -156,7 +208,29 @@ const THEMES = [
     dot: "#4f46e5",
   },
   {
+    id: "dark-clay",
+    cat: "3d",
+    tone: "dark",
+    name: "Dark Clay 3D",
+    shortName: "Dark Clay",
+    desc: "Đất sét 3D tông xám chàm ban đêm, nổi khối mịn không chói",
+    swatch: "linear-gradient(135deg, #1a1d26 0%, #312e81 60%, #818cf8 100%)",
+    dot: "#818cf8",
+  },
+  {
+    id: "brutalist-mono",
+    cat: "3d",
+    tone: "light",
+    name: "Swiss Editorial",
+    shortName: "Swiss Mono",
+    desc: "Tạp chí in tối giản nét mảnh sắc sảo, tương phản rõ ràng",
+    swatch: "linear-gradient(135deg, #ffffff 0%, #e4e4e7 75%, #18181b 100%)",
+    dot: "#111111",
+  },
+  {
     id: "velvet-sunset",
+    cat: "dark",
+    tone: "dark",
     name: "Velvet Sunset",
     shortName: "Velvet",
     desc: "Không gian đĩa than ấm áp, rượu vang & hổ phách",
@@ -165,6 +239,8 @@ const THEMES = [
   },
   {
     id: "cyber-neon",
+    cat: "dark",
+    tone: "dark",
     name: "Neon Synthwave",
     shortName: "Synthwave",
     desc: "Tối sâu tương phản cao, viền sáng cyan & magenta",
@@ -172,44 +248,394 @@ const THEMES = [
     dot: "#22d3ee",
   },
   {
+    id: "golden-luxury",
+    cat: "dark",
+    tone: "dark",
+    name: "Black & Gold",
+    shortName: "Gold Noir",
+    desc: "Hi-Fi sang trọng với sắc đen tuyền & điểm nhấn vàng kim",
+    swatch: "linear-gradient(135deg, #090806 0%, #422006 55%, #eab308 100%)",
+    dot: "#eab308",
+  },
+  {
+    id: "amoled-pitch",
+    cat: "dark",
+    tone: "dark",
+    name: "AMOLED Pitch",
+    shortName: "AMOLED",
+    desc: "Đen tuyệt đối #000000 tối ưu màn hình OLED & tiết kiệm pin",
+    swatch: "linear-gradient(135deg, #000000 0%, #0b1f12 75%, #1db954 100%)",
+    dot: "#1db954",
+  },
+  {
+    id: "spotify-emerald",
+    cat: "dark",
+    tone: "dark",
+    name: "Emerald Lounge",
+    shortName: "Emerald",
+    desc: "Xanh ngọc lục bảo êm dịu, cảm giác phòng nghe acoustic",
+    swatch: "linear-gradient(135deg, #040f0a 0%, #065f46 55%, #10b981 100%)",
+    dot: "#10b981",
+  },
+  {
+    id: "crimson-noir",
+    cat: "dark",
+    tone: "dark",
+    name: "Crimson Noir",
+    shortName: "Crimson",
+    desc: "Đỏ ruby trầm lắng trên nền than tối đầy chiều sâu",
+    swatch: "linear-gradient(135deg, #0c0608 0%, #881337 55%, #f43f5e 100%)",
+    dot: "#f43f5e",
+  },
+  {
+    id: "tokyo-night",
+    cat: "dark",
+    tone: "dark",
+    name: "Tokyo Night",
+    shortName: "Tokyo Night",
+    desc: "Đêm mưa Tokyo xanh tím dịu nhẹ, đọc lâu không mỏi mắt",
+    swatch: "linear-gradient(135deg, #16161e 0%, #24283b 55%, #7aa2f7 100%)",
+    dot: "#7aa2f7",
+  },
+  {
+    id: "catppuccin-mocha",
+    cat: "dark",
+    tone: "dark",
+    name: "Catppuccin Mocha",
+    shortName: "Mocha",
+    desc: "Bảng màu pastel cà phê ấm áp & dịu mắt kinh điển",
+    swatch: "linear-gradient(135deg, #1e1e2e 0%, #313244 55%, #cba6f7 100%)",
+    dot: "#cba6f7",
+  },
+  {
+    id: "nord-polar",
+    cat: "dark",
+    tone: "dark",
+    name: "Nordic Fjord",
+    shortName: "Nordic",
+    desc: "Xanh băng Bắc Âu thanh tĩnh, cân bằng sắc độ hoàn hảo",
+    swatch: "linear-gradient(135deg, #242933 0%, #3b4252 55%, #88c0d0 100%)",
+    dot: "#88c0d0",
+  },
+  {
+    id: "dracula-bloom",
+    cat: "dark",
+    tone: "dark",
+    name: "Dracula Bloom",
+    shortName: "Dracula",
+    desc: "Tím khói cổ điển pha sắc hồng hoa anh đào nhẹ nhàng",
+    swatch: "linear-gradient(135deg, #1e1f29 0%, #44475a 55%, #ff79c6 100%)",
+    dot: "#ff79c6",
+  },
+  {
     id: "frost-light",
+    cat: "glass",
+    tone: "light",
     name: "Frost Daylight",
     shortName: "Frost Light",
     desc: "Kính mờ bạch kim sáng dịu tinh khiết cho ban ngày",
     swatch: "linear-gradient(135deg, #f8fafc 0%, #e0f2fe 55%, #ede9fe 100%)",
     dot: "#0f172a",
   },
+  {
+    id: "sakura-cloud",
+    cat: "light",
+    tone: "light",
+    name: "Sakura Mist",
+    shortName: "Sakura",
+    desc: "Sương mai hoa anh đào Nhật Bản nhẹ nhàng, thanh thoát",
+    swatch: "linear-gradient(135deg, #fdf2f6 0%, #fbcfe8 55%, #fed7aa 100%)",
+    dot: "#db2777",
+  },
+  {
+    id: "matcha-sage",
+    cat: "light",
+    tone: "light",
+    name: "Matcha Zen",
+    shortName: "Matcha",
+    desc: "Trà xanh matcha dịu nhẹ giúp tập trung & thư giãn",
+    swatch: "linear-gradient(135deg, #eff4eb 0%, #d9f99d 55%, #a7f3d0 100%)",
+    dot: "#4d7c0f",
+  },
+  {
+    id: "solar-cream",
+    cat: "light",
+    tone: "light",
+    name: "Cream Editorial",
+    shortName: "Cream",
+    desc: "Giấy ngà ấm áp như trang sách nhạc, chống chói ban ngày",
+    swatch: "linear-gradient(135deg, #f7f1e3 0%, #fde68a 55%, #fdba74 100%)",
+    dot: "#c2410c",
+  },
 ];
 
-function applyTheme(themeId, persist = true) {
-  const found = THEMES.find((t) => t.id === themeId) || THEMES[0];
-  appState.theme = found.id;
-  if (found.id === "obsidian") {
-    document.documentElement.removeAttribute("data-theme");
-  } else {
-    document.documentElement.setAttribute("data-theme", found.id);
+function hexToRgbTuple(hex) {
+  const clean = String(hex || "").replace("#", "");
+  if (clean.length !== 6) return "56, 189, 248";
+  const r = parseInt(clean.slice(0, 2), 16) || 56;
+  const g = parseInt(clean.slice(2, 4), 16) || 189;
+  const b = parseInt(clean.slice(4, 6), 16) || 248;
+  return `${r}, ${g}, ${b}`;
+}
+
+function rgbToHex(r, g, b) {
+  const clamp = (v) => Math.max(0, Math.min(255, Math.round(v)));
+  return `#${[clamp(r), clamp(g), clamp(b)].map((v) => v.toString(16).padStart(2, "0")).join("")}`;
+}
+
+function applyWallpaperVars() {
+  const rootStyle = document.documentElement.style;
+  const c = appState.themeCustom || {};
+  const blur = Number.isFinite(Number(c.blur)) ? Math.max(0, Math.min(24, Number(c.blur))) : 6;
+  const dim = Number.isFinite(Number(c.dim)) ? Math.max(20, Math.min(90, Number(c.dim))) : 58;
+  rootStyle.setProperty("--wp-blur", `${blur}px`);
+  rootStyle.setProperty("--wp-dim", (dim / 100).toFixed(2));
+  rootStyle.setProperty("--anime-tint", c.bgTint || "#0b1120");
+  rootStyle.setProperty("--anime-accent", c.accent || "#38bdf8");
+  rootStyle.setProperty("--anime-accent2", c.accent2 || "#a78bfa");
+  rootStyle.setProperty("--anime-glow", c.glow || hexToRgbTuple(c.accent || "#38bdf8"));
+}
+
+async function extractImagePalette(imgUrl) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => {
+      try {
+        const w = 48;
+        const h = 48;
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d", { willReadFrequently: true });
+        ctx.drawImage(img, 0, 0, w, h);
+        const data = ctx.getImageData(0, 0, w, h).data;
+        let rSum = 0, gSum = 0, bSum = 0, cnt = 0;
+        let bestAccent = [56, 189, 248], bestScore = -1;
+        let bestAccent2 = [167, 139, 250], bestScore2 = -1;
+
+        for (let i = 0; i < data.length; i += 4) {
+          const r = data[i], g = data[i + 1], b = data[i + 2];
+          rSum += r; gSum += g; bSum += b; cnt++;
+          const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+          const sat = mx > 0 ? (mx - mn) / mx : 0;
+          const lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+          // Prefer vivid, readable mid-bright highlights for UI accents
+          if (lum > 0.24 && lum < 0.88) {
+            const score = sat * 2.2 + (1 - Math.abs(lum - 0.62));
+            if (score > bestScore) {
+              bestScore = score;
+              bestAccent = [r, g, b];
+            } else if (score > bestScore2) {
+              const dist = Math.abs(r - bestAccent[0]) + Math.abs(g - bestAccent[1]) + Math.abs(b - bestAccent[2]);
+              if (dist > 85) {
+                bestScore2 = score;
+                bestAccent2 = [r, g, b];
+              }
+            }
+          }
+        }
+        const avgR = cnt ? rSum / cnt : 16;
+        const avgG = cnt ? gSum / cnt : 20;
+        const avgB = cnt ? bSum / cnt : 34;
+        // Deepen average color into a soft readable dark scrim tint
+        const bgTint = rgbToHex(avgR * 0.22 + 8, avgG * 0.22 + 8, avgB * 0.24 + 12);
+        const lift = (rgb) => rgb.map((v) => Math.min(245, Math.round(v * 0.85 + 38)));
+        const a1 = lift(bestAccent);
+        const a2 = bestScore2 > 0 ? lift(bestAccent2) : [Math.min(245, a1[0] + 24), Math.min(245, a1[1] + 18), Math.min(245, a1[2] + 30)];
+        resolve({
+          bgTint,
+          accent: rgbToHex(a1[0], a1[1], a1[2]),
+          accent2: rgbToHex(a2[0], a2[1], a2[2]),
+          glow: `${a1[0]}, ${a1[1]}, ${a1[2]}`,
+        });
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = imgUrl;
+  });
+}
+
+async function loadAnimeThemesManifest(force = false) {
+  if (appState.animeThemesData && !force) return appState.animeThemesData;
+  if (appState.animeThemesLoading) return null;
+  appState.animeThemesLoading = true;
+  try {
+    const data = await api("/api/themes/anime");
+    appState.animeThemesData = data || { collections: [], items: [] };
+    if (appState.theme.startsWith("anime:") && appState.theme !== "anime:custom") {
+      const fid = appState.theme.slice(6);
+      const hit = (appState.animeThemesData.items || []).find((x) => x.id === fid);
+      if (hit) {
+        const lbl = $("#theme-quick-label");
+        if (lbl) lbl.textContent = `🌸 ${hit.name.slice(0, 12)}`;
+      }
+    }
+    return appState.animeThemesData;
+  } catch {
+    return null;
+  } finally {
+    appState.animeThemesLoading = false;
   }
+}
+
+function getFilteredAnimeItems() {
+  const items = appState.animeThemesData?.items || [];
+  const col = appState.animeFolderFilter;
+  const q = (appState.animeSearchQuery || "").trim().toLowerCase();
+  return items.filter((item) => {
+    if (col && col !== "all" && item.colId !== col) return false;
+    if (q && !item.name.toLowerCase().includes(q) && !item.colName.toLowerCase().includes(q)) return false;
+    return true;
+  });
+}
+
+function applyTheme(themeId, persist = true, extraPalette = null) {
+  const raw = String(themeId || "obsidian");
+  const wpImg = $("#theme-wallpaper-img");
   const lbl = $("#theme-quick-label");
-  if (lbl) lbl.textContent = found.shortName;
+
+  if (raw.startsWith("anime:")) {
+    appState.theme = raw;
+    document.documentElement.removeAttribute("data-theme");
+    document.documentElement.setAttribute("data-tone", "dark");
+    document.documentElement.setAttribute("data-has-wallpaper", "1");
+
+    let wpUrl = "";
+    let shortText = "🌸 Anime";
+    if (raw === "anime:custom") {
+      const p = appState.themeCustom?.customPath || "";
+      wpUrl = p ? `/api/themes/custom-wallpaper?path=${encodeURIComponent(p)}&t=${Date.now()}` : "";
+      shortText = "🖼️ Custom";
+    } else {
+      const fileId = raw.slice(6);
+      wpUrl = `/api/themes/wallpaper/${encodeURIComponent(fileId)}?sz=1600`;
+      const hit = (appState.animeThemesData?.items || []).find((x) => x.id === fileId);
+      if (hit) {
+        shortText = `🌸 ${hit.name.slice(0, 12)}`;
+        appState.themeCustom = {
+          ...appState.themeCustom,
+          accent: hit.accent,
+          accent2: hit.accent2,
+          bgTint: hit.bgTint,
+          glow: hit.glow || hexToRgbTuple(hit.accent),
+        };
+      }
+    }
+    if (extraPalette) {
+      appState.themeCustom = { ...appState.themeCustom, ...extraPalette };
+    }
+    if (wpImg) wpImg.style.backgroundImage = wpUrl ? `url("${wpUrl}")` : "none";
+    applyWallpaperVars();
+    if (lbl) lbl.textContent = shortText;
+  } else {
+    const found = THEMES.find((t) => t.id === raw) || THEMES[0];
+    appState.theme = found.id;
+    document.documentElement.removeAttribute("data-has-wallpaper");
+    document.documentElement.setAttribute("data-tone", found.tone || "dark");
+    if (wpImg) wpImg.style.backgroundImage = "none";
+    const rootStyle = document.documentElement.style;
+    rootStyle.removeProperty("--anime-tint");
+    rootStyle.removeProperty("--anime-accent");
+    rootStyle.removeProperty("--anime-accent2");
+    rootStyle.removeProperty("--anime-glow");
+
+    if (found.id === "obsidian") {
+      document.documentElement.removeAttribute("data-theme");
+    } else {
+      document.documentElement.setAttribute("data-theme", found.id);
+    }
+    if (lbl) lbl.textContent = found.shortName;
+  }
+
   renderThemePopover();
   if (appState.view === "settings") {
-    $$(".theme-card").forEach((el) => el.classList.toggle("active", el.dataset.themeId === found.id));
+    $$(".theme-card[data-theme-id]").forEach((el) => {
+      el.classList.toggle("active", el.dataset.themeId === appState.theme);
+    });
   }
   if (persist) scheduleSaveState();
+}
+
+async function pickRandomTheme(preferAnime = false) {
+  if (preferAnime || appState.themeCategory === "anime") {
+    const data = await loadAnimeThemesManifest();
+    const pool = getFilteredAnimeItems();
+    const list = pool.length ? pool : (data?.items || []);
+    if (!list.length) {
+      toast("Không tải được danh sách Anime/Japanese");
+      return;
+    }
+    const chosen = list[Math.floor(Math.random() * list.length)];
+    applyTheme(`anime:${chosen.id}`, true, {
+      accent: chosen.accent,
+      accent2: chosen.accent2,
+      bgTint: chosen.bgTint,
+      glow: chosen.glow,
+    });
+    toast(`🌸 Anime: ${chosen.name} (${chosen.colName})`);
+    return;
+  }
+  const corePool = getThemesForCategory(appState.themeCategory);
+  const candidates = corePool.filter((t) => t.id !== appState.theme);
+  const pickList = candidates.length ? candidates : corePool;
+  const chosen = pickList[Math.floor(Math.random() * pickList.length)];
+  if (chosen) {
+    applyTheme(chosen.id, true);
+    toast(`Giao diện: ${chosen.name}`);
+  }
+}
+
+function getThemesForCategory(cat) {
+  if (!cat || cat === "all") return THEMES;
+  if (cat === "light") return THEMES.filter((t) => t.cat === "light" || t.tone === "light");
+  return THEMES.filter((t) => t.cat === cat);
 }
 
 function renderThemePopover() {
   const pop = $("#theme-popover");
   if (!pop) return;
-  pop.innerHTML = THEMES.map((t) => `
-    <button class="theme-pop-item ${appState.theme === t.id ? "active" : ""}" data-theme-id="${t.id}">
-      <span class="theme-swatch" style="background:${t.swatch}"></span>
-      <span class="theme-pop-meta">
-        <div class="theme-pop-name">${esc(t.name)}</div>
-        <div class="theme-pop-sub">${esc(t.desc)}</div>
-      </span>
-    </button>
-  `).join("");
+  const animeTotal = appState.animeThemesData?.items?.length || 805;
+  const isAnimeActive = appState.theme.startsWith("anime:");
+  pop.innerHTML = `
+    <div class="theme-pop-header">
+      <span>Themes (${THEMES.length} + ${animeTotal} Anime)</span>
+      <div style="display:flex;gap:4px">
+        <button class="chip-btn" id="pop-btn-random-anime" style="padding:2px 8px;font-size:11px">🌸 Random</button>
+        <button class="chip-btn" id="pop-btn-open-studio" style="padding:2px 8px;font-size:11px">Studio</button>
+      </div>
+    </div>
+    ${isAnimeActive ? `
+      <button class="theme-pop-item active" data-theme-id="${esc(appState.theme)}">
+        <span class="theme-swatch" style="background:linear-gradient(135deg, ${appState.themeCustom?.bgTint || "#0b1120"} 0%, ${appState.themeCustom?.accent || "#38bdf8"} 100%)"></span>
+        <span class="theme-pop-meta">
+          <div class="theme-pop-name">🌸 Đang dùng Anime Theme</div>
+          <div class="theme-pop-sub">${esc(appState.theme === "anime:custom" ? "Ảnh tùy chọn từ máy" : "Màu tự động theo artwork")}</div>
+        </span>
+      </button>
+    ` : ""}
+    ${THEMES.map((t) => `
+      <button class="theme-pop-item ${appState.theme === t.id ? "active" : ""}" data-theme-id="${t.id}">
+        <span class="theme-swatch" style="background:${t.swatch}"></span>
+        <span class="theme-pop-meta">
+          <div class="theme-pop-name">${esc(t.name)}</div>
+          <div class="theme-pop-sub">${esc(t.desc)}</div>
+        </span>
+      </button>
+    `).join("")}
+  `;
+  pop.querySelector("#pop-btn-random-anime")?.addEventListener("click", async (e) => {
+    e.stopPropagation();
+    pop.style.display = "none";
+    await pickRandomTheme(true);
+  });
+  pop.querySelector("#pop-btn-open-studio")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    pop.style.display = "none";
+    navigate("settings");
+  });
   pop.querySelectorAll(".theme-pop-item").forEach((btn) => {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -238,6 +664,7 @@ function scheduleSaveState() {
         endlessPlayback: appState.endlessPlayback,
         prefetchCount: appState.prefetchCount,
         theme: appState.theme,
+        themeCustom: appState.themeCustom,
         likedIds: Array.from(appState.likedIds),
       }),
     }).catch(() => {});
@@ -1547,31 +1974,183 @@ function openYouTubeLogin(switchAccount = false) {
 }
 
 /* --- SETTINGS VIEW --- */
+function renderThemeStudioContent() {
+  const host = $("#theme-studio-body");
+  if (!host) return;
+  const cat = appState.themeCategory || "all";
+  const animeData = appState.animeThemesData;
+  const animeTotal = animeData?.items?.length || 0;
+
+  if (cat === "anime") {
+    if (!animeData) {
+      host.innerHTML = `<div class="empty-state" style="padding:28px 12px">Đang tải bộ sưu tập Anime / Japanese (800+ artwork từ Drive)...</div>`;
+      loadAnimeThemesManifest().then((loaded) => {
+        if (loaded && appState.view === "settings" && appState.themeCategory === "anime") {
+          renderSettingsView();
+        }
+      });
+      return;
+    }
+
+    const filtered = getFilteredAnimeItems();
+    const visible = filtered.slice(0, appState.animeVisibleCount);
+    const curBlur = appState.themeCustom?.blur ?? 6;
+    const curDim = appState.themeCustom?.dim ?? 58;
+    const hasCustom = !!appState.themeCustom?.customPath;
+
+    host.innerHTML = `
+      <div class="anime-controls-bar">
+        <select class="anime-select" id="anime-folder-select" title="Lọc theo thư mục cuộc thi">
+          <option value="all" ${appState.animeFolderFilter === "all" ? "selected" : ""}>Tất cả chủ đề (${animeTotal})</option>
+          ${(animeData.collections || []).map((c) => `
+            <option value="${esc(c.id)}" ${appState.animeFolderFilter === c.id ? "selected" : ""}>${esc(c.name)} (${c.count})</option>
+          `).join("")}
+        </select>
+        <input class="anime-search-inp" id="anime-search-input" type="search" value="${esc(appState.animeSearchQuery)}" placeholder="Tìm tên artwork..." />
+        <label class="anime-slider-group">
+          <span>Mờ nền <strong id="lbl-wp-blur">${curBlur}px</strong></span>
+          <input type="range" id="range-wp-blur" min="0" max="22" step="1" value="${curBlur}" />
+        </label>
+        <label class="anime-slider-group">
+          <span>Độ dịu <strong id="lbl-wp-dim">${curDim}%</strong></span>
+          <input type="range" id="range-wp-dim" min="25" max="88" step="1" value="${curDim}" />
+        </label>
+        <span class="setting-desc" style="margin-left:auto">${filtered.length} artwork • màu tự thích ứng</span>
+      </div>
+      <div class="theme-gallery">
+        ${hasCustom ? `
+          <button class="theme-card ${appState.theme === "anime:custom" ? "active" : ""}" data-theme-id="anime:custom">
+            <div class="theme-preview-box">
+              <img loading="lazy" decoding="async" src="/api/themes/custom-wallpaper?path=${encodeURIComponent(appState.themeCustom.customPath)}" alt="Custom Wallpaper" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover" />
+              <div class="anime-swatch-row" style="position:relative;z-index:2">
+                <span class="anime-swatch-dot" style="background:${appState.themeCustom.accent}"></span>
+                <span class="anime-swatch-dot" style="background:${appState.themeCustom.accent2}"></span>
+                <span class="anime-swatch-dot" style="background:${appState.themeCustom.bgTint}"></span>
+              </div>
+            </div>
+            <div class="theme-card-title">🖼️ Ảnh của anh</div>
+            <div class="theme-card-desc">Ảnh nền riêng &amp; phối màu tự trích xuất</div>
+          </button>
+        ` : ""}
+        ${visible.map((item) => `
+          <button class="theme-card ${appState.theme === "anime:" + item.id ? "active" : ""}" data-theme-id="anime:${esc(item.id)}">
+            <div class="theme-preview-box" style="background:${item.bgTint}">
+              <img loading="lazy" decoding="async" src="/api/themes/wallpaper/${esc(item.id)}?sz=400" alt="${esc(item.name)}" onerror="this.style.display='none'" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover" />
+              <div class="anime-swatch-row" style="position:relative;z-index:2" title="Bảng màu tự động: ${esc(item.accent)} / ${esc(item.accent2)}">
+                <span class="anime-swatch-dot" style="background:${item.accent}"></span>
+                <span class="anime-swatch-dot" style="background:${item.accent2}"></span>
+                <span class="anime-swatch-dot" style="background:${item.bgTint}"></span>
+              </div>
+            </div>
+            <div class="theme-card-title" title="${esc(item.name)}">${esc(item.name)}</div>
+            <div class="theme-card-desc">${esc(item.colName)}</div>
+          </button>
+        `).join("")}
+      </div>
+      ${visible.length < filtered.length ? `
+        <div style="display:flex;justify-content:center;margin-top:8px">
+          <button class="secondary-btn" id="btn-anime-load-more">Xem thêm (${visible.length}/${filtered.length})</button>
+        </div>
+      ` : ""}
+    `;
+
+    host.querySelector("#anime-folder-select")?.addEventListener("change", (e) => {
+      appState.animeFolderFilter = e.target.value;
+      appState.animeVisibleCount = 24;
+      renderThemeStudioContent();
+    });
+    host.querySelector("#anime-search-input")?.addEventListener("input", (e) => {
+      appState.animeSearchQuery = e.target.value;
+      appState.animeVisibleCount = 24;
+      renderThemeStudioContent();
+      const inp = $("#anime-search-input");
+      if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+    });
+    host.querySelector("#range-wp-blur")?.addEventListener("input", (e) => {
+      appState.themeCustom = { ...appState.themeCustom, blur: Number(e.target.value) };
+      const lb = $("#lbl-wp-blur");
+      if (lb) lb.textContent = `${e.target.value}px`;
+      applyWallpaperVars();
+    });
+    host.querySelector("#range-wp-blur")?.addEventListener("change", () => scheduleSaveState());
+    host.querySelector("#range-wp-dim")?.addEventListener("input", (e) => {
+      appState.themeCustom = { ...appState.themeCustom, dim: Number(e.target.value) };
+      const lb = $("#lbl-wp-dim");
+      if (lb) lb.textContent = `${e.target.value}%`;
+      applyWallpaperVars();
+    });
+    host.querySelector("#range-wp-dim")?.addEventListener("change", () => scheduleSaveState());
+    host.querySelector("#btn-anime-load-more")?.addEventListener("click", () => {
+      appState.animeVisibleCount += 24;
+      renderThemeStudioContent();
+    });
+    host.querySelectorAll(".theme-card[data-theme-id]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tid = btn.dataset.themeId;
+        applyTheme(tid, true);
+        if (tid === "anime:custom") toast("Đã bật ảnh nền riêng với màu thích ứng");
+        else {
+          const hit = (appState.animeThemesData?.items || []).find((x) => `anime:${x.id}` === tid);
+          if (hit) toast(`🌸 Anime: ${hit.name} (${hit.colName})`);
+        }
+      });
+    });
+    return;
+  }
+
+  const list = getThemesForCategory(cat);
+  host.innerHTML = `
+    <div class="theme-gallery">
+      ${list.map((t) => `
+        <button class="theme-card ${appState.theme === t.id ? "active" : ""}" data-theme-id="${t.id}">
+          <div class="theme-preview-box" style="background:${t.swatch}">
+            <div class="theme-preview-pill"></div>
+            <div class="theme-preview-dot" style="background:${t.dot}"></div>
+          </div>
+          <div class="theme-card-title">${esc(t.name)}</div>
+          <div class="theme-card-desc">${esc(t.desc)}</div>
+        </button>
+      `).join("")}
+    </div>
+  `;
+  host.querySelectorAll(".theme-card[data-theme-id]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      applyTheme(btn.dataset.themeId, true);
+      const found = THEMES.find((x) => x.id === btn.dataset.themeId);
+      if (found) toast(`Đã chuyển giao diện: ${found.name}`);
+    });
+  });
+}
+
 function renderSettingsView() {
   const stage = $("#main-stage");
+  const animeCount = appState.animeThemesData?.items?.length || 0;
   stage.innerHTML = `
     <div class="view-header">
       <div>
         <h1 class="view-title">Settings</h1>
-        <p class="view-subtitle">Giao diện (Themes), tài khoản YouTube Music, engine & cache</p>
+        <p class="view-subtitle">Giao diện (Multi-Theme &amp; Anime), tài khoản YouTube Music, engine &amp; cache</p>
       </div>
     </div>
     <div class="settings-grid">
-      <div class="setting-panel">
-        <h3>Giao diện & Chất liệu UI (Multi-Theme Studio)</h3>
-        <div class="setting-desc">Chọn phong cách hiển thị — đổi tức thì không dừng nhạc (Mặc định: Obsidian Dark)</div>
-        <div class="theme-gallery">
-          ${THEMES.map((t) => `
-            <button class="theme-card ${appState.theme === t.id ? "active" : ""}" data-theme-id="${t.id}">
-              <div class="theme-preview-box" style="background:${t.swatch}">
-                <div class="theme-preview-pill"></div>
-                <div class="theme-preview-dot" style="background:${t.dot}"></div>
-              </div>
-              <div class="theme-card-title">${esc(t.name)}</div>
-              <div class="theme-card-desc">${esc(t.desc)}</div>
-            </button>
-          `).join("")}
+      <div class="setting-panel theme-studio-panel">
+        <div class="theme-studio-head">
+          <div>
+            <h3>Giao diện &amp; Chất liệu UI (Multi-Theme Studio)</h3>
+            <div class="setting-desc">Chọn phong cách dịu mắt hoặc Anime/Japanese tự đổi màu theo ảnh nền (Mặc định: Obsidian Dark)</div>
+          </div>
+          <div class="theme-studio-actions">
+            <button class="secondary-btn" id="btn-theme-random">🎲 Ngẫu nhiên</button>
+            <button class="secondary-btn" id="btn-pick-custom-wp">🖼️ Ảnh từ máy</button>
+          </div>
         </div>
+        <div class="theme-cat-tabs">
+          ${THEME_CATEGORIES.map((c) => {
+            const label = c.id === "anime" && animeCount ? `🌸 Anime / Japanese (${animeCount})` : c.label;
+            return `<button class="theme-cat-btn ${appState.themeCategory === c.id ? "active" : ""}" data-theme-cat="${c.id}">${label}</button>`;
+          }).join("")}
+        </div>
+        <div id="theme-studio-body"></div>
       </div>
 
       <div class="setting-panel">
@@ -1657,12 +2236,53 @@ function renderSettingsView() {
       </div>
     </div>`;
 
-  $$(".theme-card[data-theme-id]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      applyTheme(btn.dataset.themeId, true);
-      const found = THEMES.find((x) => x.id === btn.dataset.themeId);
-      if (found) toast(`Đã chuyển giao diện: ${found.name}`);
+  renderThemeStudioContent();
+  if (!appState.animeThemesData) {
+    loadAnimeThemesManifest().then((loaded) => {
+      if (loaded && appState.view === "settings") {
+        const animeTab = $('.theme-cat-btn[data-theme-cat="anime"]');
+        if (animeTab) animeTab.textContent = `🌸 Anime / Japanese (${loaded.items?.length || 0})`;
+      }
     });
+  }
+
+  $$(".theme-cat-btn[data-theme-cat]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      appState.themeCategory = btn.dataset.themeCat;
+      $$(".theme-cat-btn[data-theme-cat]").forEach((b) => b.classList.toggle("active", b === btn));
+      renderThemeStudioContent();
+    });
+  });
+
+  $("#btn-theme-random")?.addEventListener("click", async () => {
+    await pickRandomTheme(appState.themeCategory === "anime");
+    if (appState.view === "settings" && appState.themeCategory === "anime") renderThemeStudioContent();
+  });
+
+  $("#btn-pick-custom-wp")?.addEventListener("click", async () => {
+    if (!window.pywebview?.api?.pick_wallpaper_file) {
+      toast("Tính năng chọn file trực tiếp hoạt động trên app Desktop");
+      return;
+    }
+    try {
+      const picked = await window.pywebview.api.pick_wallpaper_file();
+      if (!picked) return;
+      toast("Đang trích xuất bảng màu từ ảnh...");
+      const previewUrl = `/api/themes/custom-wallpaper?path=${encodeURIComponent(picked)}&t=${Date.now()}`;
+      const palette = await extractImagePalette(previewUrl);
+      appState.themeCustom = {
+        ...appState.themeCustom,
+        customPath: picked,
+        ...(palette || {}),
+      };
+      appState.themeCategory = "anime";
+      $$(".theme-cat-btn[data-theme-cat]").forEach((b) => b.classList.toggle("active", b.dataset.themeCat === "anime"));
+      applyTheme("anime:custom", true);
+      renderThemeStudioContent();
+      toast("Đã áp dụng ảnh nền & phối màu tự động!");
+    } catch {
+      toast("Không đọc được file ảnh này");
+    }
   });
 
   $("#btn-ytm-login")?.addEventListener("click", () => openYouTubeLogin(appState.authenticated));
@@ -2120,7 +2740,13 @@ async function boot() {
     appState.repeat = st.repeat || "off";
     appState.endlessPlayback = st.endlessPlayback ?? true;
     appState.prefetchCount = st.prefetchCount ?? 2;
+    if (st.themeCustom && typeof st.themeCustom === "object") {
+      appState.themeCustom = { ...appState.themeCustom, ...st.themeCustom };
+    }
     applyTheme(st.theme || "obsidian", false);
+    if ((st.theme || "").startsWith("anime:")) {
+      loadAnimeThemesManifest().catch(() => {});
+    }
     appState.likedIds = new Set(st.likedIds || []);
     appState.authenticated = !!st.authenticated;
     appState.cache = st.cache || appState.cache;

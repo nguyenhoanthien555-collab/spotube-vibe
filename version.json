@@ -1,6 +1,6 @@
 {
-  "version": "1.5.2",
+  "version": "1.6.0",
   "repo": "nguyenhoanthien555-collab/spotube-vibe",
   "branch": "main",
-  "changelog": "Sửa lỗi ghim app xuống Taskbar biến thành icon Python (HRESULT ctypes) và lỗi không bật app khi thư mục Spotube đang mở trong Explorer."
+  "changelog": "Multi-Theme UI Studio 22 chủ đề cùng bộ sưu tập 805+ Anime/Japanese themes tự phối màu thích ứng theo ảnh nền, tùy chỉnh mờ/dịu và chọn ảnh từ máy."
 }

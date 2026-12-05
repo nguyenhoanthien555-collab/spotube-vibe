@@ -1,11 +1,14 @@
 """FastAPI backend for Spotube Vibe standalone desktop app."""
 from __future__ import annotations
 
+import json
 import mimetypes
 import os
+import re
 from pathlib import Path
 from typing import Any
 
+import requests
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
@@ -21,7 +24,9 @@ from .ytm_service import YTMService
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = ROOT_DIR / "frontend"
+ASSETS_DIR = ROOT_DIR / "assets"
 DATA_DIR = ROOT_DIR / "data"
+WALLPAPER_CACHE_DIR = DATA_DIR / "theme_wallpapers"
 CACHE_DIR = DATA_DIR / "music_cache"
 DOWNLOADS_DIR = Path.home() / "Music" / "Spotube"
 
@@ -445,6 +450,77 @@ def api_stream_meta(video_id: str) -> dict[str, Any]:
     if info:
         return {"cached": False, "ext": info.ext, "abr": int(info.abr), "status": audio_engine.get_status(video_id)}
     return {"cached": False, "status": audio_engine.get_status(video_id)}
+
+
+_ANIME_MANIFEST_CACHE: dict[str, Any] | None = None
+_WALLPAPER_HTTP = requests.Session()
+
+
+@app.get("/api/themes/anime")
+def api_themes_anime() -> dict[str, Any]:
+    global _ANIME_MANIFEST_CACHE
+    if _ANIME_MANIFEST_CACHE is not None:
+        return _ANIME_MANIFEST_CACHE
+    manifest = ASSETS_DIR / "anime_themes.json"
+    if not manifest.exists():
+        return {"collections": [], "items": [], "total": 0}
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        _ANIME_MANIFEST_CACHE = data
+        return data
+    except Exception as exc:
+        return {"collections": [], "items": [], "total": 0, "error": str(exc)}
+
+
+@app.get("/api/themes/wallpaper/{file_id}")
+def api_theme_wallpaper(file_id: str, sz: int = Query(1600)):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{10,80}", file_id):
+        raise HTTPException(status_code=400, detail="Invalid wallpaper id")
+    req_sz = 400 if sz <= 500 else 1600
+    WALLPAPER_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    cached = WALLPAPER_CACHE_DIR / f"{file_id}_w{req_sz}.img"
+    if cached.exists() and cached.stat().st_size > 2048:
+        return FileResponse(
+            path=str(cached),
+            media_type="image/jpeg",
+            headers={"Cache-Control": "public, max-age=604800"},
+        )
+    try:
+        r = _WALLPAPER_HTTP.get(
+            f"https://drive.google.com/thumbnail?id={file_id}&sz=w{req_sz}",
+            timeout=(6, 15),
+        )
+        if r.status_code != 200 or not r.content or "image" not in (r.headers.get("content-type") or ""):
+            raise HTTPException(status_code=502, detail="Could not fetch wallpaper")
+        tmp = cached.with_suffix(".tmp")
+        tmp.write_bytes(r.content)
+        tmp.replace(cached)
+        # Keep disk wallpaper cache bounded (<= 160 files)
+        try:
+            files = sorted(WALLPAPER_CACHE_DIR.glob("*.img"), key=lambda p: p.stat().st_mtime)
+            while len(files) > 160:
+                files.pop(0).unlink(missing_ok=True)
+        except Exception:
+            pass
+        mime = r.headers.get("content-type", "image/jpeg").split(";")[0]
+        return FileResponse(
+            path=str(cached),
+            media_type=mime,
+            headers={"Cache-Control": "public, max-age=604800"},
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@app.get("/api/themes/custom-wallpaper")
+def api_custom_wallpaper(path: str = Query(...)):
+    p = Path(path)
+    if not p.exists() or not p.is_file() or p.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
+        raise HTTPException(status_code=404, detail="Wallpaper image not found")
+    mime = mimetypes.guess_type(str(p))[0] or "image/jpeg"
+    return FileResponse(path=str(p), media_type=mime)
 
 
 # Serve frontend assets
