@@ -1,6 +1,6 @@
 {
-  "version": "1.5.1",
+  "version": "1.5.2",
   "repo": "nguyenhoanthien555-collab/spotube-vibe",
   "branch": "main",
-  "changelog": "Tăng tốc tìm kiếm lời bài hát (đua song song đa nguồn LRCLib/NetEase/YTMusic/YouTube CC + chốt sớm), Prefetch lyrics cho 2 bài kế tiếp (~0ms khi chuyển bài), Cache đĩa bền vững + Singleflight, và port Rust (PyO3) cho build_query_variants (3.4x)."
+  "changelog": "Sửa lỗi ghim app xuống Taskbar biến thành icon Python (HRESULT ctypes) và lỗi không bật app khi thư mục Spotube đang mở trong Explorer."
 }

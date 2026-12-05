@@ -1,6 +1,11 @@
 # Spotube Vibe — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
-- **Thời gian hoàn thành**: `2026-12-05 21:22 (+07:00)`
+- **Thời gian hoàn thành**: `2026-12-06 01:18 (+07:00)`
+
+### Sửa triệt để lỗi không bật app & ghim Taskbar biến thành Python (`v1.5.2` - `2026-12-06 01:18`):
+- **Sửa lỗi import `HRESULT` trong `_bind_taskbar_app_properties` (`main.py`)**: Sửa `from ctypes.wintypes import HRESULT` (vốn luôn ném `ImportError` ngầm khiến Windows không nhận `PKEY_AppUserModel_RelaunchCommand` & `RelaunchIconResource` khi ghim Taskbar) thành `from ctypes import HRESULT`, kèm ghi log rõ thay vì nuốt lỗi im lặng.
+- **Tách riêng cửa sổ app khỏi Windows Explorer (`_find_own_window` + `_bring_existing_to_front` trong `main.py`)**: Chặn trường hợp đang mở thư mục `E:\Spotube` trên Explorer (tiêu đề `"Spotube"`) khiến `FindWindowW` nhận nhầm Explorer là app đang chạy và thoát mà không mở app.
+- **Kiểm chứng thực tế**: `SHGetPropertyStoreForWindow` + `SetValue` + `Commit` trả về `hr=0x0` đầy đủ cho `PKEY_AppUserModel_ID`, `RelaunchCommand=Spotube.exe`, `RelaunchIconResource=Spotube.exe,0` và `Spotube.exe` khởi chạy lên màn hình kèm icon xanh lá ngay cả khi Explorer `Spotube` đang mở.
 
 ### Tăng Tốc Tìm Kiếm & Hiển Thị Lyrics Toàn Diện + Port Rust `fast-anything` (`v1.5.1` - `2026-12-05 21:22`):
 - **Đua song song đa nguồn & Chốt sớm (`backend/lyrics_service.py`)**:

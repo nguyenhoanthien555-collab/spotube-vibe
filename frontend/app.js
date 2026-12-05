@@ -116,7 +116,7 @@ const appState = {
   homeSections: null,
   loadingRadio: false,
   theme: "obsidian",
-  appVersion: "1.5.1",
+  appVersion: "1.5.2",
   updateInfo: null,
   updatingNow: false,
   lastUpdateCheckAt: 0,

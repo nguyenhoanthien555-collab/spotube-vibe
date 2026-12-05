@@ -95,8 +95,7 @@ def find_free_port(preferred: int = 14820) -> int:
 def _bind_taskbar_app_properties(hwnd: int, ico_path: Path) -> None:
     """Bind Windows 11 Taskbar AppUserModelID, Icon, DisplayName & RelaunchCommand to Spotube.exe (never Python!)."""
     try:
-        from ctypes import POINTER, Structure, byref, c_uint32, c_ulong, c_ushort, c_void_p, c_wchar_p, cast, sizeof
-        from ctypes.wintypes import HRESULT
+        from ctypes import HRESULT, POINTER, Structure, byref, c_uint32, c_ulong, c_ushort, c_void_p, c_wchar_p, cast
 
         class GUID(Structure):
             _fields_ = [("Data1", c_ulong), ("Data2", c_ushort), ("Data3", c_ushort), ("Data4", ctypes.c_ubyte * 8)]
@@ -117,6 +116,7 @@ def _bind_taskbar_app_properties(hwnd: int, ico_path: Path) -> None:
         store_ptr = c_void_p()
         hr = shell32.SHGetPropertyStoreForWindow(hwnd, byref(IID_IPropertyStore), byref(store_ptr))
         if hr != 0 or not store_ptr.value:
+            _log(f"TASKBAR: SHGetPropertyStoreForWindow failed hr={hr}")
             return
 
         # IPropertyStore vtable: 0=QI, 1=AddRef, 2=Release, 3=GetCount, 4=GetAt, 5=GetValue, 6=SetValue, 7=Commit
@@ -142,8 +142,36 @@ def _bind_taskbar_app_properties(hwnd: int, ico_path: Path) -> None:
             SetValue(store_ptr, byref(pk), byref(pv))
         Commit(store_ptr)
         Release(store_ptr)
-    except Exception:
-        pass
+        _log(f"TASKBAR: Bound AUMID + RelaunchCommand={relaunch_cmd}")
+    except Exception as exc:
+        _log(f"TASKBAR BIND ERROR: {exc}")
+
+
+def _find_own_window(window_title: str) -> int:
+    """Find top-level HWND belonging to THIS process only (never Explorer folder named Spotube)."""
+    user32 = ctypes.windll.user32
+    my_pid = os.getpid()
+    found = 0
+
+    @ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+    def _cb(hwnd, _lparam):
+        nonlocal found
+        pid = ctypes.c_ulong(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value != my_pid:
+            return 1
+        n = user32.GetWindowTextLengthW(hwnd)
+        if n <= 0:
+            return 1
+        buf = ctypes.create_unicode_buffer(n + 1)
+        user32.GetWindowTextW(hwnd, buf, n + 1)
+        if buf.value == window_title:
+            found = int(hwnd)
+            return 0
+        return 1
+
+    user32.EnumWindows(_cb, 0)
+    return found
 
 
 def style_windows_native_chrome(window_title: str, ico_path: Path) -> None:
@@ -171,8 +199,8 @@ def style_windows_native_chrome(window_title: str, ico_path: Path) -> None:
         set_class_long.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
         set_class_long.restype = ctypes.c_void_p
 
-        for _ in range(60):
-            hwnd = user32.FindWindowW(None, window_title)
+        for _ in range(80):
+            hwnd = _find_own_window(window_title)
             if hwnd:
                 _bind_taskbar_app_properties(hwnd, ico_path)
                 if hicon_big:
@@ -376,10 +404,33 @@ def _bring_existing_to_front(window_title: str) -> bool:
         return False
     try:
         user32 = ctypes.windll.user32
-        hwnd = user32.FindWindowW(None, window_title)
-        if hwnd:
-            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
-            user32.SetForegroundWindow(hwnd)
+        target_hwnd = 0
+
+        @ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+        def _cb(hwnd, _lparam):
+            nonlocal target_hwnd
+            if not user32.IsWindowVisible(hwnd):
+                return 1
+            n = user32.GetWindowTextLengthW(hwnd)
+            if n <= 0:
+                return 1
+            buf = ctypes.create_unicode_buffer(n + 1)
+            user32.GetWindowTextW(hwnd, buf, n + 1)
+            if buf.value != window_title:
+                return 1
+            cls_buf = ctypes.create_unicode_buffer(128)
+            user32.GetClassNameW(hwnd, cls_buf, 128)
+            cls_name = cls_buf.value
+            # Never confuse Windows File Explorer ("CabinetWClass") opened at E:\Spotube with our app!
+            if "WindowsForms" in cls_name or "Chrome_WidgetWin" in cls_name:
+                target_hwnd = int(hwnd)
+                return 0
+            return 1
+
+        user32.EnumWindows(_cb, 0)
+        if target_hwnd:
+            user32.ShowWindow(target_hwnd, 9)  # SW_RESTORE
+            user32.SetForegroundWindow(target_hwnd)
             return True
     except Exception:
         pass
@@ -423,7 +474,7 @@ def main() -> None:
 
         window = webview.create_window(
             title="Spotube",
-            url=f"http://127.0.0.1:{port}/?v=11",
+            url=f"http://127.0.0.1:{port}/?v=12",
             width=width,
             height=height,
             min_size=(960, 620),
