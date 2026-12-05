@@ -146,7 +146,8 @@ def apply_update() -> dict[str, Any]:
             "ok": True,
             "updatedTo": new_info.get("version"),
             "changelog": new_info.get("changelog", ""),
-            "needsRestart": True,
+            "hotApplied": True,
+            "needsRestart": False,
         }
     except Exception as exc:
         return {"ok": False, "error": str(exc)}

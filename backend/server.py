@@ -72,7 +72,31 @@ def api_update_check() -> dict[str, Any]:
 
 @app.post("/api/update/apply")
 def api_update_apply() -> dict[str, Any]:
-    return apply_update()
+    global ytm_service, lyrics_service
+    res = apply_update()
+    if res.get("ok"):
+        # Hot-reload stateless service modules in-place so updates take effect with ZERO restart/interruption
+        try:
+            import importlib
+            from . import lyrics_service as _ls_mod, updater as _up_mod, ytm_service as _ytm_mod
+
+            importlib.reload(_up_mod)
+            importlib.reload(_ytm_mod)
+            importlib.reload(_ls_mod)
+            old_auth = ytm_service._ytm_auth
+            old_pub = ytm_service._ytm_public
+            old_cache = ytm_service._cache
+            new_ytm = _ytm_mod.YTMService()
+            if old_auth is not None:
+                new_ytm._ytm_auth = old_auth
+                new_ytm._authenticated = True
+            new_ytm._ytm_public = old_pub
+            new_ytm._cache.update(old_cache)
+            ytm_service = new_ytm
+            lyrics_service = _ls_mod.LyricsService(data_dir=DATA_DIR, ytm_service=ytm_service)
+        except Exception:
+            pass
+    return res
 
 
 @app.get("/api/state")

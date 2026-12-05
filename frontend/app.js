@@ -115,8 +115,10 @@ const appState = {
   searchResults: [],
   homeSections: null,
   loadingRadio: false,
-  appVersion: "1.3.0",
+  appVersion: "1.3.2",
   updateInfo: null,
+  updatingNow: false,
+  lastUpdateCheckAt: 0,
 };
 
 let saveStateTimer = null;
@@ -1400,13 +1402,13 @@ function renderSettingsView() {
               appState.updateInfo?.hasUpdate
                 ? `Đã có bản mới v${esc(appState.updateInfo.remoteVersion)}: ${esc(appState.updateInfo.changelog || "")}`
                 : appState.updateInfo?.ok
-                ? "Đang dùng phiên bản mới nhất"
-                : "Cập nhật trực tiếp từ GitHub (giữ nguyên dữ liệu & tài khoản)"
+                ? "Đang dùng phiên bản mới nhất • Tự kiểm tra liên tục khi app mở"
+                : "Tự kiểm tra ngầm từ GitHub • Cập nhật không gián đoạn nhạc"
             }</div>
           </div>
           <div style="display:flex;gap:8px;flex-shrink:0">
             <button class="secondary-btn" id="btn-check-update">Kiểm tra</button>
-            ${appState.updateInfo?.hasUpdate ? `<button class="primary-btn" id="btn-apply-update">Cập nhật ngay</button>` : ""}
+            ${appState.updateInfo?.hasUpdate ? `<button class="primary-btn" id="btn-apply-update">${appState.updatingNow ? "Đang cập nhật..." : "Cập nhật ngay"}</button>` : ""}
           </div>
         </div>
       </div>
@@ -1495,26 +1497,76 @@ function renderSettingsView() {
     }
   });
 
-  $("#btn-apply-update")?.addEventListener("click", async () => {
-    const btn = $("#btn-apply-update");
-    if (btn) { btn.disabled = true; btn.textContent = "Đang tải..."; }
-    toast("Đang tải bản cập nhật từ GitHub...");
-    try {
-      const res = await api("/api/update/apply", { method: "POST" });
-      if (res.ok) {
-        toast(`Đã cập nhật lên v${res.updatedTo}! Đang khởi động lại...`, 3000);
-        setTimeout(() => {
-          if (window.pywebview?.api?.restart_app) window.pywebview.api.restart_app();
-        }, 900);
-      } else {
-        toast(`Cập nhật lỗi: ${res.error || "Unknown"}`);
-        if (btn) { btn.disabled = false; btn.textContent = "Cập nhật ngay"; }
-      }
-    } catch {
-      toast("Tải bản cập nhật thất bại");
+  $("#btn-apply-update")?.addEventListener("click", () => applySeamlessUpdate());
+}
+
+function hotReloadStylesheet() {
+  const oldLink = document.querySelector('link[rel="stylesheet"][href*="/static/styles.css"]');
+  if (!oldLink) return;
+  const fresh = document.createElement("link");
+  fresh.rel = "stylesheet";
+  fresh.href = `/static/styles.css?t=${Date.now()}`;
+  fresh.onload = () => {
+    try { oldLink.remove(); } catch {}
+  };
+  oldLink.after(fresh);
+}
+
+async function applySeamlessUpdate() {
+  if (appState.updatingNow) return;
+  appState.updatingNow = true;
+  const pill = $("#update-pill");
+  const pillSpan = pill?.querySelector("span");
+  const btn = $("#btn-apply-update");
+  if (pillSpan) pillSpan.textContent = "↓ Đang cập nhật...";
+  if (btn) { btn.disabled = true; btn.textContent = "Đang tải..."; }
+  toast("Đang cập nhật ngầm — nhạc vẫn phát bình thường...");
+
+  try {
+    const res = await api("/api/update/apply", { method: "POST" });
+    if (res.ok) {
+      appState.appVersion = res.updatedTo || appState.appVersion;
+      appState.updateInfo = {
+        ok: true,
+        localVersion: appState.appVersion,
+        remoteVersion: appState.appVersion,
+        hasUpdate: false,
+      };
+      hotReloadStylesheet();
+      updateUpdatePill();
+      if (appState.view === "settings") renderSettingsView();
+      toast(`✓ Đã cập nhật lên v${appState.appVersion} (không gián đoạn trải nghiệm!)`, 3600);
+    } else {
+      toast(`Cập nhật lỗi: ${res.error || "Unknown"}`);
+      updateUpdatePill();
       if (btn) { btn.disabled = false; btn.textContent = "Cập nhật ngay"; }
     }
-  });
+  } catch {
+    toast("Tải bản cập nhật thất bại");
+    updateUpdatePill();
+    if (btn) { btn.disabled = false; btn.textContent = "Cập nhật ngay"; }
+  } finally {
+    appState.updatingNow = false;
+  }
+}
+
+async function checkUpdatesSilently(force = false) {
+  const now = Date.now();
+  if (!force && now - appState.lastUpdateCheckAt < 45000) return;
+  appState.lastUpdateCheckAt = now;
+  try {
+    const h = await api("/api/health");
+    if (h.version) appState.appVersion = h.version;
+    const u = await api("/api/update/check");
+    const prevHadUpdate = !!appState.updateInfo?.hasUpdate;
+    const prevRemote = appState.updateInfo?.remoteVersion;
+    appState.updateInfo = u;
+    updateUpdatePill();
+    if (u.hasUpdate && (!prevHadUpdate || prevRemote !== u.remoteVersion)) {
+      toast(`Có bản cập nhật mới v${u.remoteVersion} — bấm ↑ góc trên để cập nhật không gián đoạn`, 4000);
+    }
+    if (appState.view === "settings") renderSettingsView();
+  } catch {}
 }
 
 function updateUpdatePill() {
@@ -1522,7 +1574,8 @@ function updateUpdatePill() {
   if (!pill) return;
   if (appState.updateInfo?.hasUpdate) {
     pill.style.display = "inline-flex";
-    pill.querySelector("span").textContent = `↑ v${appState.updateInfo.remoteVersion}`;
+    pill.querySelector("span").textContent = `↑ Cập nhật v${appState.updateInfo.remoteVersion}`;
+    pill.title = `Bấm để cập nhật ngay lên v${appState.updateInfo.remoteVersion} (không dừng nhạc, không reset app)`;
   } else {
     pill.style.display = "none";
   }
@@ -1681,7 +1734,7 @@ function bindEvents() {
   });
 
   $("#topbar-search-trigger").addEventListener("click", () => navigate("search"));
-  $("#update-pill")?.addEventListener("click", () => navigate("settings"));
+  $("#update-pill")?.addEventListener("click", () => applySeamlessUpdate());
 
   $$(".sidebar .nav-item").forEach((btn) => {
     btn.addEventListener("click", () => navigate(btn.dataset.view));
@@ -1839,16 +1892,10 @@ async function boot() {
     navigate("home");
   }
 
-  // Silent background check for GitHub updates
-  setTimeout(async () => {
-    try {
-      const h = await api("/api/health");
-      if (h.version) appState.appVersion = h.version;
-      const u = await api("/api/update/check");
-      appState.updateInfo = u;
-      updateUpdatePill();
-    } catch {}
-  }, 3500);
+  // Continuous non-intrusive background updater while app stays open
+  setTimeout(() => checkUpdatesSilently(true), 2500);
+  setInterval(() => checkUpdatesSilently(true), 120000);
+  window.addEventListener("focus", () => checkUpdatesSilently(false));
 }
 
 boot();

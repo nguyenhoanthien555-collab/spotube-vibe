@@ -1,6 +1,12 @@
 # Spotube Vibe — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
-- **Thời gian hoàn thành**: `2026-12-05 15:01 (+07:00)`
+- **Thời gian hoàn thành**: `2026-12-05 15:22 (+07:00)`
+
+### Nâng cấp Updater liên tục & không gián đoạn trải nghiệm (`v1.3.2` - `2026-12-05 15:22`):
+- **Luôn tự kiểm tra khi app đang mở**: Kiểm tra bản mới khi mở app (sau 2.5s), tự động kiểm tra định kỳ mỗi **2 phút** trong suốt quá trình mở app và khi cửa sổ lấy lại focus.
+- **Cập nhật 0% gián đoạn — không dừng nhạc, không reset app**:
+  - Bấm **`↑ Cập nhật v...`** ở thanh trên hoặc **`Cập nhật ngay`** trong Settings sẽ tải và ghi đè file mới xuống ổ đĩa (`data/` & `runtime/` giữ nguyên), hot-reload stylesheet `styles.css` và hot-reload các service backend (`ytm_service`, `lyrics_service`, `updater`) ngay tại chỗ.
+  - **Kiểm chứng thực tế khi đang phát nhạc**: Trước khi bấm (`cur=1.85s`, `paused=False`) → sau khi cập nhật (`cur=3.35s`, `paused=False`, `view=nowplaying`, `ver=1.3.3`) — nhạc chạy liên tục không khựng, không đóng/mở lại app (`ZERO_INTERRUPTION_UPDATER_VERIFIED=TRUE`).
 
 ### Bổ sung Nguồn YouTube đầy đủ & Bộ tự động cập nhật qua GitHub (`v1.3.0` - `2026-12-05 15:01`):
 - **Nguồn tìm kiếm toàn bộ YouTube (`ytm_service.search_youtube`)**: Thêm tab **`YouTube (Mọi video/remix)`** trong trang Search dùng Innertube trực tiếp (~`0.77s–1.23s`), tìm được mọi bản remix, cover, speed-up, live, fan-upload không có trên YouTube Music; đồng thời hỗ trợ **dán trực tiếp link `youtube.com` / `youtu.be` / `music.youtube.com`** vào ô Search để phát ngay.
