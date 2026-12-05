@@ -48,15 +48,26 @@ def get_local_info() -> dict[str, Any]:
     return default
 
 
+def _candidate_repos(local: dict[str, Any]) -> list[str]:
+    out: list[str] = []
+    for key in ("releaseRepo", "repo"):
+        val = str(local.get(key) or "").strip()
+        if val and "/" in val and val not in out:
+            out.append(val)
+    if not out:
+        out.append("nguyenhoanthien555-collab/spotube-vibe")
+    return out
+
+
 def _resolve_update_repo(local: dict[str, Any]) -> str:
-    return str(local.get("releaseRepo") or local.get("repo") or "nguyenhoanthien555-collab/Spotube_released").strip()
+    return _candidate_repos(local)[0]
 
 
 def check_for_updates() -> dict[str, Any]:
     local = get_local_info()
-    repo = _resolve_update_repo(local)
+    repos = _candidate_repos(local)
     branch = local.get("branch", "main").strip() or "main"
-    if not repo or "/" not in repo:
+    if not repos:
         return {
             "ok": False,
             "localVersion": local["version"],
@@ -64,90 +75,100 @@ def check_for_updates() -> dict[str, Any]:
             "error": "Chưa cấu hình repo GitHub trong version.json",
         }
 
-    url = f"https://raw.githubusercontent.com/{repo}/{branch}/version.json?t={int(time.time())}"
-    try:
-        r = requests.get(url, timeout=6, headers={"Cache-Control": "no-cache"})
-        if r.status_code == 404:
+    last_err = ""
+    for repo in repos:
+        url = f"https://raw.githubusercontent.com/{repo}/{branch}/version.json?t={int(time.time())}"
+        try:
+            r = requests.get(url, timeout=6, headers={"Cache-Control": "no-cache"})
+            if r.status_code == 404:
+                last_err = f"404 trên {repo}"
+                continue
+            r.raise_for_status()
+            remote = r.json()
+            remote_ver = str(remote.get("version") or "0.0.0")
+            has_update = _parse_ver(remote_ver) > _parse_ver(local["version"])
             return {
-                "ok": False,
+                "ok": True,
                 "localVersion": local["version"],
+                "remoteVersion": remote_ver,
+                "hasUpdate": has_update,
+                "changelog": remote.get("changelog") or "",
                 "repo": repo,
-                "hasUpdate": False,
-                "error": "Chưa tìm thấy repo/version.json trên GitHub (có thể repo chưa được push hoặc đang ở chế độ Private).",
+                "branch": branch,
             }
-        r.raise_for_status()
-        remote = r.json()
-        remote_ver = str(remote.get("version") or "0.0.0")
-        has_update = _parse_ver(remote_ver) > _parse_ver(local["version"])
-        return {
-            "ok": True,
-            "localVersion": local["version"],
-            "remoteVersion": remote_ver,
-            "hasUpdate": has_update,
-            "changelog": remote.get("changelog") or "",
-            "repo": repo,
-            "branch": branch,
-        }
-    except Exception as exc:
-        return {
-            "ok": False,
-            "localVersion": local["version"],
-            "repo": repo,
-            "hasUpdate": False,
-            "error": str(exc),
-        }
+        except Exception as exc:
+            last_err = str(exc)
+
+    return {
+        "ok": False,
+        "localVersion": local["version"],
+        "repo": repos[0],
+        "hasUpdate": False,
+        "error": last_err or "Không kiểm tra được phiên bản từ GitHub (repo có thể chưa tạo hoặc đang Private).",
+    }
 
 
 def apply_update() -> dict[str, Any]:
     local = get_local_info()
-    repo = _resolve_update_repo(local)
+    repos = _candidate_repos(local)
     branch = local.get("branch", "main").strip() or "main"
-    if not repo:
+    if not repos:
         return {"ok": False, "error": "Missing GitHub repo in version.json"}
 
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    # 1. Prefer silent Spotube_Setup.exe upgrade when distributed via Spotube_released
+    # 1. Prefer silent Spotube_Setup.exe upgrade when Spotube_released is live on GitHub
     if os.name == "nt":
-        setup_url = f"https://raw.githubusercontent.com/{repo}/{branch}/Spotube_Setup.exe"
-        setup_dir = DATA_DIR / "update_download"
-        setup_dir.mkdir(parents=True, exist_ok=True)
-        setup_exe = setup_dir / "Spotube_Setup.exe"
+        for repo in repos:
+            setup_url = f"https://raw.githubusercontent.com/{repo}/{branch}/Spotube_Setup.exe"
+            setup_dir = DATA_DIR / "update_download"
+            setup_dir.mkdir(parents=True, exist_ok=True)
+            setup_exe = setup_dir / "Spotube_Setup.exe"
+            try:
+                with requests.get(setup_url, stream=True, timeout=(8, 90)) as r:
+                    if r.status_code == 404:
+                        continue
+                    if r.status_code == 200:
+                        with open(setup_exe, "wb") as f:
+                            for chunk in r.iter_content(chunk_size=131072):
+                                if chunk:
+                                    f.write(chunk)
+                        if setup_exe.exists() and setup_exe.stat().st_size > 1_000_000 and setup_exe.read_bytes()[:2] == b"MZ":
+                            import subprocess
+
+                            remote_ver = check_for_updates().get("remoteVersion") or ""
+                            flags = 0x00000008 | 0x00000200 | 0x08000000  # DETACHED_PROCESS | NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+                            subprocess.Popen(
+                                [
+                                    str(setup_exe),
+                                    "--silent",
+                                    f"--wait-pid={os.getpid()}",
+                                    f"--dir={ROOT_DIR}",
+                                    "--relaunch",
+                                ],
+                                cwd=str(setup_dir),
+                                creationflags=flags,
+                                close_fds=True,
+                            )
+                            return {
+                                "ok": True,
+                                "updatedTo": remote_ver or local.get("version"),
+                                "hotApplied": False,
+                                "needsRestart": True,
+                                "restarting": True,
+                            }
+            except Exception:
+                pass
+
+    # 2. Fallback to source archive zip update from the first reachable repo (e.g. public spotube-vibe)
+    repo = repos[-1]
+    for cand in repos:
         try:
-            with requests.get(setup_url, stream=True, timeout=(8, 90)) as r:
-                if r.status_code == 200:
-                    with open(setup_exe, "wb") as f:
-                        for chunk in r.iter_content(chunk_size=131072):
-                            if chunk:
-                                f.write(chunk)
-                    if setup_exe.exists() and setup_exe.stat().st_size > 1_000_000 and setup_exe.read_bytes()[:2] == b"MZ":
-                        import subprocess
-
-                        remote_ver = check_for_updates().get("remoteVersion") or ""
-                        flags = 0x00000008 | 0x00000200 | 0x08000000  # DETACHED_PROCESS | NEW_PROCESS_GROUP | CREATE_NO_WINDOW
-                        subprocess.Popen(
-                            [
-                                str(setup_exe),
-                                "--silent",
-                                f"--wait-pid={os.getpid()}",
-                                f"--dir={ROOT_DIR}",
-                                "--relaunch",
-                            ],
-                            cwd=str(setup_dir),
-                            creationflags=flags,
-                            close_fds=True,
-                        )
-                        return {
-                            "ok": True,
-                            "updatedTo": remote_ver or local.get("version"),
-                            "hotApplied": False,
-                            "needsRestart": True,
-                            "restarting": True,
-                        }
-        except Exception as exc:
-            # Fall through to source zip check only if exe wasn't applicable
-            if "Spotube_released" in repo:
-                return {"ok": False, "error": f"Không tải được bộ cập nhật Spotube_Setup.exe: {exc}"}
-
+            probe = requests.get(f"https://raw.githubusercontent.com/{cand}/{branch}/version.json?t={int(time.time())}", timeout=4)
+            if probe.status_code == 200:
+                repo = cand
+                break
+        except Exception:
+            pass
     zip_url = f"https://github.com/{repo}/archive/refs/heads/{branch}.zip"
     tmp_zip = DATA_DIR / "update_download.zip"
     stage_dir = DATA_DIR / "update_stage"

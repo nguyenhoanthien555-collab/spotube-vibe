@@ -1,7 +1,7 @@
 {
-  "version": "1.6.1",
+  "version": "1.6.2",
   "repo": "nguyenhoanthien555-collab/spotube-vibe",
   "releaseRepo": "nguyenhoanthien555-collab/Spotube_released",
   "branch": "main",
-  "changelog": "Đổi mới icon Sakura Pulse sắc nét, phát hành bộ cài 1-click Spotube_Setup.exe và đồng bộ tự cập nhật qua Spotube_released."
+  "changelog": "Đổi mới icon Sakura Pulse sắc nét, phát hành bộ cài 1-click Spotube_Setup.exe và tự động dự phòng kênh cập nhật."
 }

@@ -1,6 +1,10 @@
 # Spotube Vibe — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
-- **Thời gian hoàn thành**: `2026-12-06 02:30 (+07:00)`
+- **Thời gian hoàn thành**: `2026-12-06 02:39 (+07:00)`
+
+### Đổi Icon Sakura Pulse, Bộ Cài 1-Click `Spotube_Setup.exe` & Updater Dự Phòng Đa Kênh (`v1.6.2` - `2026-12-06 02:39`):
+- **Cơ chế Updater 2 tầng (`backend/updater.py`)**: Kiểm tra `Spotube_released` trước (cài nâng cấp trực tiếp qua `Spotube_Setup.exe --silent`), tự động dự phòng sang `spotube-vibe` (khi repo giữ Public hoặc chưa tạo `Spotube_released`) để không bao giờ bị lỗi 404.
+- Đồng bộ lại bộ cài `E:\Spotube_released\Spotube_Setup.exe` (`v1.6.2`).
 
 ### Đổi Icon Sakura Pulse, Bộ Cài 1-Click `Spotube_Setup.exe` & Tách Repo `Spotube_released` (`v1.6.1` - `2026-12-06 02:30`):
 - **Thiết kế & đóng gói Icon `Sakura Pulse` mới (`assets/spotube_vibe.ico`, `assets/spotube.ico`, `assets/spotube.png`, `Spotube.exe`)**:

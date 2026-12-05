@@ -487,7 +487,7 @@ def main() -> None:
 
         window = webview.create_window(
             title="Spotube",
-            url=f"http://127.0.0.1:{port}/?v=14",
+            url=f"http://127.0.0.1:{port}/?v=15",
             width=width,
             height=height,
             min_size=(960, 620),
