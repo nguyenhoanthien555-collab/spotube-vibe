@@ -380,67 +380,80 @@ class YTMService:
         return self._cached(key, 300, _fetch)
 
     def search_youtube(self, query: str, limit: int = 25) -> list[dict[str, Any]]:
-        """Search all of YouTube (videos, remixes, covers, speed-ups, fan uploads) via Innertube in ~0.7s."""
+        """Search all of YouTube (videos, remixes, covers, speed-ups) with fast 4s Innertube + YTM-videos fallback."""
         q = query.strip()
         if not q:
             return []
         key = f"yt_search:{q.lower()}:{limit}"
 
         def _fetch():
-            r = requests.post(
-                "https://www.youtube.com/youtubei/v1/search?prettyPrint=false",
-                json={
-                    "context": {
-                        "client": {
-                            "clientName": "WEB",
-                            "clientVersion": "2.20241126.01.00",
-                            "hl": "vi",
-                            "gl": "VN",
-                        }
-                    },
-                    "query": q,
-                },
-                headers={"User-Agent": "Mozilla/5.0", "Content-Type": "application/json"},
-                timeout=8,
-            )
-            r.raise_for_status()
-            data = r.json()
             out: list[dict[str, Any]] = []
-            sections = (
-                data.get("contents", {})
-                .get("twoColumnSearchResultsRenderer", {})
-                .get("primaryContents", {})
-                .get("sectionListRenderer", {})
-                .get("contents", [])
-            )
-            for sec in sections:
-                for item in (sec.get("itemSectionRenderer", {}).get("contents") or []):
-                    vr = item.get("videoRenderer")
-                    if not vr:
-                        continue
-                    vid = vr.get("videoId")
-                    if not vid:
-                        continue
-                    title = "".join(x.get("text", "") for x in vr.get("title", {}).get("runs", []))
-                    author = "".join(x.get("text", "") for x in vr.get("ownerText", {}).get("runs", []))
-                    dur_txt = vr.get("lengthText", {}).get("simpleText", "")
-                    dur_sec = _parse_duration(dur_txt)
-                    if dur_sec <= 0:
-                        continue  # skip livestreams without duration
-                    out.append(
-                        {
-                            "kind": "track",
-                            "id": vid,
-                            "title": title or "YouTube Video",
-                            "artist": author or "YouTube",
-                            "album": "YouTube",
-                            "duration": dur_sec,
-                            "thumbnail": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
-                            "source": "yt",
-                        }
+            # 1. Try www.youtube.com Innertube with short 4s timeout
+            try:
+                r = requests.post(
+                    "https://www.youtube.com/youtubei/v1/search?prettyPrint=false",
+                    json={
+                        "context": {
+                            "client": {
+                                "clientName": "WEB",
+                                "clientVersion": "2.20241126.01.00",
+                                "hl": "vi",
+                                "gl": "VN",
+                            }
+                        },
+                        "query": q,
+                    },
+                    headers={"User-Agent": "Mozilla/5.0", "Content-Type": "application/json"},
+                    timeout=(3.0, 4.0),
+                )
+                if r.status_code == 200:
+                    data = r.json()
+                    sections = (
+                        data.get("contents", {})
+                        .get("twoColumnSearchResultsRenderer", {})
+                        .get("primaryContents", {})
+                        .get("sectionListRenderer", {})
+                        .get("contents", [])
                     )
-                    if len(out) >= limit:
-                        return out
+                    for sec in sections:
+                        for item in (sec.get("itemSectionRenderer", {}).get("contents") or []):
+                            vr = item.get("videoRenderer")
+                            if not vr:
+                                continue
+                            vid = vr.get("videoId")
+                            if not vid:
+                                continue
+                            title = "".join(x.get("text", "") for x in vr.get("title", {}).get("runs", []))
+                            author = "".join(x.get("text", "") for x in vr.get("ownerText", {}).get("runs", []))
+                            dur_txt = vr.get("lengthText", {}).get("simpleText", "")
+                            dur_sec = _parse_duration(dur_txt)
+                            if dur_sec <= 0:
+                                continue
+                            out.append(
+                                {
+                                    "kind": "track",
+                                    "id": vid,
+                                    "title": title or "YouTube Video",
+                                    "artist": author or "YouTube",
+                                    "album": "YouTube",
+                                    "duration": dur_sec,
+                                    "thumbnail": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+                                    "source": "yt",
+                                }
+                            )
+                            if len(out) >= limit:
+                                return out
+            except Exception:
+                pass
+
+            # 2. Fast reliable fallback (<0.7s): YouTube Music `videos` filter (covers, MVs, remixes, live)
+            if not out:
+                raw_vids = self._client().search(q, filter="videos", limit=limit)
+                for it in raw_vids or []:
+                    tr = normalize_track(it)
+                    if tr:
+                        tr["source"] = "yt"
+                        out.append({"kind": "track", **tr})
             return out
 
         return self._cached(key, 120, _fetch)

@@ -1091,6 +1091,7 @@ async function renderHomeView(forceRefresh = false) {
 
 /* --- SEARCH VIEW --- */
 let searchDebounce = null;
+let searchSeq = 0;
 function renderSearchView() {
   const stage = $("#main-stage");
   stage.innerHTML = `
@@ -1135,17 +1136,24 @@ function renderSearchView() {
 async function runSearch() {
   const q = appState.searchQuery.trim();
   const box = $("#search-results");
+  const mySeq = ++searchSeq;
   if (!q) {
     appState.searchResults = [];
-    if (box) box.innerHTML = `<div class="empty-state">Nhập từ khóa để tìm nhạc trên YouTube Music</div>`;
+    if (box) box.innerHTML = `<div class="empty-state">Nhập từ khóa để tìm nhạc trên YouTube / YouTube Music</div>`;
     return;
   }
   if (box) box.innerHTML = `<div class="empty-state">Đang tìm "${esc(q)}"...</div>`;
   try {
     const data = await api(`/api/search?q=${encodeURIComponent(q)}&filter=${encodeURIComponent(appState.searchFilter)}`);
+    if (mySeq !== searchSeq) return; // Ignore stale out-of-order response
     appState.searchResults = data.items || [];
+    if (!appState.searchResults.length && data.error) {
+      if (box) box.innerHTML = `<div class="empty-state">Lỗi tìm kiếm: ${esc(data.error)}</div>`;
+      return;
+    }
     if (appState.view === "search") renderSearchResults();
   } catch {
+    if (mySeq !== searchSeq) return;
     if (box) box.innerHTML = `<div class="empty-state">Lỗi tìm kiếm, thử lại nhé anh.</div>`;
   }
 }
