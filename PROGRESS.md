@@ -1,6 +1,15 @@
 # Spotube Vibe — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
-- **Thời gian hoàn thành**: `2026-12-06 01:48 (+07:00)`
+- **Thời gian hoàn thành**: `2026-12-06 02:30 (+07:00)`
+
+### Đổi Icon Sakura Pulse, Bộ Cài 1-Click `Spotube_Setup.exe` & Tách Repo `Spotube_released` (`v1.6.1` - `2026-12-06 02:30`):
+- **Thiết kế & đóng gói Icon `Sakura Pulse` mới (`assets/spotube_vibe.ico`, `assets/spotube.ico`, `assets/spotube.png`, `Spotube.exe`)**:
+  - Tách nền squircle bo cong siêu mịn không viền đen ở cả nền sáng & tối, xuất đủ 7 kích cỡ `16px..256px` trong `.ico` và biên dịch lại `Spotube.exe`.
+- **Bộ cài Windows 1-Click `Spotube_Setup.exe` (`SpotubeSetup.cs`, `scripts/build_release_exe.py`)**:
+  - Nhúng payload sạch (`runtime/`, `.fast/lib/*.pyd`, `backend/`, `frontend/`, `assets/`, `Spotube.exe`, `version.json`, `data/` rỗng) vào file `.exe` duy nhất (~24 MB) dùng trình biên dịch .NET gốc Windows (`csc.exe`).
+  - Cài đặt vào `%LocalAppData%\Spotube` không cần quyền Admin, tự tạo Shortcut Desktop & Start Menu chuẩn icon, đăng ký Uninstall trong Windows Settings (`--uninstall`), hỗ trợ nâng cấp ngầm (`--silent --wait-pid=<PID> --dir="..." --relaunch`) bảo toàn 100% thư mục `data/`.
+- **Đồng bộ Self-Updater sang `nguyenhoanthien555-collab/Spotube_released` (`backend/updater.py`, `backend/server.py`, `frontend/app.js`, `version.json`, `AGENTS.md`)**:
+  - Tách repo source (`spotube-vibe`, Private) khỏi repo phát hành công khai (`Spotube_released` chỉ chứa `Spotube_Setup.exe`, `version.json`, `README.md`).
 
 ### Multi-Theme UI Studio (22 Core Themes + 805+ Anime/Japanese Adaptive Themes) (`v1.6.0` - `2026-12-06 01:48`):
 - **Mở rộng 22 Core Themes chia 4 nhóm mềm mại dễ nhìn (`frontend/styles.css`, `frontend/app.js`)**:

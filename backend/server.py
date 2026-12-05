@@ -84,6 +84,18 @@ def api_update_check() -> dict[str, Any]:
 def api_update_apply() -> dict[str, Any]:
     global ytm_service, lyrics_service
     res = apply_update()
+    if res.get("ok") and res.get("restarting"):
+        # Give HTTP response ~0.6s to reach WebView before exiting so Spotube_Setup.exe swaps files cleanly
+        def _delayed_exit() -> None:
+            import time as _t
+
+            _t.sleep(0.6)
+            os._exit(0)
+
+        import threading as _th
+
+        _th.Thread(target=_delayed_exit, daemon=True).start()
+        return res
     if res.get("ok"):
         # Hot-reload stateless service modules in-place so updates take effect with ZERO restart/interruption
         try:

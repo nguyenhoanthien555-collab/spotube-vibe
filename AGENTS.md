@@ -9,8 +9,9 @@ Tài liệu này áp dụng bắt buộc cho mọi phiên làm việc và agent 
 Mỗi khi hoàn thiện tính năng mới, sửa lỗi, hoặc chuẩn bị phát hành bản mới lên GitHub để hệ thống Self-Updater (`backend/updater.py`) đồng bộ sang máy người dùng khác, **BẮT BUỘC** thực hiện đủ 5 bước sau theo đúng thứ tự:
 
 1. **Tăng số phiên bản SemVer trong [version.json](file:///E:/Spotube/version.json)**:
-   - Updater so sánh `_parse_ver(remote_ver) > _parse_ver(local_ver)` từ `https://raw.githubusercontent.com/nguyenhoanthien555-collab/spotube-vibe/main/version.json`.
-   - Nếu không tăng `"version"` (ví dụ `1.5.0` → `1.5.1` hoặc `1.6.0`), app phía người dùng khác sẽ **không phát hiện có bản cập nhật**.
+   - Updater đọc `releaseRepo` (`nguyenhoanthien555-collab/Spotube_released`) từ `https://raw.githubusercontent.com/nguyenhoanthien555-collab/Spotube_released/main/version.json` (vì repo dev `spotube-vibe` là Private).
+   - Khi phát hành bản mới, cần build lại `Spotube_Setup.exe` bằng `python scripts/build_release_exe.py` sang `E:\Spotube_released` và push cả `spotube-vibe` lẫn `Spotube_released`.
+   - Nếu không tăng `"version"` (ví dụ `1.6.0` → `1.6.1`), app phía người dùng khác sẽ **không phát hiện có bản cập nhật**.
    - Viết `"changelog"` ngắn gọn, rõ ràng bằng tiếng Việt mô tả các điểm mới.
 2. **Đồng bộ phiên bản & cache-bust ở Frontend / Launcher**:
    - Cập nhật `appVersion: "<X.Y.Z>"` mặc định trong `frontend/app.js`.

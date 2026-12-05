@@ -131,7 +131,7 @@ const appState = {
   animeFolderFilter: "all",
   animeSearchQuery: "",
   animeVisibleCount: 24,
-  appVersion: "1.6.0",
+  appVersion: "1.6.1",
   updateInfo: null,
   updatingNow: false,
   lastUpdateCheckAt: 0,
@@ -2381,7 +2381,11 @@ async function applySeamlessUpdate() {
 
   try {
     const res = await api("/api/update/apply", { method: "POST" });
-    if (res.ok) {
+    if (res.ok && res.restarting) {
+      if (pillSpan) pillSpan.textContent = "↻ Đang cài đặt lại...";
+      if (btn) btn.textContent = "Đang cài đặt...";
+      toast(`✓ Đã tải v${res.updatedTo || ""} — Spotube đang cài đặt và tự mở lại (~3 giây)...`, 5000);
+    } else if (res.ok) {
       appState.appVersion = res.updatedTo || appState.appVersion;
       appState.updateInfo = {
         ok: true,

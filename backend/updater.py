@@ -34,6 +34,7 @@ def get_local_info() -> dict[str, Any]:
     default = {
         "version": "1.3.0",
         "repo": "nguyenhoanthien555-collab/spotube-vibe",
+        "releaseRepo": "nguyenhoanthien555-collab/Spotube_released",
         "branch": "main",
         "changelog": "",
     }
@@ -47,9 +48,13 @@ def get_local_info() -> dict[str, Any]:
     return default
 
 
+def _resolve_update_repo(local: dict[str, Any]) -> str:
+    return str(local.get("releaseRepo") or local.get("repo") or "nguyenhoanthien555-collab/Spotube_released").strip()
+
+
 def check_for_updates() -> dict[str, Any]:
     local = get_local_info()
-    repo = local.get("repo", "").strip()
+    repo = _resolve_update_repo(local)
     branch = local.get("branch", "main").strip() or "main"
     if not repo or "/" not in repo:
         return {
@@ -95,13 +100,55 @@ def check_for_updates() -> dict[str, Any]:
 
 def apply_update() -> dict[str, Any]:
     local = get_local_info()
-    repo = local.get("repo", "").strip()
+    repo = _resolve_update_repo(local)
     branch = local.get("branch", "main").strip() or "main"
     if not repo:
         return {"ok": False, "error": "Missing GitHub repo in version.json"}
 
-    zip_url = f"https://github.com/{repo}/archive/refs/heads/{branch}.zip"
     DATA_DIR.mkdir(parents=True, exist_ok=True)
+    # 1. Prefer silent Spotube_Setup.exe upgrade when distributed via Spotube_released
+    if os.name == "nt":
+        setup_url = f"https://raw.githubusercontent.com/{repo}/{branch}/Spotube_Setup.exe"
+        setup_dir = DATA_DIR / "update_download"
+        setup_dir.mkdir(parents=True, exist_ok=True)
+        setup_exe = setup_dir / "Spotube_Setup.exe"
+        try:
+            with requests.get(setup_url, stream=True, timeout=(8, 90)) as r:
+                if r.status_code == 200:
+                    with open(setup_exe, "wb") as f:
+                        for chunk in r.iter_content(chunk_size=131072):
+                            if chunk:
+                                f.write(chunk)
+                    if setup_exe.exists() and setup_exe.stat().st_size > 1_000_000 and setup_exe.read_bytes()[:2] == b"MZ":
+                        import subprocess
+
+                        remote_ver = check_for_updates().get("remoteVersion") or ""
+                        flags = 0x00000008 | 0x00000200 | 0x08000000  # DETACHED_PROCESS | NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+                        subprocess.Popen(
+                            [
+                                str(setup_exe),
+                                "--silent",
+                                f"--wait-pid={os.getpid()}",
+                                f"--dir={ROOT_DIR}",
+                                "--relaunch",
+                            ],
+                            cwd=str(setup_dir),
+                            creationflags=flags,
+                            close_fds=True,
+                        )
+                        return {
+                            "ok": True,
+                            "updatedTo": remote_ver or local.get("version"),
+                            "hotApplied": False,
+                            "needsRestart": True,
+                            "restarting": True,
+                        }
+        except Exception as exc:
+            # Fall through to source zip check only if exe wasn't applicable
+            if "Spotube_released" in repo:
+                return {"ok": False, "error": f"Không tải được bộ cập nhật Spotube_Setup.exe: {exc}"}
+
+    zip_url = f"https://github.com/{repo}/archive/refs/heads/{branch}.zip"
     tmp_zip = DATA_DIR / "update_download.zip"
     stage_dir = DATA_DIR / "update_stage"
 
