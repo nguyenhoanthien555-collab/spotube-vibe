@@ -116,7 +116,7 @@ const appState = {
   homeSections: null,
   loadingRadio: false,
   theme: "obsidian",
-  appVersion: "1.5.0",
+  appVersion: "1.5.1",
   updateInfo: null,
   updatingNow: false,
   lastUpdateCheckAt: 0,
@@ -545,6 +545,26 @@ class DualDeckEngine {
         updateNowPlayingNextChip();
       })
       .catch(() => {});
+
+    // Background-resolve lyrics for next 2 tracks so Now Playing lyrics appear in ~0ms
+    const lyricsTodo = upcoming
+      .slice(0, 2)
+      .filter((t) => t && t.id && !_lyricsPrefetchedIds.has(t.id));
+    if (lyricsTodo.length) {
+      lyricsTodo.forEach((t) => _lyricsPrefetchedIds.add(t.id));
+      fetch("/api/lyrics/prefetch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tracks: lyricsTodo.map((t) => ({
+            id: t.id || "",
+            title: t.title || "",
+            artist: t.artist || "",
+            duration: Number(t.duration || 0),
+          })),
+        }),
+      }).catch(() => {});
+    }
   }
 
   preloadStandbyIfReady(nextTrack) {
@@ -671,6 +691,7 @@ function updateMediaSession(track) {
 /* ==========================================================================
    LYRICS & TRACK CHANGE UPDATES
    ========================================================================== */
+const _lyricsPrefetchedIds = new Set();
 async function fetchLyricsFor(track) {
   if (!track) return;
   if (appState.lyricsTrackId === track.id) return;
@@ -992,6 +1013,7 @@ function renderNowPlayingView() {
     const cur = appState.queue[appState.currentIndex];
     if (!cur) return;
     toast("Đang tìm lại lời đồng bộ mới nhất...");
+    _lyricsPrefetchedIds.delete(cur.id);
     try { await fetch(`/api/lyrics/override/${encodeURIComponent(cur.id)}`, { method: "DELETE" }); } catch {}
     appState.lyricsTrackId = null;
     appState.lyricsMode = "synced";

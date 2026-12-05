@@ -253,6 +253,17 @@ class LyricsOverrideBody(BaseModel):
     offset: float | None = None
 
 
+class LyricsPrefetchTrack(BaseModel):
+    id: str = ""
+    title: str = ""
+    artist: str = ""
+    duration: int = 0
+
+
+class LyricsPrefetchBody(BaseModel):
+    tracks: list[LyricsPrefetchTrack]
+
+
 @app.get("/api/lyrics")
 def api_lyrics(
     title: str = Query(""),
@@ -261,6 +272,13 @@ def api_lyrics(
     track_id: str = Query(""),
 ) -> dict[str, Any]:
     return lyrics_service.fetch(title, artist, duration, track_id=track_id)
+
+
+@app.post("/api/lyrics/prefetch")
+def api_lyrics_prefetch(body: LyricsPrefetchBody) -> dict[str, Any]:
+    payload = [t.model_dump() for t in body.tracks[:3]]
+    statuses = lyrics_service.prefetch_tracks(payload)
+    return {"statuses": statuses}
 
 
 @app.get("/api/lyrics/search")

@@ -36,12 +36,38 @@ _log("BOOT: main.py started")
 # with other WebView2 apps already holding port 9222 -> WebView2 silently fails to create the window.
 os.environ.pop("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", None)
 
-_RUNTIME_SITE = ROOT_DIR / "runtime" / "Lib" / "site-packages"
-_VENV_SITE = ROOT_DIR / ".venv" / "Lib" / "site-packages"
-if _RUNTIME_SITE.exists() and str(_RUNTIME_SITE) not in sys.path:
-    sys.path.insert(0, str(_RUNTIME_SITE))
-elif _VENV_SITE.exists() and str(_VENV_SITE) not in sys.path:
-    sys.path.insert(0, str(_VENV_SITE))
+def _resolve_site_packages() -> Path | None:
+    for base in (ROOT_DIR,):
+        for sub in ("runtime", ".venv"):
+            cand = base / sub / "Lib" / "site-packages"
+            if cand.exists():
+                return cand
+    # Support running directly inside a git/Orca worktree by falling back to main repo's runtime/.venv
+    git_file = ROOT_DIR / ".git"
+    if git_file.is_file():
+        try:
+            txt = git_file.read_text(encoding="utf-8", errors="ignore").strip()
+            if txt.lower().startswith("gitdir:"):
+                gitdir = Path(txt.split(":", 1)[1].strip())
+                if not gitdir.is_absolute():
+                    gitdir = (ROOT_DIR / gitdir).resolve()
+                # gitdir is <main_repo>/.git/worktrees/<name> -> parent.parent.parent is <main_repo>
+                for ancestor in gitdir.parents:
+                    if ancestor.name == ".git":
+                        main_repo = ancestor.parent
+                        for sub in ("runtime", ".venv"):
+                            cand = main_repo / sub / "Lib" / "site-packages"
+                            if cand.exists():
+                                return cand
+                        break
+        except Exception:
+            pass
+    return None
+
+
+_SITE_DIR = _resolve_site_packages()
+if _SITE_DIR is not None and str(_SITE_DIR) not in sys.path:
+    sys.path.insert(0, str(_SITE_DIR))
 sys.path.insert(0, str(ROOT_DIR))
 
 try:
@@ -397,7 +423,7 @@ def main() -> None:
 
         window = webview.create_window(
             title="Spotube",
-            url=f"http://127.0.0.1:{port}/?v=10",
+            url=f"http://127.0.0.1:{port}/?v=11",
             width=width,
             height=height,
             min_size=(960, 620),

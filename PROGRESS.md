@@ -1,6 +1,26 @@
 # Spotube Vibe — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
-- **Thời gian hoàn thành**: `2026-12-05 16:26 (+07:00)`
+- **Thời gian hoàn thành**: `2026-12-05 21:22 (+07:00)`
+
+### Tăng Tốc Tìm Kiếm & Hiển Thị Lyrics Toàn Diện + Port Rust `fast-anything` (`v1.5.1` - `2026-12-05 21:22`):
+- **Đua song song đa nguồn & Chốt sớm (`backend/lyrics_service.py`)**:
+  - Phá bỏ thác nước tuần tự bằng kiến trúc **Wave 1** (đua song song `LRCLib /api/get`, `LRCLib /api/search` top 3 variants, `YTMusic` trực tiếp theo `videoId`, và `NetEase` top 1) với cơ chế **Early Return** khi có bản Synced `score >= 88.0` khớp thời lượng (`<= 6s`) + hủy sớm tác vụ thừa (`cancel()`).
+  - **Wave 2** chạy song song các fallback còn lại (`variants[3:]`, `NetEase` variant 2, YTM song search, và `YouTube CC`) với ngân sách timeout chặt (`4.0s` Wave 1 / `7.0s` Wave 2) và chống gọi lặp `_extract_yt_json3_subs`.
+- **Tối ưu từng nguồn & tầng mạng**:
+  - **NetEase (`_netease_search_list`)**: Chấm điểm lọc trước danh sách bài từ `/api/search/get` bằng `score_candidate` rồi fetch `/api/song/lyric` **song song** tối đa 2 ứng viên khớp nhất (thay vì fetch tuần tự 4 bài).
+  - **YouTube CC (`_extract_yt_json3_subs` + `_youtube_timed_subtitles`)**: Dùng `_subs_ydl_pool` (tái sử dụng instance `YoutubeDL` thay vì khởi tạo mới mỗi lần) và chạy song song trích sub trực tiếp với tìm MV trên YouTube.
+  - **HTTP Keep-Alive & Thread-safe YTMusic**: Mỗi worker thread dùng `requests.Session` riêng với `HTTPAdapter(pool_connections=16, pool_maxsize=32)`, client `YTMusic` riêng timeout `(1.8s, 2.5s)` (tránh treo `9.0s` trên session dùng chung) và `_FAST_TIMEOUT = (2.0, 4.0)`.
+- **Cache đĩa bền vững + Singleflight + Prefetch hàng đợi (`backend/server.py`, `frontend/app.js`, `main.py`, `version.json`)**:
+  - Thêm `data/lyrics_cache.json` (TTL 14 ngày cho Synced, 2 ngày cho Plain, 6 giờ cho `none`, giới hạn 1000 mục, `clear_override` / nút `↻ Tìm lại` xóa sạch cả RAM lẫn đĩa) và cơ chế **Singleflight** gộp request trùng lặp.
+  - Bổ sung `POST /api/lyrics/prefetch` gọi từ `DualDeckEngine.triggerUpcomingPrefetch()` để tìm sẵn lời cho 2 bài kế tiếp trong hàng đợi.
+  - Bổ sung `_resolve_site_packages()` trong `main.py` hỗ trợ tự tìm `.venv`/`runtime` của repo gốc khi khởi chạy trong git/Orca worktree; đồng bộ `v1.5.1` và cache-bust `?v=11` / `?v=10`.
+- **Tăng tốc Rust (PyO3) qua `EL4CTEO/fast-anything`**:
+  - Port mới và bật `backend.lyrics_service.build_query_variants` (gồm `_fold`, `clean_track_title`, `primary_artist`, `is_generic_uploader`): **`3.4×` nhanh hơn** (`34.3µs` → `10.1µs`, đạt `397/397` test tương đương).
+  - Duy trì và build đầy đủ 2 port sẵn có: `score_candidate` (**`6.8×`**, `17.0µs` → `2.5µs`) và `parse_lrc` (**`2.8×`**, `19.3µs` → `7.0µs`).
+- **Kết quả kiểm chứng thực tế (`2026-12-05 21:22`)**:
+  - `TestClient(backend.server.app)` (`version=1.5.1`, `/`, `/api/lyrics`, `/api/lyrics/prefetch`) & cả hai chế độ **Rust** / **Python fallback (`FAST_ANYTHING_DISABLE=1`)** đều PASS.
+  - Benchmark 10 bài thực tế (cold): trung bình **`0.99s`**, các bài phổ biến (`Chúng Ta Của Hiện Tại`, `Nơi Này Có Anh`, `Waiting For You`, `04 Chiec Khan Gio Am`) **`0.24s–0.36s`**, `SUPERCAR` giảm từ `9.46s` → **`3.10s`**, warm cache toàn bộ 10 bài **`0.042ms`** (`0.005ms` từ disk reload).
+  - Kiểm chứng UI thật trên Chrome (`Playwright` + `uvicorn backend.server:app`) và desktop `Spotube.exe`: Track 1 cold render `0.84s` (`LRCLib • 99`), tự động bắn `POST /api/lyrics/prefetch`, chuyển sang Track 2 (`Nơi Này Có Anh`) hiển thị ngay `LRCLib • 57` trong **`4.7ms`**.
 
 ### Hybrid Search Queue, Lyrics Sync Đa Nguồn & Đa Giao Diện Multi-Theme Studio (`v1.5.0` - `2026-12-05 16:26`):
 - **Hàng đợi Search thông minh (`ytm_service.get_hybrid_radio` + `playSearchTrackHybrid`)**:

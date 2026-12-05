@@ -1,137 +1,34 @@
 {
   "version": 1,
   "command": [
-    "C:\\Users\\Hoan Thien\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
-    "E:\\Spotube\\bench_workload.py"
+    "E:\\Spotube\\.venv\\Scripts\\python.exe",
+    "bench_workload.py"
   ],
   "lang": "python",
-  "runtime": "C:\\Users\\Hoan Thien\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+  "runtime": "E:\\Spotube\\.venv\\Scripts\\python.exe",
   "base": ".",
-  "wall": 3.127713499998208,
-  "unprofiled": 1.0833839,
+  "wall": 0.45134490000782534,
+  "unprofiled": 0.424201,
   "hotspots": [
-    {
-      "id": "backend.lyrics_service.score_candidate",
-      "file": "backend/lyrics_service.py",
-      "line": 175,
-      "end_line": 268,
-      "name": "score_candidate",
-      "qualname": "score_candidate",
-      "module": "backend.lyrics_service",
-      "kind": "function",
-      "ncalls": 28800,
-      "tottime": 0.1338085,
-      "cumtime": 1.9812886,
-      "share": 0.6334623040125431,
-      "self_share": 0.04278157190550754,
-      "portability": 1.0,
-      "score": 0.6334623040125431,
-      "blockers": [],
-      "warnings": [
-        "calls _fold, _tokens, is_generic_uploader, they get ported together with it"
-      ],
-      "params": [
-        {
-          "name": "cand",
-          "annotation": "dict[str, Any]",
-          "default": null,
-          "kwonly": false,
-          "splat": false
-        },
-        {
-          "name": "raw_title",
-          "annotation": "str",
-          "default": null,
-          "kwonly": false,
-          "splat": false
-        },
-        {
-          "name": "clean_title",
-          "annotation": "str",
-          "default": null,
-          "kwonly": false,
-          "splat": false
-        },
-        {
-          "name": "raw_artist",
-          "annotation": "str",
-          "default": null,
-          "kwonly": false,
-          "splat": false
-        },
-        {
-          "name": "track_duration",
-          "annotation": "int",
-          "default": null,
-          "kwonly": false,
-          "splat": false
-        }
-      ],
-      "returns": "float",
-      "source": "def score_candidate(\n    cand: dict[str, Any],\n    raw_title: str,\n    clean_title: str,\n    raw_artist: str,\n    track_duration: int,\n) -> float:\n    \"\"\"Strictly score a lyrics candidate [0..100+]; rejects wrong-artist / wrong-song collisions.\"\"\"\n    c_title = cand.get(\"title\") or \"\"\n    c_artist = cand.get(\"artist\") or \"\"\n    c_dur = int(cand.get(\"duration\") or 0)\n    has_synced = bool(cand.get(\"hasSynced\"))\n    line_count = int(cand.get(\"lineCount\") or 0)\n\n    q_title_toks = set(_tokens(clean_title))\n    q_raw_toks = set(_tokens(raw_title))\n    q_art_toks = set(_tokens(primary_artist(raw_artist)))\n    c_title_toks = set(_tokens(c_title))\n    c_art_toks = set(_tokens(c_artist))\n\n    if not q_title_toks or not c_title_toks:\n        return -100.0\n\n    # 1. Title overlap: how much of candidate title appears in our cleaned title?\n    title_inter = q_title_toks & c_title_toks\n    c_title_cov = len(title_inter) / len(c_title_toks)\n    # How much of our cleaned title is explained by candidate (title + artist)?\n    combined_cand_toks = c_title_toks | c_art_toks\n    q_explained = len(q_title_toks & combined_cand_toks) / len(q_title_toks)\n\n    if c_title_cov < 0.5:\n        return -50.0  # Completely different song title\n\n    score = 0.0\n    score += c_title_cov * 38.0\n    score += q_explained * 32.0\n\n    # Exact folded title equality bonus\n    if _fold(c_title).strip() == _fold(clean_title).strip():\n        score += 14.0\n\n    # 2. Artist verification (CRITICAL to prevent wrong-artist collisions like Lạc/Trung Quân vs Lạc Quan/Wowy!)\n    generic_ch = is_generic_uploader(raw_artist)\n    all_raw_art_toks = set(_tokens(raw_artist))\n    art_in_artist = (len(all_raw_art_toks & c_art_toks) / len(q_art_toks)) if q_art_toks else 0.0\n    # Only count artist-in-title when >=2 artist tokens match raw_title (e.g. \"Sơn Tùng MTP\") OR uploader is generic/variant\n    art_title_hits = len(q_raw_toks & c_art_toks)\n    art_in_title = (art_title_hits / len(c_art_toks)) if c_art_toks else 0.0\n    strong_art_in_title = (art_in_title >= 0.5 and (art_title_hits >= 2 or generic_ch or bool(_SPEED_VARIANT.search(raw_title))))\n\n    # Extra unexplained words in clean_title beyond candidate title\n    extra_title_words = q_title_toks - c_title_toks\n    q_title_pure_cov = len(title_inter) / len(q_title_toks)\n\n    if art_in_artist >= 0.5:\n        score += 36.0\n    elif strong_art_in_title:\n        score += 32.0\n    elif art_in_artist > 0:\n        score += 14.0\n    else:\n        # Candidate artist matched NEITHER track artist NOR genuine artist-in-title!\n        if not generic_ch and not bool(_SPEED_VARIANT.search(raw_title)):\n            # Hard reject completely different singer on a genuine artist track\n            # (e.g. \"SUPERCAR / Zach Templar\" MUST NEVER match \"SUPERCAR / Sơn Tùng M-TP\"!)\n            return -50.0\n        elif extra_title_words:\n            # e.g. clean_title=\"Em Đừng Đi Sơn Tùng MTP\", cand=(\"Em Đừng Đi\", \"Lương Gia Huy\")\n            score -= 48.0\n        else:\n            score -= 12.0\n\n    # 3. Duration verification (skipped for speed-up/slowed/cover tracks)\n    is_variant = bool(_SPEED_VARIANT.search(raw_title))\n    if track_duration > 20 and c_dur > 20 and not is_variant:\n        diff = abs(track_duration - c_dur)\n        if diff <= 5:\n            score += 18.0\n        elif diff <= 12:\n            score += 10.0\n        elif diff <= 25:\n            score += 2.0\n        elif diff <= 45:\n            score -= 18.0\n        else:\n            score -= 40.0\n\n    # 4. Prefer synced lyrics with real substance over tiny/plain ones\n    if has_synced and line_count >= 6:\n        score += 12.0\n    elif has_synced:\n        score += 4.0\n\n    return round(score, 2)",
-      "calls": [
-        "_fold",
-        "_tokens",
-        "is_generic_uploader",
-        "primary_artist"
-      ],
-      "covered_by": null,
-      "owner": null,
-      "records": {}
-    },
-    {
-      "id": "backend.lyrics_service.parse_lrc",
-      "file": "backend/lyrics_service.py",
-      "line": 59,
-      "end_line": 79,
-      "name": "parse_lrc",
-      "qualname": "parse_lrc",
-      "module": "backend.lyrics_service",
-      "kind": "function",
-      "ncalls": 7200,
-      "tottime": 0.2274365,
-      "cumtime": 0.4327943,
-      "share": 0.13837402306836863,
-      "self_share": 0.07271653877509252,
-      "portability": 1.0,
-      "score": 0.13837402306836863,
-      "blockers": [],
-      "warnings": [],
-      "params": [
-        {
-          "name": "lrc_text",
-          "annotation": "str",
-          "default": null,
-          "kwonly": false,
-          "splat": false
-        }
-      ],
-      "returns": "list[dict[str, Any]]",
-      "source": "def parse_lrc(lrc_text: str) -> list[dict[str, Any]]:\n    lines: list[dict[str, Any]] = []\n    for raw in (lrc_text or \"\").splitlines():\n        s = raw.strip()\n        if not s:\n            continue\n        matches = list(_TS_TOKEN.finditer(s))\n        if not matches:\n            continue\n        text = _TS_TOKEN.sub(\"\", s).strip()\n        if not text or _CREDIT_LINE.match(text):\n            continue\n        for m in matches:\n            mins = int(m.group(1))\n            secs = int(m.group(2))\n            frac = m.group(3) or \"0\"\n            ms = int(frac.ljust(3, \"0\")[:3]) if len(frac) <= 3 else int(frac[:3])\n            t = mins * 60 + secs + ms / 1000.0\n            lines.append({\"time\": round(t, 3), \"text\": text})\n    lines.sort(key=lambda x: x[\"time\"])\n    return lines",
-      "calls": [],
-      "covered_by": null,
-      "owner": null,
-      "records": {}
-    },
     {
       "id": "backend.lyrics_service.build_query_variants",
       "file": "backend/lyrics_service.py",
       "line": 124,
-      "end_line": 172,
+      "end_line": 179,
       "name": "build_query_variants",
       "qualname": "build_query_variants",
       "module": "backend.lyrics_service",
       "kind": "function",
-      "ncalls": 7200,
-      "tottime": 0.026396500000000003,
-      "cumtime": 0.238387,
-      "share": 0.07621765868265637,
-      "self_share": 0.008439551768413291,
+      "ncalls": 180,
+      "tottime": 0.0008517,
+      "cumtime": 0.0115738,
+      "share": 0.025642917422572707,
+      "self_share": 0.0018870269720234643,
       "portability": 1.0,
-      "score": 0.07621765868265637,
+      "score": 0.025642917422572707,
       "blockers": [],
       "warnings": [
-        "calls clean_track_title, is_generic_uploader, primary_artist, they get ported together with it"
+        "calls _fold, clean_track_title, is_generic_uploader, they get ported together with it"
       ],
       "params": [
         {
@@ -150,8 +47,9 @@
         }
       ],
       "returns": "list[tuple[str, str]]",
-      "source": "def build_query_variants(title: str, artist: str) -> list[tuple[str, str]]:\n    \"\"\"Generate smart ordered (query_text, artist_hint) pairs.\"\"\"\n    clean = clean_track_title(title)\n    # Normalize \"MTP\" -> \"M-TP\" for LRCLib exact spelling too\n    clean_norm = re.sub(r\"\\bMTP\\b\", \"M-TP\", clean, flags=re.I)\n    p_art = primary_artist(artist)\n    generic_ch = is_generic_uploader(p_art)\n\n    variants: list[tuple[str, str]] = []\n    seen: set[tuple[str, str]] = set()\n\n    def add(t: str, a: str) -> None:\n        t2, a2 = re.sub(r\"\\s+\", \" \", t).strip(), a.strip()\n        key = (t2.lower(), a2.lower())\n        if t2 and key not in seen:\n            seen.add(key)\n            variants.append((t2, a2))\n\n    # 1. Clean title + real artist (skip artist if uploader looks like a reupload TV/Lyrics channel)\n    if not generic_ch:\n        add(clean_norm, p_art)\n        if clean_norm.lower() != clean.lower():\n            add(clean, p_art)\n\n    # 2. Clean title alone (handles \"Em Đừng Đi Sơn Tùng M-TP\" where artist is inside title!)\n    add(clean_norm, \"\")\n    if clean_norm.lower() != clean.lower():\n        add(clean, \"\")\n\n    # 3. If clean title has >= 5 words (often \"<Song Name> <Artist Name>\"), try trimming last 1-2 words\n    #    e.g. \"Em Đừng Đi Sơn Tùng M-TP\" -> \"Em Đừng Đi Sơn Tùng\" (hits LRCLib cleanly!)\n    words = clean.split()\n    if len(words) >= 5:\n        add(\" \".join(words[:-1]), \"\" if generic_ch else p_art)\n        if not generic_ch:\n            add(\" \".join(words[:-1]), \"\")\n\n    # 4. Bilingual split on \" - \" (e.g. \"アメヲマツ、 - Ame Wo Matsu\")\n    if \" - \" in clean:\n        for part in [p.strip() for p in clean.split(\" - \") if len(p.strip()) >= 2]:\n            if not generic_ch:\n                add(part, p_art)\n            add(part, \"\")\n\n    # 5. Fallback with raw channel artist if we skipped it earlier\n    if generic_ch and p_art:\n        add(clean_norm, p_art)\n\n    return variants[:6]",
+      "source": "def build_query_variants(title: str, artist: str) -> list[tuple[str, str]]:\n    \"\"\"Generate smart ordered (query_text, artist_hint) pairs.\"\"\"\n    clean = clean_track_title(title)\n    # Normalize \"MTP\" -> \"M-TP\" for LRCLib exact spelling too\n    clean_norm = re.sub(r\"\\bMTP\\b\", \"M-TP\", clean, flags=re.I)\n    p_art = primary_artist(artist)\n    generic_ch = is_generic_uploader(p_art)\n\n    variants: list[tuple[str, str]] = []\n    seen: set[tuple[str, str]] = set()\n\n    def add(t: str, a: str) -> None:\n        t2, a2 = re.sub(r\"\\s+\", \" \", t).strip(), a.strip()\n        key = (t2.lower(), a2.lower())\n        if t2 and key not in seen:\n            seen.add(key)\n            variants.append((t2, a2))\n\n    # 1. Clean title + real artist (skip artist if uploader looks like a reupload TV/Lyrics channel)\n    if not generic_ch:\n        add(clean_norm, p_art)\n        if clean_norm.lower() != clean.lower():\n            add(clean, p_art)\n\n    # 2. Clean title alone (handles \"Em Đừng Đi Sơn Tùng M-TP\" where artist is inside title!)\n    add(clean_norm, \"\")\n    if clean_norm.lower() != clean.lower():\n        add(clean, \"\")\n\n    # 3. If clean title has >= 5 words (often \"<Song Name> <Artist Name>\"), try trimming last 1-2 words\n    #    e.g. \"Em Đừng Đi Sơn Tùng M-TP\" -> \"Em Đừng Đi Sơn Tùng\" (hits LRCLib cleanly!)\n    words = clean.split()\n    if len(words) >= 5:\n        add(\" \".join(words[:-1]), \"\" if generic_ch else p_art)\n        if not generic_ch:\n            add(\" \".join(words[:-1]), \"\")\n\n    # 4. Bilingual split on \" - \" (e.g. \"アメヲマツ、 - Ame Wo Matsu\")\n    if \" - \" in clean:\n        for part in [p.strip() for p in clean.split(\" - \") if len(p.strip()) >= 2]:\n            if not generic_ch:\n                add(part, p_art)\n            add(part, \"\")\n\n    # 4.5 Unaccented normalized variant (catches LRCLib/NetEase uploads stripped of Vietnamese diacritics)\n    unacc = _fold(clean_norm).strip()\n    if unacc and unacc != clean_norm.lower():\n        if not generic_ch:\n            add(unacc, _fold(p_art).strip())\n        add(unacc, \"\")\n\n    # 5. Fallback with raw channel artist if we skipped it earlier\n    if generic_ch and p_art:\n        add(clean_norm, p_art)\n\n    return variants[:7]",
       "calls": [
+        "_fold",
         "clean_track_title",
         "is_generic_uploader",
         "primary_artist"
@@ -163,19 +61,19 @@
     {
       "id": "backend.ytm_service.normalize_track",
       "file": "backend/ytm_service.py",
-      "line": 59,
-      "end_line": 88,
+      "line": 60,
+      "end_line": 89,
       "name": "normalize_track",
       "qualname": "normalize_track",
       "module": "backend.ytm_service",
       "kind": "function",
-      "ncalls": 7200,
-      "tottime": 0.0264546,
-      "cumtime": 0.08500790000000001,
-      "share": 0.02717892799326048,
-      "self_share": 0.008458127638613689,
+      "ncalls": 180,
+      "tottime": 0.0006375,
+      "cumtime": 0.0017296000000000002,
+      "share": 0.0038321026779520777,
+      "self_share": 0.0014124453383409167,
       "portability": 1.0,
-      "score": 0.02717892799326048,
+      "score": 0.0038321026779520777,
       "blockers": [],
       "warnings": [
         "calls _parse_duration, _pick_thumb, they get ported together with it"
@@ -214,6 +112,32 @@
       "records": {}
     },
     {
+      "id": "bench_workload.py:load_real_tracks",
+      "file": "bench_workload.py",
+      "line": 66,
+      "end_line": 95,
+      "name": "load_real_tracks",
+      "qualname": "load_real_tracks",
+      "module": "__main__",
+      "kind": "function",
+      "ncalls": 1,
+      "tottime": 4.800000000000001e-6,
+      "cumtime": 0.0000843,
+      "share": 0.0001867751247406106,
+      "self_share": 0.000010634882547508078,
+      "portability": 1.0,
+      "score": 0.0001867751247406106,
+      "blockers": [],
+      "warnings": [],
+      "params": [],
+      "returns": "list[dict]",
+      "source": "def load_real_tracks() -> list[dict]:\n    cache_path = ROOT / \"data\" / \"home_cache.json\"\n    tracks: list[dict] = []\n    if cache_path.exists():\n        obj = json.loads(cache_path.read_text(encoding=\"utf-8\"))\n        for sec in obj.get(\"sections\", []):\n            for item in sec.get(\"items\", []):\n                if item.get(\"kind\") == \"track\" or item.get(\"id\"):\n                    tracks.append(\n                        {\n                            \"videoId\": item.get(\"id\", \"dQw4w9WgXcQ\"),\n                            \"title\": f\"{item.get('title', 'Track')} (Official MV) | 4K Lyrics\",\n                            \"artists\": [{\"name\": item.get(\"artist\", \"Artist\")}],\n                            \"album\": {\"name\": item.get(\"album\", \"Album\")},\n                            \"duration\": \"03:45\",\n                            \"thumbnails\": [{\"url\": item.get(\"thumbnail\", \"\"), \"width\": 544}],\n                        }\n                    )\n    if not tracks:\n        tracks = [\n            {\n                \"videoId\": \"abc123def45\",\n                \"title\": \"Sơn Tùng M-TP | Chúng Ta Của Hiện Tại (Official Music Video) [HD]\",\n                \"artists\": [{\"name\": \"Sơn Tùng M-TP\"}],\n                \"album\": {\"name\": \"Single\"},\n                \"duration\": \"05:01\",\n                \"thumbnails\": [{\"url\": \"https://i.ytimg.com/vi/abc123def45/hqdefault.jpg\", \"width\": 480}],\n            }\n        ]\n    return tracks",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
       "id": "backend.spotube_sync.upgrade_thumb_url",
       "file": "backend/spotube_sync.py",
       "line": 139,
@@ -222,13 +146,13 @@
       "qualname": "upgrade_thumb_url",
       "module": "backend.spotube_sync",
       "kind": "function",
-      "ncalls": 7200,
-      "tottime": 0.0057949,
-      "cumtime": 0.017337400000000003,
-      "share": 0.005543154767855155,
-      "self_share": 0.0018527592121219928,
+      "ncalls": 180,
+      "tottime": 0.0000394,
+      "cumtime": 0.0000394,
+      "share": 0.00008729466091079547,
+      "self_share": 0.00008729466091079547,
       "portability": 1.0,
-      "score": 0.005543154767855155,
+      "score": 0.00008729466091079547,
       "blockers": [],
       "warnings": [],
       "params": [
@@ -255,32 +179,6 @@
       "records": {}
     },
     {
-      "id": "bench_workload.py:load_real_tracks",
-      "file": "bench_workload.py",
-      "line": 66,
-      "end_line": 95,
-      "name": "load_real_tracks",
-      "qualname": "load_real_tracks",
-      "module": "__main__",
-      "kind": "function",
-      "ncalls": 1,
-      "tottime": 0.000308,
-      "cumtime": 0.0008106000000000001,
-      "share": 0.00025916696014531527,
-      "self_share": 0.0000984744926286172,
-      "portability": 1.0,
-      "score": 0.00025916696014531527,
-      "blockers": [],
-      "warnings": [],
-      "params": [],
-      "returns": "list[dict]",
-      "source": "def load_real_tracks() -> list[dict]:\n    cache_path = ROOT / \"data\" / \"home_cache.json\"\n    tracks: list[dict] = []\n    if cache_path.exists():\n        obj = json.loads(cache_path.read_text(encoding=\"utf-8\"))\n        for sec in obj.get(\"sections\", []):\n            for item in sec.get(\"items\", []):\n                if item.get(\"kind\") == \"track\" or item.get(\"id\"):\n                    tracks.append(\n                        {\n                            \"videoId\": item.get(\"id\", \"dQw4w9WgXcQ\"),\n                            \"title\": f\"{item.get('title', 'Track')} (Official MV) | 4K Lyrics\",\n                            \"artists\": [{\"name\": item.get(\"artist\", \"Artist\")}],\n                            \"album\": {\"name\": item.get(\"album\", \"Album\")},\n                            \"duration\": \"03:45\",\n                            \"thumbnails\": [{\"url\": item.get(\"thumbnail\", \"\"), \"width\": 544}],\n                        }\n                    )\n    if not tracks:\n        tracks = [\n            {\n                \"videoId\": \"abc123def45\",\n                \"title\": \"Sơn Tùng M-TP | Chúng Ta Của Hiện Tại (Official Music Video) [HD]\",\n                \"artists\": [{\"name\": \"Sơn Tùng M-TP\"}],\n                \"album\": {\"name\": \"Single\"},\n                \"duration\": \"05:01\",\n                \"thumbnails\": [{\"url\": \"https://i.ytimg.com/vi/abc123def45/hqdefault.jpg\", \"width\": 480}],\n            }\n        ]\n    return tracks",
-      "calls": [],
-      "covered_by": null,
-      "owner": null,
-      "records": {}
-    },
-    {
       "id": "bench_workload.py:main",
       "file": "bench_workload.py",
       "line": 98,
@@ -290,10 +188,10 @@
       "module": "__main__",
       "kind": "function",
       "ncalls": 1,
-      "tottime": 0.0446211,
-      "cumtime": 2.8783591000000004,
-      "share": 0.9202758181021532,
-      "self_share": 0.014266364230619447,
+      "tottime": 0.0006592000000000001,
+      "cumtime": 0.0256713,
+      "share": 0.05687734590455086,
+      "self_share": 0.001460523869857776,
       "portability": 0.0,
       "score": 0.0,
       "blockers": [
@@ -314,78 +212,6 @@
       "records": {}
     },
     {
-      "id": "backend.lyrics_service._tokens",
-      "file": "backend/lyrics_service.py",
-      "line": 53,
-      "end_line": 56,
-      "name": "_tokens",
-      "qualname": "_tokens",
-      "module": "backend.lyrics_service",
-      "kind": "function",
-      "ncalls": 144000,
-      "tottime": 0.05562,
-      "cumtime": 1.6878417,
-      "share": 0.5396407631328659,
-      "self_share": 0.017782958701310674,
-      "portability": 1.0,
-      "score": 0.0,
-      "blockers": [],
-      "warnings": [
-        "calls _fold, they get ported together with it"
-      ],
-      "params": [
-        {
-          "name": "s",
-          "annotation": "str",
-          "default": null,
-          "kwonly": false,
-          "splat": false
-        }
-      ],
-      "returns": "list[str]",
-      "source": "def _tokens(s: str) -> list[str]:\n    folded = _fold(s)\n    # Extract alphanumeric words and contiguous CJK/Kana/Hangul blocks\n    return re.findall(r\"[a-z0-9]+|[\\u3040-\\u30ff\\u3400-\\u9fff\\uac00-\\ud7af]+\", folded)",
-      "calls": [
-        "_fold"
-      ],
-      "covered_by": "backend.lyrics_service.score_candidate",
-      "owner": null,
-      "records": {}
-    },
-    {
-      "id": "backend.lyrics_service._fold",
-      "file": "backend/lyrics_service.py",
-      "line": 43,
-      "end_line": 50,
-      "name": "_fold",
-      "qualname": "_fold",
-      "module": "backend.lyrics_service",
-      "kind": "function",
-      "ncalls": 144000,
-      "tottime": 0.15700360000000002,
-      "cumtime": 1.4119014,
-      "share": 0.4514164740475139,
-      "self_share": 0.05019756445086482,
-      "portability": 1.0,
-      "score": 0.0,
-      "blockers": [],
-      "warnings": [],
-      "params": [
-        {
-          "name": "s",
-          "annotation": "str",
-          "default": null,
-          "kwonly": false,
-          "splat": false
-        }
-      ],
-      "returns": "str",
-      "source": "def _fold(s: str) -> str:\n    \"\"\"Lowercase and strip Vietnamese/Latin diacritics while keeping CJK/Kana/Hangul intact.\"\"\"\n    s = (s or \"\").lower().replace(\"đ\", \"d\")\n    s = unicodedata.normalize(\"NFKD\", s)\n    s = \"\".join(ch for ch in s if not unicodedata.combining(ch))\n    # Normalize common Vietnamese/pop artist spelling variants\n    s = re.sub(r\"\\bm[\\-\\s]?tp\\b\", \"mtp\", s)\n    return s",
-      "calls": [],
-      "covered_by": "backend.lyrics_service.score_candidate",
-      "owner": null,
-      "records": {}
-    },
-    {
       "id": "backend.lyrics_service.clean_track_title",
       "file": "backend/lyrics_service.py",
       "line": 82,
@@ -394,11 +220,11 @@
       "qualname": "clean_track_title",
       "module": "backend.lyrics_service",
       "kind": "function",
-      "ncalls": 14400,
-      "tottime": 0.0341148,
-      "cumtime": 0.17599900000000002,
-      "share": 0.05627081892254544,
-      "self_share": 0.010907265003658278,
+      "ncalls": 360,
+      "tottime": 0.0008339,
+      "cumtime": 0.0062709,
+      "share": 0.013893809368160084,
+      "self_share": 0.0018475892825764557,
       "portability": 1.0,
       "score": 0.0,
       "blockers": [],
@@ -420,26 +246,26 @@
       "records": {}
     },
     {
-      "id": "backend.lyrics_service.primary_artist",
+      "id": "backend.lyrics_service._fold",
       "file": "backend/lyrics_service.py",
-      "line": 111,
-      "end_line": 115,
-      "name": "primary_artist",
-      "qualname": "primary_artist",
+      "line": 43,
+      "end_line": 50,
+      "name": "_fold",
+      "qualname": "_fold",
       "module": "backend.lyrics_service",
       "kind": "function",
-      "ncalls": 36000,
-      "tottime": 0.0309728,
-      "cumtime": 0.1643564,
-      "share": 0.052548419156707986,
-      "self_share": 0.009902697289894916,
+      "ncalls": 360,
+      "tottime": 0.0004629,
+      "cumtime": 0.0034771000000000003,
+      "share": 0.007703864605404237,
+      "self_share": 0.0010256014856753102,
       "portability": 1.0,
       "score": 0.0,
       "blockers": [],
       "warnings": [],
       "params": [
         {
-          "name": "artist",
+          "name": "s",
           "annotation": "str",
           "default": null,
           "kwonly": false,
@@ -447,9 +273,9 @@
         }
       ],
       "returns": "str",
-      "source": "def primary_artist(artist: str) -> str:\n    s = (artist or \"\").strip()\n    s = re.sub(r\"\\s*-\\s*Topic$\", \"\", s, flags=re.I)\n    s = re.split(r\"[,&×]|feat\\.?|ft\\.?\", s, maxsplit=1, flags=re.I)[0].strip()\n    return s",
+      "source": "def _fold(s: str) -> str:\n    \"\"\"Lowercase and strip Vietnamese/Latin diacritics while keeping CJK/Kana/Hangul intact.\"\"\"\n    s = (s or \"\").lower().replace(\"đ\", \"d\")\n    s = unicodedata.normalize(\"NFKD\", s)\n    s = \"\".join(ch for ch in s if not unicodedata.combining(ch))\n    # Normalize common Vietnamese/pop artist spelling variants\n    s = re.sub(r\"\\bm[\\-\\s]?tp\\b\", \"mtp\", s)\n    return s",
       "calls": [],
-      "covered_by": "backend.lyrics_service.score_candidate",
+      "covered_by": "backend.lyrics_service.build_query_variants",
       "owner": null,
       "records": {}
     },
@@ -462,11 +288,11 @@
       "qualname": "build_query_variants.<locals>.add",
       "module": "backend.lyrics_service",
       "kind": "nested",
-      "ncalls": 17280,
-      "tottime": 0.0243745,
-      "cumtime": 0.0658039,
-      "share": 0.02103897943339046,
-      "self_share": 0.007793073118753992,
+      "ncalls": 720,
+      "tottime": 0.0009549,
+      "cumtime": 0.0027069000000000004,
+      "share": 0.005997409076635337,
+      "self_share": 0.002115676946794888,
       "portability": 0.0,
       "score": 0.0,
       "blockers": [
@@ -497,19 +323,181 @@
       "records": {}
     },
     {
+      "id": "backend.lyrics_service._fast_anything_load",
+      "file": "backend/lyrics_service.py",
+      "line": 1269,
+      "end_line": 1280,
+      "name": "_fast_anything_load",
+      "qualname": "_fast_anything_load",
+      "module": "backend.lyrics_service",
+      "kind": "function",
+      "ncalls": 1,
+      "tottime": 0.0000148,
+      "cumtime": 0.0026625000000000004,
+      "share": 0.005899036413070887,
+      "self_share": 0.00003279088785481657,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "does I/O: os.environ.get, os.path.abspath, sys.path.append"
+      ],
+      "warnings": [
+        "missing type hints, types are inferred from recorded calls"
+      ],
+      "params": [],
+      "returns": null,
+      "source": "def _fast_anything_load():\n    import os, sys\n    if os.environ.get(\"FAST_ANYTHING_DISABLE\"):\n        return None\n    lib = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), \"../.fast/lib\"))\n    if lib not in sys.path:\n        sys.path.append(lib)\n    try:\n        from fa_backend_lyrics_service_score_candidate import score_candidate\n    except ImportError:\n        return None\n    return score_candidate",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.lyrics_service._fast_anything_load",
+      "file": "backend/lyrics_service.py",
+      "line": 1288,
+      "end_line": 1299,
+      "name": "_fast_anything_load",
+      "qualname": "_fast_anything_load",
+      "module": "backend.lyrics_service",
+      "kind": "function",
+      "ncalls": 1,
+      "tottime": 0.0000111,
+      "cumtime": 0.0014289,
+      "share": 0.003165871598361311,
+      "self_share": 0.00002459316589111243,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "does I/O: os.environ.get, os.path.abspath, sys.path.append"
+      ],
+      "warnings": [
+        "missing type hints, types are inferred from recorded calls"
+      ],
+      "params": [],
+      "returns": null,
+      "source": "def _fast_anything_load():\n    import os, sys\n    if os.environ.get(\"FAST_ANYTHING_DISABLE\"):\n        return None\n    lib = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), \"../.fast/lib\"))\n    if lib not in sys.path:\n        sys.path.append(lib)\n    try:\n        from fa_backend_lyrics_service_parse_lrc import parse_lrc\n    except ImportError:\n        return None\n    return parse_lrc",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.lyrics_service.primary_artist",
+      "file": "backend/lyrics_service.py",
+      "line": 111,
+      "end_line": 115,
+      "name": "primary_artist",
+      "qualname": "primary_artist",
+      "module": "backend.lyrics_service",
+      "kind": "function",
+      "ncalls": 180,
+      "tottime": 0.0001662,
+      "cumtime": 0.0012804,
+      "share": 0.0028368549195477793,
+      "self_share": 0.0003682328082074672,
+      "portability": 1.0,
+      "score": 0.0,
+      "blockers": [],
+      "warnings": [],
+      "params": [
+        {
+          "name": "artist",
+          "annotation": "str",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": "str",
+      "source": "def primary_artist(artist: str) -> str:\n    s = (artist or \"\").strip()\n    s = re.sub(r\"\\s*-\\s*Topic$\", \"\", s, flags=re.I)\n    s = re.split(r\"[,&×]|feat\\.?|ft\\.?\", s, maxsplit=1, flags=re.I)[0].strip()\n    return s",
+      "calls": [],
+      "covered_by": "backend.lyrics_service.build_query_variants",
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.lyrics_service.is_generic_uploader",
+      "file": "backend/lyrics_service.py",
+      "line": 118,
+      "end_line": 121,
+      "name": "is_generic_uploader",
+      "qualname": "is_generic_uploader",
+      "module": "backend.lyrics_service",
+      "kind": "function",
+      "ncalls": 180,
+      "tottime": 0.0001105,
+      "cumtime": 0.0003958,
+      "share": 0.0008769346900632703,
+      "self_share": 0.00024482385864575885,
+      "portability": 1.0,
+      "score": 0.0,
+      "blockers": [],
+      "warnings": [],
+      "params": [
+        {
+          "name": "artist",
+          "annotation": "str",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": "bool",
+      "source": "def is_generic_uploader(artist: str) -> bool:\n    if not artist or not artist.strip():\n        return True\n    return bool(_GENERIC_UPLOADER.search(artist))",
+      "calls": [],
+      "covered_by": "backend.lyrics_service.build_query_variants",
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.ytm_service._parse_duration",
+      "file": "backend/ytm_service.py",
+      "line": 36,
+      "end_line": 50,
+      "name": "_parse_duration",
+      "qualname": "_parse_duration",
+      "module": "backend.ytm_service",
+      "kind": "function",
+      "ncalls": 180,
+      "tottime": 0.000255,
+      "cumtime": 0.0003863,
+      "share": 0.0008558864850213272,
+      "self_share": 0.0005649781353363666,
+      "portability": 1.0,
+      "score": 0.0,
+      "blockers": [],
+      "warnings": [],
+      "params": [
+        {
+          "name": "val",
+          "annotation": "Any",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": "int",
+      "source": "def _parse_duration(val: Any) -> int:\n    if isinstance(val, (int, float)):\n        return int(val)\n    if not isinstance(val, str):\n        return 0\n    parts = val.strip().split(\":\")\n    try:\n        nums = [int(p) for p in parts]\n        if len(nums) == 2:\n            return nums[0] * 60 + nums[1]\n        if len(nums) == 3:\n            return nums[0] * 3600 + nums[1] * 60 + nums[2]\n    except ValueError:\n        pass\n    return 0",
+      "calls": [],
+      "covered_by": "backend.ytm_service.normalize_track",
+      "owner": null,
+      "records": {}
+    },
+    {
       "id": "backend.ytm_service._pick_thumb",
       "file": "backend/ytm_service.py",
-      "line": 52,
-      "end_line": 56,
+      "line": 53,
+      "end_line": 57,
       "name": "_pick_thumb",
       "qualname": "_pick_thumb",
       "module": "backend.ytm_service",
       "kind": "function",
-      "ncalls": 7200,
-      "tottime": 0.0056622,
-      "cumtime": 0.0311877,
-      "share": 0.009971405629069884,
-      "self_share": 0.0018103320524732343,
+      "ncalls": 180,
+      "tottime": 0.0001405,
+      "cumtime": 0.0003845,
+      "share": 0.0008518984040660117,
+      "self_share": 0.00031129187456768433,
       "portability": 1.0,
       "score": 0.0,
       "blockers": [],
@@ -536,77 +524,50 @@
       "covered_by": "backend.ytm_service.normalize_track",
       "owner": null,
       "records": {}
-    },
-    {
-      "id": "backend.ytm_service._parse_duration",
-      "file": "backend/ytm_service.py",
-      "line": 35,
-      "end_line": 49,
-      "name": "_parse_duration",
-      "qualname": "_parse_duration",
-      "module": "backend.ytm_service",
-      "kind": "function",
-      "ncalls": 7200,
-      "tottime": 0.0105809,
-      "cumtime": 0.0157007,
-      "share": 0.005019865150695227,
-      "self_share": 0.0033829505164095315,
-      "portability": 1.0,
-      "score": 0.0,
-      "blockers": [],
-      "warnings": [],
-      "params": [
-        {
-          "name": "val",
-          "annotation": "Any",
-          "default": null,
-          "kwonly": false,
-          "splat": false
-        }
-      ],
-      "returns": "int",
-      "source": "def _parse_duration(val: Any) -> int:\n    if isinstance(val, (int, float)):\n        return int(val)\n    if not isinstance(val, str):\n        return 0\n    parts = val.strip().split(\":\")\n    try:\n        nums = [int(p) for p in parts]\n        if len(nums) == 2:\n            return nums[0] * 60 + nums[1]\n        if len(nums) == 3:\n            return nums[0] * 3600 + nums[1] * 60 + nums[2]\n    except ValueError:\n        pass\n    return 0",
-      "calls": [],
-      "covered_by": "backend.ytm_service.normalize_track",
-      "owner": null,
-      "records": {}
-    },
-    {
-      "id": "backend.lyrics_service.is_generic_uploader",
-      "file": "backend/lyrics_service.py",
-      "line": 118,
-      "end_line": 121,
-      "name": "is_generic_uploader",
-      "qualname": "is_generic_uploader",
-      "module": "backend.lyrics_service",
-      "kind": "function",
-      "ncalls": 7200,
-      "tottime": 0.0041877,
-      "cumtime": 0.0105686,
-      "share": 0.0033790179311519596,
-      "self_share": 0.0013389014051326629,
-      "portability": 1.0,
-      "score": 0.0,
-      "blockers": [],
-      "warnings": [],
-      "params": [
-        {
-          "name": "artist",
-          "annotation": "str",
-          "default": null,
-          "kwonly": false,
-          "splat": false
-        }
-      ],
-      "returns": "bool",
-      "source": "def is_generic_uploader(artist: str) -> bool:\n    if not artist or not artist.strip():\n        return True\n    return bool(_GENERIC_UPLOADER.search(artist))",
-      "calls": [],
-      "covered_by": "backend.lyrics_service.score_candidate",
-      "owner": null,
-      "records": {}
     }
   ],
   "ports": {
+    "backend.lyrics_service.build_query_variants": {
+      "id": "backend.lyrics_service.build_query_variants",
+      "file": "backend/lyrics_service.py",
+      "module": "backend.lyrics_service",
+      "func": "build_query_variants",
+      "ext": "fa_backend_lyrics_service_build_query_variants",
+      "crate_dir": ".fast/ports/backend.lyrics_service.build_query_variants",
+      "recorded": 180,
+      "calls_seen": 180,
+      "verify": {
+        "built": true,
+        "build_log": null,
+        "total": 397,
+        "derived": 217,
+        "edges": 17,
+        "held_out": 36,
+        "passed": 397,
+        "failed": 0,
+        "failures": [],
+        "micro": {
+          "original_ns": 34282.222218785646,
+          "rust_ns": 10102.777822693395,
+          "speedup": 3.3933461489946946,
+          "clock_ns": 0.0
+        },
+        "lang": "python",
+        "source_hash": "f2b36914cfaec53d",
+        "switched_off": false
+      },
+      "enabled": true,
+      "lang": "python",
+      "owner": null,
+      "line": 124,
+      "sources": [
+        "def build_query_variants(title: str, artist: str) -> list[tuple[str, str]]:\n    \"\"\"Generate smart ordered (query_text, artist_hint) pairs.\"\"\"\n    clean = clean_track_title(title)\n    # Normalize \"MTP\" -> \"M-TP\" for LRCLib exact spelling too\n    clean_norm = re.sub(r\"\\bMTP\\b\", \"M-TP\", clean, flags=re.I)\n    p_art = primary_artist(artist)\n    generic_ch = is_generic_uploader(p_art)\n\n    variants: list[tuple[str, str]] = []\n    seen: set[tuple[str, str]] = set()\n\n    def add(t: str, a: str) -> None:\n        t2, a2 = re.sub(r\"\\s+\", \" \", t).strip(), a.strip()\n        key = (t2.lower(), a2.lower())\n        if t2 and key not in seen:\n            seen.add(key)\n            variants.append((t2, a2))\n\n    # 1. Clean title + real artist (skip artist if uploader looks like a reupload TV/Lyrics channel)\n    if not generic_ch:\n        add(clean_norm, p_art)\n        if clean_norm.lower() != clean.lower():\n            add(clean, p_art)\n\n    # 2. Clean title alone (handles \"Em Đừng Đi Sơn Tùng M-TP\" where artist is inside title!)\n    add(clean_norm, \"\")\n    if clean_norm.lower() != clean.lower():\n        add(clean, \"\")\n\n    # 3. If clean title has >= 5 words (often \"<Song Name> <Artist Name>\"), try trimming last 1-2 words\n    #    e.g. \"Em Đừng Đi Sơn Tùng M-TP\" -> \"Em Đừng Đi Sơn Tùng\" (hits LRCLib cleanly!)\n    words = clean.split()\n    if len(words) >= 5:\n        add(\" \".join(words[:-1]), \"\" if generic_ch else p_art)\n        if not generic_ch:\n            add(\" \".join(words[:-1]), \"\")\n\n    # 4. Bilingual split on \" - \" (e.g. \"アメヲマツ、 - Ame Wo Matsu\")\n    if \" - \" in clean:\n        for part in [p.strip() for p in clean.split(\" - \") if len(p.strip()) >= 2]:\n            if not generic_ch:\n                add(part, p_art)\n            add(part, \"\")\n\n    # 4.5 Unaccented normalized variant (catches LRCLib/NetEase uploads stripped of Vietnamese diacritics)\n    unacc = _fold(clean_norm).strip()\n    if unacc and unacc != clean_norm.lower():\n        if not generic_ch:\n            add(unacc, _fold(p_art).strip())\n        add(unacc, \"\")\n\n    # 5. Fallback with raw channel artist if we skipped it earlier\n    if generic_ch and p_art:\n        add(clean_norm, p_art)\n\n    return variants[:7]",
+        "def _fold(s: str) -> str:\n    \"\"\"Lowercase and strip Vietnamese/Latin diacritics while keeping CJK/Kana/Hangul intact.\"\"\"\n    s = (s or \"\").lower().replace(\"đ\", \"d\")\n    s = unicodedata.normalize(\"NFKD\", s)\n    s = \"\".join(ch for ch in s if not unicodedata.combining(ch))\n    # Normalize common Vietnamese/pop artist spelling variants\n    s = re.sub(r\"\\bm[\\-\\s]?tp\\b\", \"mtp\", s)\n    return s",
+        "def clean_track_title(title: str) -> str:\n    \"\"\"Strip YouTube noise: full-width/ASCII pipes, track numbers, brackets, speed-up clauses, MV/Lyrics/HD.\"\"\"\n    s = (title or \"\").strip()\n    # Cut after ASCII '|' or full-width Japanese '｜'\n    if \"|\" in s or \"｜\" in s:\n        left = re.split(r\"[|｜]\", s, maxsplit=1)[0].strip()\n        if len(left) >= 2:\n            s = left\n    # Strip leading album track numbers like \"04 Chiec Khan Gio Am\" or \"01. Title\"\n    s = re.sub(r\"^\\d{1,2}\\s*[\\.\\-\\s]\\s*(?=[A-Za-zÀ-ỹ\\u3040-\\u9fff])\", \"\", s)\n    # Remove (...), [...], 【...】\n    s = re.sub(r\"\\s*[\\(\\[\\【][^)\\]\\】]*[\\)\\]\\】]\", \" \", s)\n    # Remove trailing clauses after - or / that contain speed up / cover / remix / official / mv\n    s = re.sub(\n        r\"\\s*[/\\-–—]\\s*(?:speed\\s*up|sped\\s*up|slowed|reverb|remix|cover|live|acoustic|official|m/?v|lyrics?|audio|ver\\.?|version|hd|4k|prod\\.?|ft\\.?|feat\\.?).*$\",\n        \"\",\n        s,\n        flags=re.I,\n    )\n    if \" / \" in s:\n        first = s.split(\" / \", 1)[0].strip()\n        if len(first) >= 2:\n            s = first\n    # Strip standalone YouTube noise words (e.g. \"Em Đừng Đi Sơn Tùng MTP MV Lyrics HD\")\n    s = _JUNK_WORDS.sub(\" \", s)\n    s = re.sub(r\"\\s+\", \" \", s).strip(\" -–—/|｜\")\n    return s",
+        "def is_generic_uploader(artist: str) -> bool:\n    if not artist or not artist.strip():\n        return True\n    return bool(_GENERIC_UPLOADER.search(artist))",
+        "def primary_artist(artist: str) -> str:\n    s = (artist or \"\").strip()\n    s = re.sub(r\"\\s*-\\s*Topic$\", \"\", s, flags=re.I)\n    s = re.split(r\"[,&×]|feat\\.?|ft\\.?\", s, maxsplit=1, flags=re.I)[0].strip()\n    return s"
+      ]
+    },
     "backend.lyrics_service.parse_lrc": {
       "id": "backend.lyrics_service.parse_lrc",
       "file": "backend/lyrics_service.py",
@@ -689,52 +650,53 @@
   "bench": {
     "lang": "python",
     "command": [
-      "C:\\Users\\Hoan Thien\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
-      "E:\\Spotube\\bench_workload.py"
+      "E:\\Spotube\\.venv\\Scripts\\python.exe",
+      "bench_workload.py"
     ],
     "runs": 5,
     "ports": [
+      "backend.lyrics_service.build_query_variants",
       "backend.lyrics_service.parse_lrc",
       "backend.lyrics_service.score_candidate"
     ],
     "before": {
-      "median": 1.0940017,
-      "mean": 1.0901530999999998,
-      "min": 1.0724279,
-      "max": 1.1085828,
-      "stddev": 0.014136784326995968
+      "median": 0.478794,
+      "mean": 0.49426037999999994,
+      "min": 0.4314239,
+      "max": 0.5974817,
+      "stddev": 0.060159916308232995
     },
     "after": {
-      "median": 0.5075744,
-      "mean": 0.5210845,
-      "min": 0.5042382,
-      "max": 0.5697554,
-      "stddev": 0.024842466827108795
+      "median": 0.4690938,
+      "mean": 0.46785151999999997,
+      "min": 0.3816422,
+      "max": 0.547952,
+      "stddev": 0.05594822975095459
     },
-    "speedup": 2.1230854172630944,
-    "speedup_q1": 2.0292828673878773,
-    "speedup_q3": 2.148303580850813,
+    "speedup": 1.1304407636262448,
+    "speedup_q1": 0.8801580842006613,
+    "speedup_q3": 1.2274417526796806,
     "aa": {
-      "median": 0.030895919348461476,
-      "q1": -1.4134563978790426,
-      "q3": 1.3584572022707353
+      "median": -9.294135401657366,
+      "q1": -18.52353363002795,
+      "q3": -5.467695200454193
     },
-    "verdict": "faster",
+    "verdict": "noise",
     "cpu_before": {
-      "median": 1.078125,
-      "mean": 1.078125,
-      "min": 1.0625,
-      "max": 1.09375,
-      "stddev": 0.013975424859373685
+      "median": 0.4375,
+      "mean": 0.41875,
+      "min": 0.3125,
+      "max": 0.46875,
+      "stddev": 0.05796011559684815
     },
     "cpu_after": {
-      "median": 0.5,
-      "mean": 0.5125,
-      "min": 0.5,
-      "max": 0.546875,
-      "stddev": 0.018221724671391562
+      "median": 0.375,
+      "mean": 0.38125,
+      "min": 0.328125,
+      "max": 0.4375,
+      "stddev": 0.0426193178030808
     },
-    "cpu_speedup": 2.125,
+    "cpu_speedup": 1.037037037037037,
     "output_diff": "the original prints something different from run to run, so its output can't be compared with the Rust ports'",
     "scope": {
       "date": "2026-12-05",

@@ -1,6 +1,6 @@
 {
-  "version": "1.5.0",
+  "version": "1.5.1",
   "repo": "nguyenhoanthien555-collab/spotube-vibe",
   "branch": "main",
-  "changelog": "Hybrid Queue khi phát từ Search (không lặp cùng bài), nguồn YTMusic Timed Lyrics (Musixmatch) + Sync chuẩn Audio/MV + nút Tìm lại, và 7 chế độ giao diện Multi-Theme Studio (Liquid Glass, Aurora Mesh, Claymorphism 3D...)."
+  "changelog": "Tăng tốc tìm kiếm lời bài hát (đua song song đa nguồn LRCLib/NetEase/YTMusic/YouTube CC + chốt sớm), Prefetch lyrics cho 2 bài kế tiếp (~0ms khi chuyển bài), Cache đĩa bền vững + Singleflight, và port Rust (PyO3) cho build_query_variants (3.4x)."
 }
