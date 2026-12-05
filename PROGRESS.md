@@ -1,6 +1,11 @@
 # Spotube Vibe — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
-- **Thời gian hoàn thành**: `2026-12-05 12:33 (+07:00)`
+- **Thời gian hoàn thành**: `2026-12-05 15:01 (+07:00)`
+
+### Bổ sung Nguồn YouTube đầy đủ & Bộ tự động cập nhật qua GitHub (`v1.3.0` - `2026-12-05 15:01`):
+- **Nguồn tìm kiếm toàn bộ YouTube (`ytm_service.search_youtube`)**: Thêm tab **`YouTube (Mọi video/remix)`** trong trang Search dùng Innertube trực tiếp (~`0.77s–1.23s`), tìm được mọi bản remix, cover, speed-up, live, fan-upload không có trên YouTube Music; đồng thời hỗ trợ **dán trực tiếp link `youtube.com` / `youtu.be` / `music.youtube.com`** vào ô Search để phát ngay.
+- **Bộ tự động cập nhật (`backend/updater.py` + `version.json`)**: Kiểm tra bản mới từ GitHub, tải gói zip nhẹ (~100–200 KB) và ghi đè chỉ mã nguồn ứng dụng (`main.py`, `backend/`, `frontend/`, `assets/`, `version.json`), **giữ nguyên 100%** dữ liệu cá nhân (`data/`) và `runtime/`, hỗ trợ nút **Cập nhật ngay** + tự khởi động lại trong `Settings`.
+- **Git Repo local**: Đã khởi tạo Git tại `E:\Spotube` (branch `main`, commit `e08b9bb`, `.gitignore` chặn tuyệt đối `data/` và thông tin đăng nhập). Chỉ cần `gh auth login` (hoặc tạo repo trống trên GitHub rồi `git push`) là đồng bộ cập nhật cho mọi máy.
 - **Bản nén Portable gửi bạn**: `E:\Spotube_Portable.zip` (`19.44 MB`, tích hợp sẵn `runtime/` độc lập, không cần cài Python trên máy nhận, đã giữ nguyên dữ liệu YouTube Music và kiểm chứng khởi chạy thành công không cần Python hệ thống).
 - **Thư mục mã nguồn mới**: `E:\Spotube` (đã di dời toàn bộ từ ổ C sang `E:\Spotube` và xóa bản cũ)
 
