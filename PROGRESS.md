@@ -1,0 +1,87 @@
+# Spotube Vibe — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
+
+- **Thời gian hoàn thành**: `2026-12-05 12:33 (+07:00)`
+- **Bản nén Portable gửi bạn**: `E:\Spotube_Portable.zip` (`19.44 MB`, tích hợp sẵn `runtime/` độc lập, không cần cài Python trên máy nhận, đã giữ nguyên dữ liệu YouTube Music và kiểm chứng khởi chạy thành công không cần Python hệ thống).
+- **Thư mục mã nguồn mới**: `E:\Spotube` (đã di dời toàn bộ từ ổ C sang `E:\Spotube` và xóa bản cũ)
+
+### Di dời toàn bộ dự án sang `E:\Spotube` (`2026-12-05 12:24`):
+- Chuyển toàn bộ mã nguồn, `.venv`, `data/` (gồm phiên YouTube Music, hàng đợi 410 bài, cache nhạc 26 bài, `home_cache.json`, `lyrics_overrides.json`), `assets/` và `Spotube.exe` sang **`E:\Spotube`**.
+- Cập nhật shortcut **Desktop** & **Start Menu** trỏ thẳng về `E:\Spotube\Spotube.exe` và xóa sạch thư mục cũ ở ổ C.
+- Sửa luôn lỗi cross-thread `BrowserView.Icon` trong `main.py` — kiểm chứng mở qua `Desktop\Spotube.lnk` → **`window SHOWN on screen` & `UI loaded` trong ~1 giây**, `cacheDir = E:\Spotube\data\music_cache`, `authenticated=True`, `Home sections=3` (`E_SPOTUBE_EXE_VERIFIED=TRUE`).
+
+### Bổ sung YouTube Official MV Timed Subtitles (`YouTube CC`) & Verify toàn diện (`2026-12-05 11:41`):
+- **Chống khớp nhầm ca sĩ tuyệt đối**: Với bài có ca sĩ thật (không phải kênh reup/cover), mọi ứng viên lệch hoàn toàn ca sĩ (`Zach Templar` cho `SUPERCAR / Sơn Tùng M-TP`, `Trung Quân` cho `Lạc Quan / Wowy, Karik`) bị loại cứng (`-50.0`).
+- **Nguồn `YouTube CC` cho bài mới ra mắt**: Tự động trích phụ đề timed `json3` từ video hoặc MV chính thức của bài hát (`vi` → `en` → `ja` → `ko`). Kết quả thực đo: `SUPERCAR — Sơn Tùng M-TP` lấy chuẩn **`YouTube CC • 77 dòng`** (*"Uh áo da kính đen khiến em mê tít / Vít ga lắc vai lái theo nhịp beat..."*).
+- **Tăng tốc Search**: Chuyển `search()` sang dùng `_client()` có sẵn `x-goog-visitor-id` → không còn lỗi timeout 9s (`0.57s` trả 9 kết quả).
+- **Tổng kiểm định đạt 100%**: Home `3.1ms`, Search `0.57s`, Stream HIT `5.0ms`, Auto-Next `~0ms`, Icon xanh lá `Spotube.exe` (`WM_GETICON` + `IPropertyStore`), Dark Windows 11 Titlebar + Maximize `IsZoomed=True`, đăng nhập YouTube Music gốc hoạt động chuẩn.
+
+### Sửa triệt để Icon Taskbar & tăng tốc Home tức thì (`2026-12-05 11:34`):
+- **Icon Taskbar không còn hiện Python**: Biên dịch file chạy native **`Spotube.exe`** nhúng sẵn icon `spotube_vibe.ico`, cập nhật shortcut Desktop & Start Menu trỏ thẳng tới `Spotube.exe`, đồng thời gắn `webview.start(icon=...)`, `Form.Icon`, `SetClassLongPtrW(GCLP_HICON)` và `SHGetPropertyStoreForWindow` (`PKEY_AppUserModel_RelaunchIconResource = Spotube.exe,0`) trong `main.py`.
+- **Tăng tốc trang Home từ treo 30s → `1.9ms`**:
+  - Giảm số continuation gọi YouTube Music (`limit=3`, timeout cứng `(5s, 9s)` không bao giờ treo 30s) → tải mới hoàn toàn chỉ còn **`0.94s`**.
+  - Lưu cache Home xuống ổ đĩa (`data/home_cache.json`) + cơ chế **Stale-While-Revalidate** + **pre-warm ngầm lúc khởi động** → bấm vào Home mở ngay trong **`1.9ms`** và tự làm mới dữ liệu ngầm không gây khựng.
+
+### Bổ sung Đăng nhập / Đổi tài khoản / Đăng xuất YouTube Music gốc (`2026-12-05 11:28`):
+- Thêm nút trạng thái **`YouTube • Đã kết nối`** / **`Đăng nhập YouTube`** ngay góc dưới thanh bên trái (Sidebar) và thẻ **Tài khoản YouTube Music** trong **Settings** (`Đổi tài khoản YouTube` / `Đăng nhập YouTube Music`, `Đăng xuất`, và tùy chọn dán Cookie thủ công dự phòng).
+- Tích hợp cửa sổ đăng nhập Google/YouTube Music gốc (`DesktopBridge.open_ytmusic_login`) dùng `Edge WebView2 CookieManager` tự bắt cookie phiên đăng nhập (`SAPISID`/`__Secure-1PSID`), tự lưu vào `data/ytmusic_session.json`, tự đóng cửa sổ và làm mới thư viện ngay lập tức.
+- Đã kiểm chứng thực tế: giao diện Settings + Sidebar hiển thị rõ nét, bấm đăng nhập mở thành công cửa sổ native `"Đăng nhập YouTube Music"` (`AUTH_UI_AND_POPUP_VERIFIED=OK`).
+
+### Kiểm định toàn bộ & sửa đối khớp lời bài hát (`2026-12-05 11:22`):
+- Bổ sung lọc từ rác YouTube không cần dấu ngoặc (`MV`, `Lyrics`, `HD`, `4K`, `Vietsub`), hỗ trợ dấu gạch dọc full-width tiếng Nhật `｜`, cắt số thứ tự đầu bài (`04 ...`), lọc dòng credit tiếng Trung của NetEase (`作曲 : ...`), chuẩn hóa `MTP → M-TP` và bộ chấm điểm đối khớp nghiêm ngặt (`score_candidate`: tên bài + ca sĩ + thời lượng, ngưỡng `>= 58.0`).
+- Kiểm tra chéo 22 bài thật trong hàng đợi: `Em Đừng Đi Sơn Tùng MTP MV Lyrics HD` khớp chính xác **Sơn Tùng M-TP (61 dòng)**, `ビンクスの酒｜ONE PIECE Cover` khớp **36 dòng**, `04 Chiec Khan Gio Am` khớp **Khánh Phương (71 dòng)**, từ chối sạch trường hợp khớp nhầm khác ca sĩ (`Lạc / Trung Quân` cho bài `Lạc Quan / Wowy, Karik`).
+
+### Nâng cấp Engine Synced Lyrics đa nguồn (`2026-12-05 11:16`):
+- Nâng cấp `backend/lyrics_service.py`: làm sạch tên bài YouTube tự động (`(feat.)`, `(dongvui harmony)`, `| Anime Cover`, `- speed up`, `/ run now`, `M/V`) + chuỗi tìm đa nguồn **LRCLib → NetEase Cloud Music → YouTube Music**.
+- Tỷ lệ tìm thấy lời đồng bộ thực đo trên 9 bài khó (gồm cả `chạy ngay đi - speed up`, `Ame Wo Matsu`, `ビンクスの酒 | ONE PIECE Cover`): **9/9 bài (100%)**.
+- Bổ sung trên giao diện Now Playing: huy hiệu nguồn (`LRCLib` / `NetEase`), nút chỉnh lệch nhịp lời (`-0.5s / +0.5s` lưu riêng từng bài), tự động hiện lời Plain nếu bài chưa có lời Synced, và công cụ **`🔍 Tìm lời`** cho phép chọn lời đồng bộ thủ công lưu vĩnh viễn tại `data/lyrics_overrides.json`.
+- **Thư mục mã nguồn**: `C:\Users\Hoan Thien\.gemini\antigravity\scratch\spotube-vibe`
+- **Shortcut duy nhất trong máy (đã gỡ sạch Spotube 6.1.0 cũ)**:
+  - Desktop: `Spotube.lnk`
+  - Start Menu: `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Spotube.lnk`
+
+### Cập nhật hợp nhất (`2026-12-05 11:02`):
+- Đã lưu độc lập phiên YouTube Music vào `data/ytmusic_session.json` (không còn phụ thuộc dữ liệu Spotube cũ) và đồng bộ trọn vẹn 410 bài trong hàng đợi + âm lượng mặc định `0.85`.
+- Đã tắt và gỡ cài đặt hoàn toàn **Spotube 6.1.0 cũ** (`AppData\Local\Programs\spotube\spotube.exe` đã bị xóa sạch).
+- Xóa các shortcut trùng lặp, chỉ giữ **1 app `Spotube` duy nhất** trên Desktop & Start Menu với icon đen viền xanh lá riêng (`assets/spotube_vibe.ico`).
+- Khắc phục xung đột biến môi trường `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222` trong `main.py` và bảo vệ fallback `try/except` trên các API thư viện.
+- Đã chạy kiểm chứng sau khi gỡ Spotube cũ: mở bằng `Desktop\Spotube.lnk` → `window SHOWN on screen`, `authenticated=True`, `queue=410`, `vol=0.85`, tải đầy đủ 4 playlists (`Liked Music`, `the most playlist`, `2025 Recap`, `Cozy Playlist`), `UNIFIED_SPOTUBE_VERIFIED=TRUE`.
+
+---
+
+## 1. Trạng Thái Hiện Tại (Current State)
+
+Ứng dụng desktop độc lập **Spotube Vibe** đã hoàn thiện, chạy trực tiếp bằng cửa sổ Windows native (`PyWebView / Edge WebView2` + `FastAPI` nhúng nền + `pythonw.exe`, **không mở trình duyệt, không mở cửa sổ terminal**).
+
+### Các tính năng đã hoạt động đầy đủ:
+- **Đồng bộ tự động từ Spotube 6.1.0**:
+  - Tự đọc cookie phiên YouTube Music từ `spotube_plugins.preferences_pb` (đã đồng bộ Home cá nhân hóa, `Liked Music`, `the most playlist`, `2025 Recap`, `Cozy Playlist`, Albums, Artists).
+  - Tự import toàn bộ hàng đợi `410 bài` hiện có từ `spotube_audio_player_queue.preferences_pb`.
+- **Engine chuyển bài tức thì (Giải quyết triệt để lỗi không chuyển bài & chờ lâu)**:
+  - **Fast Multi-Client Resolver**: Dùng `yt-dlp` với client `mediaconnect` → `android_music` → `android` → `default` (giải mã luồng Opus 143kbps trong `~0.84–1.0s`).
+  - **Chunked Range Prefetcher (32.5 MB/s)**: Vượt giới hạn bóp băng thông single-GET của YouTube, tải trọn bài kế tiếp vào cache ổ đĩa trong `~0.14s` (cả 2 bài 7.28 MB xong trong `1.72s`).
+  - **Dual-Deck Gapless Player (`deck-a` & `deck-b`)**: Khi bài hiện tại đang phát, Deck dự phòng tự nạp sẵn bài kế tiếp từ local cache (`standbyReady: 4` / `HTTP 206 HIT ~7.9ms`). Hết bài là hoán đổi deck tức thì (~0ms).
+  - **Triple-Redundant End-of-Track Guard**: Kết hợp sự kiện `ended`, bộ giám sát `watchdogTick` mỗi `150ms` (bắt trường hợp stream WebM dừng trước `duration - 0.18s`), và tự làm mới URL / tự bỏ qua bài lỗi nếu bị stall quá 8 giây.
+  - **Endless Playback (Auto-Radio)**: Tự động bổ sung bài liên quan từ YouTube Music khi hàng đợi còn ≤ 2 bài.
+- **Giao diện & trải nghiệm đầy đủ**:
+  - Now Playing với lời bài hát **Synced** (tự cuộn & highlight theo nhịp, click vào dòng lời để tua) và **Plain** (qua LRCLib).
+  - Home, Search (Songs / Albums / Artists / Playlists), Library (Playlists / Liked Songs / Albums / Artists), Local Tracks, Downloads, Slide-Over Queue Drawer hiển thị huy hiệu `0ms` / `Ready`, và Settings.
+  - Hỗ trợ Windows Media Session (phím Play/Pause/Next/Prev trên bàn phím) và phím tắt nhanh (`Space`, `Ctrl+←/→`, `←/→`, `Q`, `L`, `M`, `Ctrl+K`).
+
+---
+
+## 2. Kết Quả Kiểm Chứng Thực Tế (Verification Evidence)
+
+| Hạng mục kiểm thử | Kết quả thực đo |
+| :--- | :--- |
+| Đồng bộ YouTube Music & Queue | `authenticated=True`, import `410` bài, `4` playlists cá nhân |
+| Resolve luồng audio `mediaconnect` | `0.84s – 0.93s` (Opus 143kbps WebM, HTTP 206) |
+| Chunked Range Prefetch Cache | `4.45 MB` trong `0.14s` (`32.5 MB/s`); 2 bài `7.28 MB` trong `1.72s` |
+| Stream HIT từ local cache | `HTTP 206`, `X-Spotube-Cache: HIT`, `7.92ms` |
+| Live EOF Auto-Advance (PyWebView thật) | Tua tới `-1.5s` cuối bài `happier` → tự chuyển sang `một triệu like - Đen` trong `1.61s` (~0ms độ trễ chuyển), phát tiếp liên tục (`paused=False`), đồng thời tự nạp sẵn bài #3 (`Khu Tao Sống`, `standbyReady=4`) |
+| Kiểm định thị giác đa màn hình | Đã kiểm tra ảnh chụp thực tế của Now Playing, Playing + Queue Drawer, Auto-Advanced Track #2 (có lời Việt đồng bộ), Home, Playlists và Settings |
+
+---
+
+## 3. Lưu Ý / Hạn Chế Nhỏ
+- Khi cookie YouTube Music hết hạn trong tương lai, chỉ cần đăng nhập lại trên Spotube cũ hoặc bấm **Đồng bộ lại** trong mục `Settings`.
+- Thư mục cache mặc định giới hạn `1500 MB` tại `data/music_cache` (tự động dọn LRU và có nút **Xóa Cache** trong `Settings`).

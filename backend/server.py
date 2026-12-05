@@ -1,0 +1,386 @@
+"""FastAPI backend for Spotube Vibe standalone desktop app."""
+from __future__ import annotations
+
+import mimetypes
+import os
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from .app_state import AppState
+from .audio_engine import MIME_MAP, AudioEngine
+from .lyrics_service import LyricsService
+from .spotube_sync import clear_ytmusic_cookies, save_ytmusic_cookies
+from .updater import apply_update, check_for_updates, get_local_info
+from .ytm_service import YTMService
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+FRONTEND_DIR = ROOT_DIR / "frontend"
+DATA_DIR = ROOT_DIR / "data"
+CACHE_DIR = DATA_DIR / "music_cache"
+DOWNLOADS_DIR = Path.home() / "Music" / "Spotube"
+
+app = FastAPI(title="Spotube Vibe Backend")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+state_store = AppState(DATA_DIR)
+ytm_service = YTMService()
+ytm_service.prewarm_async()
+audio_engine = AudioEngine(CACHE_DIR, DOWNLOADS_DIR)
+lyrics_service = LyricsService(data_dir=DATA_DIR, ytm_service=ytm_service)
+
+
+class PrefetchBody(BaseModel):
+    ids: list[str]
+
+
+class DownloadBody(BaseModel):
+    id: str
+    title: str
+    artist: str
+
+
+class RateBody(BaseModel):
+    id: str
+    liked: bool
+
+
+@app.get("/api/health")
+def health() -> dict[str, Any]:
+    return {
+        "ok": True,
+        "version": get_local_info().get("version", "1.3.0"),
+        "authenticated": ytm_service.is_authenticated,
+        "cache": audio_engine.cache_stats(),
+    }
+
+
+@app.get("/api/update/check")
+def api_update_check() -> dict[str, Any]:
+    return check_for_updates()
+
+
+@app.post("/api/update/apply")
+def api_update_apply() -> dict[str, Any]:
+    return apply_update()
+
+
+@app.get("/api/state")
+def get_state() -> dict[str, Any]:
+    st = state_store.get()
+    st["authenticated"] = ytm_service.is_authenticated
+    st["cache"] = audio_engine.cache_stats()
+    return st
+
+
+@app.post("/api/state")
+async def update_state(req: Request) -> dict[str, Any]:
+    body = await req.json()
+    return state_store.update(body)
+
+
+@app.post("/api/sync-spotube")
+def sync_spotube() -> dict[str, Any]:
+    auth_ok = ytm_service.refresh_auth()
+    st = state_store.import_spotube_queue()
+    return {"ok": True, "authenticated": auth_ok, "queueCount": len(st.get("queue", [])), "state": st}
+
+
+class CookieBody(BaseModel):
+    cookies: str
+
+
+@app.post("/api/auth/cookies")
+def set_auth_cookies(body: CookieBody) -> dict[str, Any]:
+    if not body.cookies.strip():
+        raise HTTPException(status_code=400, detail="Cookies empty")
+    save_ytmusic_cookies(body.cookies.strip())
+    auth_ok = ytm_service.refresh_auth()
+    return {"ok": True, "authenticated": auth_ok}
+
+
+@app.post("/api/auth/logout")
+def api_auth_logout() -> dict[str, Any]:
+    clear_ytmusic_cookies()
+    ytm_service.refresh_auth()
+    return {"ok": True, "authenticated": ytm_service.is_authenticated}
+
+
+@app.get("/api/auth/status")
+def api_auth_status() -> dict[str, Any]:
+    return {"authenticated": ytm_service.is_authenticated}
+
+
+@app.get("/api/home")
+def api_home(refresh: int = Query(0)) -> dict[str, Any]:
+    try:
+        return {
+            "sections": ytm_service.get_home(limit=3, force_refresh=bool(refresh)),
+            "authenticated": ytm_service.is_authenticated,
+        }
+    except Exception as exc:
+        return {"sections": [], "authenticated": ytm_service.is_authenticated, "error": str(exc)}
+
+
+@app.get("/api/search")
+def api_search(q: str = Query(""), filter: str = Query("songs")) -> dict[str, Any]:
+    try:
+        return {"items": ytm_service.search(q, filter_type=filter, limit=25)}
+    except Exception as exc:
+        return {"items": [], "error": str(exc)}
+
+
+@app.get("/api/library/playlists")
+def api_lib_playlists() -> dict[str, Any]:
+    try:
+        return {"items": ytm_service.get_library_playlists(), "authenticated": ytm_service.is_authenticated}
+    except Exception as exc:
+        return {"items": [], "authenticated": ytm_service.is_authenticated, "error": str(exc)}
+
+
+@app.get("/api/library/liked")
+def api_lib_liked() -> dict[str, Any]:
+    try:
+        return ytm_service.get_liked_songs(limit=120)
+    except Exception as exc:
+        return {"title": "Liked Songs", "subtitle": "Error", "thumbnail": "", "tracks": [], "error": str(exc)}
+
+
+@app.get("/api/library/albums")
+def api_lib_albums() -> dict[str, Any]:
+    try:
+        return {"items": ytm_service.get_library_albums(), "authenticated": ytm_service.is_authenticated}
+    except Exception as exc:
+        return {"items": [], "authenticated": ytm_service.is_authenticated, "error": str(exc)}
+
+
+@app.get("/api/library/artists")
+def api_lib_artists() -> dict[str, Any]:
+    try:
+        return {"items": ytm_service.get_library_artists(), "authenticated": ytm_service.is_authenticated}
+    except Exception as exc:
+        return {"items": [], "authenticated": ytm_service.is_authenticated, "error": str(exc)}
+
+
+@app.get("/api/playlist/{playlist_id}")
+def api_playlist(playlist_id: str) -> dict[str, Any]:
+    return ytm_service.get_playlist(playlist_id)
+
+
+@app.get("/api/album/{browse_id}")
+def api_album(browse_id: str) -> dict[str, Any]:
+    return ytm_service.get_album(browse_id)
+
+
+@app.get("/api/artist/{channel_id}")
+def api_artist(channel_id: str) -> dict[str, Any]:
+    return ytm_service.get_artist(channel_id)
+
+
+@app.get("/api/radio/{video_id}")
+def api_radio(video_id: str, limit: int = Query(18)) -> dict[str, Any]:
+    try:
+        return {"tracks": ytm_service.get_radio_tracks(video_id, limit=limit)}
+    except Exception as exc:
+        return {"tracks": [], "error": str(exc)}
+
+
+@app.post("/api/rate")
+def api_rate(body: RateBody) -> dict[str, Any]:
+    st = state_store.get()
+    liked = set(st.get("likedIds") or [])
+    if body.liked:
+        liked.add(body.id)
+    else:
+        liked.discard(body.id)
+    state_store.update({"likedIds": list(liked)})
+    remote_ok = ytm_service.rate_song(body.id, "LIKE" if body.liked else "INDIFFERENT")
+    return {"ok": True, "liked": body.liked, "remoteSynced": remote_ok}
+
+
+class LyricsOverrideBody(BaseModel):
+    trackId: str
+    synced: list[dict[str, Any]] | None = None
+    plain: str | None = None
+    source: str | None = None
+    offset: float | None = None
+
+
+@app.get("/api/lyrics")
+def api_lyrics(
+    title: str = Query(""),
+    artist: str = Query(""),
+    duration: int = Query(0),
+    track_id: str = Query(""),
+) -> dict[str, Any]:
+    return lyrics_service.fetch(title, artist, duration, track_id=track_id)
+
+
+@app.get("/api/lyrics/search")
+def api_lyrics_search(q: str = Query(""), duration: int = Query(0)) -> dict[str, Any]:
+    return {"items": lyrics_service.search_candidates(q, duration=duration)}
+
+
+@app.post("/api/lyrics/override")
+def api_lyrics_override(body: LyricsOverrideBody) -> dict[str, Any]:
+    saved = lyrics_service.save_override(
+        track_id=body.trackId,
+        synced=body.synced,
+        plain=body.plain,
+        source=body.source,
+        offset=body.offset,
+    )
+    return {"ok": True, "saved": saved}
+
+
+@app.post("/api/prefetch")
+def api_prefetch(body: PrefetchBody) -> dict[str, Any]:
+    clean_ids = [vid for vid in body.ids if vid and not vid.startswith("local::")]
+    statuses = audio_engine.prefetch_tracks(clean_ids)
+    return {"statuses": statuses}
+
+
+@app.get("/api/prefetch/status")
+def api_prefetch_status(ids: str = Query("")) -> dict[str, Any]:
+    out: dict[str, str] = {}
+    for vid in [x.strip() for x in ids.split(",") if x.strip()]:
+        if vid.startswith("local::"):
+            out[vid] = "ready"
+        else:
+            out[vid] = audio_engine.get_status(vid)
+    return {"statuses": out, "cache": audio_engine.cache_stats()}
+
+
+@app.get("/api/stream/{video_id}")
+def api_stream(video_id: str, request: Request, refresh: int = Query(0)):
+    """Serve cached audio instantly (0ms) or range-proxy live YouTube audio stream."""
+    if not refresh:
+        cached = audio_engine.get_cached_file(video_id)
+        if cached is not None:
+            ext = cached.suffix.lstrip(".").lower()
+            media_type = MIME_MAP.get(ext, "audio/webm")
+            return FileResponse(
+                path=str(cached),
+                media_type=media_type,
+                headers={"X-Spotube-Cache": "HIT"},
+            )
+
+    # Trigger background disk caching for future instant replays/seeks
+    audio_engine.prefetch_tracks([video_id])
+
+    try:
+        si = audio_engine.resolve_stream(video_id, force_refresh=bool(refresh))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+    req_headers = dict(si.http_headers)
+    range_header = request.headers.get("range")
+    if range_header:
+        req_headers["Range"] = range_header
+
+    resp = audio_engine._http.get(si.url, headers=req_headers, stream=True, timeout=(10, 30))
+    if resp.status_code in (403, 410):
+        resp.close()
+        si = audio_engine.resolve_stream(video_id, force_refresh=True)
+        req_headers = dict(si.http_headers)
+        if range_header:
+            req_headers["Range"] = range_header
+        resp = audio_engine._http.get(si.url, headers=req_headers, stream=True, timeout=(10, 30))
+
+    if resp.status_code not in (200, 206):
+        code = resp.status_code
+        resp.close()
+        raise HTTPException(status_code=502, detail=f"Upstream audio returned HTTP {code}")
+
+    out_headers: dict[str, str] = {
+        "Accept-Ranges": "bytes",
+        "X-Spotube-Cache": "MISS",
+        "X-Spotube-Client": si.client_used,
+        "X-Spotube-Bitrate": str(int(si.abr)),
+    }
+    for h in ("Content-Length", "Content-Range"):
+        if h in resp.headers:
+            out_headers[h] = resp.headers[h]
+
+    def iter_bytes():
+        try:
+            for chunk in resp.iter_content(chunk_size=65536):
+                if chunk:
+                    yield chunk
+        finally:
+            resp.close()
+
+    return StreamingResponse(
+        iter_bytes(),
+        status_code=resp.status_code,
+        media_type=resp.headers.get("Content-Type") or si.mime,
+        headers=out_headers,
+    )
+
+
+@app.get("/api/local-stream")
+def api_local_stream(path: str = Query(...)):
+    p = Path(path)
+    if not p.exists() or not p.is_file():
+        raise HTTPException(status_code=404, detail="Local audio file not found")
+    ext = p.suffix.lstrip(".").lower()
+    mime = MIME_MAP.get(ext) or mimetypes.guess_type(str(p))[0] or "audio/mpeg"
+    return FileResponse(path=str(p), media_type=mime)
+
+
+@app.get("/api/local-tracks")
+def api_local_tracks() -> dict[str, Any]:
+    return {"tracks": state_store.scan_local_tracks(), "folders": state_store.get().get("localFolders") or []}
+
+
+@app.get("/api/downloads")
+def api_downloads() -> dict[str, Any]:
+    return {"tracks": audio_engine.list_downloads(), "folder": str(DOWNLOADS_DIR)}
+
+
+@app.post("/api/download")
+def api_download(body: DownloadBody) -> dict[str, Any]:
+    try:
+        dest = audio_engine.download_track(body.id, body.title, body.artist)
+        return {"ok": True, "path": str(dest), "filename": dest.name}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/cache/clear")
+def api_clear_cache() -> dict[str, Any]:
+    removed = audio_engine.clear_cache()
+    return {"ok": True, "removed": removed, "cache": audio_engine.cache_stats()}
+
+
+@app.get("/api/stream-meta/{video_id}")
+def api_stream_meta(video_id: str) -> dict[str, Any]:
+    cached = audio_engine.get_cached_file(video_id)
+    if cached:
+        return {"cached": True, "ext": cached.suffix.lstrip("."), "status": "ready"}
+    info = audio_engine._url_cache.get(video_id)
+    if info:
+        return {"cached": False, "ext": info.ext, "abr": int(info.abr), "status": audio_engine.get_status(video_id)}
+    return {"cached": False, "status": audio_engine.get_status(video_id)}
+
+
+# Serve frontend assets
+app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
+
+
+@app.get("/")
+def serve_index():
+    return FileResponse(
+        str(FRONTEND_DIR / "index.html"),
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+    )

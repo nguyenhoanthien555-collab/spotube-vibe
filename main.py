@@ -1,0 +1,437 @@
+"""Standalone native Windows Desktop launcher for Spotube Vibe."""
+from __future__ import annotations
+
+import ctypes
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+import traceback
+from pathlib import Path
+
+ROOT_DIR = Path(__file__).resolve().parent
+_LOG_DIR = ROOT_DIR / "data"
+_LOG_DIR.mkdir(parents=True, exist_ok=True)
+_LOG_PATH = _LOG_DIR / "spotube_vibe.log"
+
+
+def _log(msg: str) -> None:
+    try:
+        with open(_LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(f"[{time.strftime('%H:%M:%S')}] {msg}\n")
+    except Exception:
+        pass
+
+
+# Guarantee stdio is never None under pythonw.exe BEFORE importing any third-party libraries
+if sys.stdout is None:
+    sys.stdout = open(_LOG_PATH, "a", encoding="utf-8")
+if sys.stderr is None:
+    sys.stderr = open(_LOG_PATH, "a", encoding="utf-8")
+
+_log("BOOT: main.py started")
+# User env has WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222 which collides
+# with other WebView2 apps already holding port 9222 -> WebView2 silently fails to create the window.
+os.environ.pop("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", None)
+
+_RUNTIME_SITE = ROOT_DIR / "runtime" / "Lib" / "site-packages"
+_VENV_SITE = ROOT_DIR / ".venv" / "Lib" / "site-packages"
+if _RUNTIME_SITE.exists() and str(_RUNTIME_SITE) not in sys.path:
+    sys.path.insert(0, str(_RUNTIME_SITE))
+elif _VENV_SITE.exists() and str(_VENV_SITE) not in sys.path:
+    sys.path.insert(0, str(_VENV_SITE))
+sys.path.insert(0, str(ROOT_DIR))
+
+try:
+    import uvicorn  # noqa: E402
+    import webview  # noqa: E402
+    from backend.server import DOWNLOADS_DIR, app as fastapi_app, state_store, ytm_service  # noqa: E402
+    from backend.spotube_sync import clear_ytmusic_cookies, save_ytmusic_cookies  # noqa: E402
+    _log("BOOT: imports complete")
+except Exception:
+    _log("BOOT IMPORT CRASH:\n" + traceback.format_exc())
+    raise
+
+
+def find_free_port(preferred: int = 14820) -> int:
+    for port in (preferred, preferred + 1, preferred + 2, 0):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            try:
+                s.bind(("127.0.0.1", port))
+                return s.getsockname()[1]
+            except OSError:
+                continue
+    return 14825
+
+
+def _bind_taskbar_app_properties(hwnd: int, ico_path: Path) -> None:
+    """Bind Windows 11 Taskbar AppUserModelID, Icon, DisplayName & RelaunchCommand to Spotube.exe (never Python!)."""
+    try:
+        from ctypes import POINTER, Structure, byref, c_uint32, c_ulong, c_ushort, c_void_p, c_wchar_p, cast, sizeof
+        from ctypes.wintypes import HRESULT
+
+        class GUID(Structure):
+            _fields_ = [("Data1", c_ulong), ("Data2", c_ushort), ("Data3", c_ushort), ("Data4", ctypes.c_ubyte * 8)]
+
+        class PROPERTYKEY(Structure):
+            _fields_ = [("fmtid", GUID), ("pid", c_uint32)]
+
+        class PROPVARIANT(Structure):
+            _fields_ = [("vt", c_ushort), ("r1", c_ushort), ("r2", c_ushort), ("r3", c_ushort), ("val", c_wchar_p), ("pad", c_void_p)]
+
+        IID_IPropertyStore = GUID(0x886D8EEB, 0x8CF2, 0x4446, (ctypes.c_ubyte * 8)(0x8D, 0x02, 0xCD, 0xBA, 0x1D, 0xBD, 0xCF, 0x99))
+        FMTID_AppUserModel = GUID(0x9F4C2855, 0x9F79, 0x4B39, (ctypes.c_ubyte * 8)(0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3))
+
+        shell32 = ctypes.windll.shell32
+        shell32.SHGetPropertyStoreForWindow.argtypes = [c_void_p, POINTER(GUID), POINTER(c_void_p)]
+        shell32.SHGetPropertyStoreForWindow.restype = HRESULT
+
+        store_ptr = c_void_p()
+        hr = shell32.SHGetPropertyStoreForWindow(hwnd, byref(IID_IPropertyStore), byref(store_ptr))
+        if hr != 0 or not store_ptr.value:
+            return
+
+        # IPropertyStore vtable: 0=QI, 1=AddRef, 2=Release, 3=GetCount, 4=GetAt, 5=GetValue, 6=SetValue, 7=Commit
+        vtbl = cast(cast(store_ptr, POINTER(c_void_p)).contents, POINTER(c_void_p))
+        SetValue = ctypes.WINFUNCTYPE(HRESULT, c_void_p, POINTER(PROPERTYKEY), POINTER(PROPVARIANT))(vtbl[6])
+        Commit = ctypes.WINFUNCTYPE(HRESULT, c_void_p)(vtbl[7])
+        Release = ctypes.WINFUNCTYPE(c_ulong, c_void_p)(vtbl[2])
+
+        exe_path = ROOT_DIR / "Spotube.exe"
+        relaunch_cmd = str(exe_path) if exe_path.exists() else f'"{sys.executable}" "{ROOT_DIR / "main.py"}"'
+        relaunch_icon = f"{exe_path},0" if exe_path.exists() else f"{ico_path},0"
+
+        VT_LPWSTR = 31
+        props = [
+            (5, "SpotubeVibe.Desktop.App.1"),  # PKEY_AppUserModel_ID
+            (2, relaunch_cmd),                 # PKEY_AppUserModel_RelaunchCommand
+            (3, relaunch_icon),                # PKEY_AppUserModel_RelaunchIconResource
+            (4, "Spotube"),                    # PKEY_AppUserModel_RelaunchDisplayNameResource
+        ]
+        for pid, text in props:
+            pk = PROPERTYKEY(FMTID_AppUserModel, pid)
+            pv = PROPVARIANT(VT_LPWSTR, 0, 0, 0, text, None)
+            SetValue(store_ptr, byref(pk), byref(pv))
+        Commit(store_ptr)
+        Release(store_ptr)
+    except Exception:
+        pass
+
+
+def style_windows_native_chrome(window_title: str, ico_path: Path) -> None:
+    """Attach Spotube's green icon (Taskbar + Alt-Tab + Titlebar + WinForms Form.Icon) and dark titlebar."""
+    if sys.platform != "win32":
+        return
+    try:
+        user32 = ctypes.windll.user32
+        dwmapi = ctypes.windll.dwmapi
+        WM_SETICON = 0x0080
+        IMAGE_ICON = 1
+        LR_LOADFROMFILE = 0x0010
+        LR_DEFAULTSIZE = 0x0040
+        GCLP_HICON = -14
+        GCLP_HICONSM = -34
+        hicon_big = (
+            user32.LoadImageW(None, str(ico_path), IMAGE_ICON, 256, 256, LR_LOADFROMFILE)
+            or user32.LoadImageW(None, str(ico_path), IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE)
+        ) if ico_path.exists() else 0
+        hicon_small = user32.LoadImageW(None, str(ico_path), IMAGE_ICON, 16, 16, LR_LOADFROMFILE) if ico_path.exists() else 0
+
+        # Ensure proper pointer-width argtypes on 64-bit Windows
+        user32.SendMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_void_p]
+        set_class_long = getattr(user32, "SetClassLongPtrW", user32.SetClassLongW)
+        set_class_long.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
+        set_class_long.restype = ctypes.c_void_p
+
+        for _ in range(60):
+            hwnd = user32.FindWindowW(None, window_title)
+            if hwnd:
+                _bind_taskbar_app_properties(hwnd, ico_path)
+                if hicon_big:
+                    set_class_long(hwnd, GCLP_HICON, hicon_big)
+                    user32.SendMessageW(hwnd, WM_SETICON, 1, hicon_big)
+                if hicon_small:
+                    set_class_long(hwnd, GCLP_HICONSM, hicon_small)
+                    user32.SendMessageW(hwnd, WM_SETICON, 0, hicon_small)
+                # Windows 10/11 immersive dark mode titlebar
+                dark = ctypes.c_int(1)
+                dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), ctypes.sizeof(dark))
+                # Windows 11 caption color = #070709 (COLORREF is 0x00BBGGRR)
+                caption_bgr = ctypes.c_int(0x00090707)
+                dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(caption_bgr), ctypes.sizeof(caption_bgr))
+                # Subtle dark text color
+                text_bgr = ctypes.c_int(0x00F5F5F7)
+                dwmapi.DwmSetWindowAttribute(hwnd, 36, ctypes.byref(text_bgr), ctypes.sizeof(text_bgr))
+                break
+            time.sleep(0.08)
+    except Exception:
+        pass
+
+
+class DesktopBridge:
+    """Native desktop window controls exposed directly to the UI (no browser needed)."""
+
+    def __init__(self) -> None:
+        self._window: webview.Window | None = None
+        self._maximized = False
+
+    def bind(self, window: webview.Window) -> None:
+        self._window = window
+
+    def minimize(self) -> None:
+        if self._window:
+            self._window.minimize()
+
+    def toggle_maximize(self) -> bool:
+        if not self._window:
+            return False
+        if self._maximized:
+            self._window.restore()
+            self._maximized = False
+        else:
+            self._window.maximize()
+            self._maximized = True
+        return self._maximized
+
+    def toggle_fullscreen(self) -> None:
+        if self._window:
+            self._window.toggle_fullscreen()
+
+    def close(self) -> None:
+        if self._window:
+            self._window.destroy()
+
+    def restart_app(self) -> None:
+        """Spawn a fresh Spotube instance after a 1s delay and exit current process."""
+        exe_path = ROOT_DIR / "Spotube.exe"
+        if sys.platform == "win32":
+            if exe_path.exists():
+                cmd = f'ping -n 2 127.0.0.1 >nul && start "" "{exe_path}"'
+            else:
+                cmd = f'ping -n 2 127.0.0.1 >nul && start "" "{sys.executable}" "{ROOT_DIR / "main.py"}"'
+            subprocess.Popen(["cmd", "/c", cmd], creationflags=0x08000000)
+        if self._window:
+            self._window.destroy()
+
+    def open_downloads_folder(self) -> None:
+        DOWNLOADS_DIR.mkdir(parents=True, exist_ok=True)
+        if sys.platform == "win32":
+            os.startfile(str(DOWNLOADS_DIR))
+        else:
+            subprocess.Popen(["xdg-open", str(DOWNLOADS_DIR)])
+
+    def open_ytmusic_login(self, switch_account: bool = False) -> dict:
+        """Open a native YouTube Music login popup and capture session cookies automatically."""
+        login_title = "Đăng nhập YouTube Music"
+        if switch_account:
+            login_url = "https://accounts.google.com/AccountChooser?service=youtube&continue=https://music.youtube.com/"
+        else:
+            login_url = "https://accounts.google.com/ServiceLogin?service=youtube&continue=https://music.youtube.com/"
+
+        ico_path = ROOT_DIR / "assets" / "spotube_vibe.ico"
+        try:
+            login_win = webview.create_window(
+                title=login_title,
+                url=login_url,
+                width=520,
+                height=720,
+                resizable=True,
+                background_color="#0B0B0D",
+            )
+            threading.Thread(
+                target=style_windows_native_chrome, args=(login_title, ico_path), daemon=True
+            ).start()
+
+            closed_flag = {"closed": False}
+
+            def _on_closed() -> None:
+                closed_flag["closed"] = True
+
+            login_win.events.closed += _on_closed
+
+            def _watch_login() -> None:
+                if switch_account:
+                    time.sleep(0.8)
+                    try:
+                        login_win.clear_cookies()
+                    except Exception:
+                        pass
+                # Poll until user finishes Google login and lands on music.youtube.com with SAPISID
+                for _ in range(300):  # up to ~6 minutes
+                    if closed_flag["closed"]:
+                        return
+                    time.sleep(1.2)
+                    try:
+                        cur_url = str(login_win.get_current_url() or "")
+                        if "music.youtube.com" not in cur_url or "accounts.google.com" in cur_url:
+                            continue
+                        raw_cookies = login_win.get_cookies() or []
+                        pairs: dict[str, str] = {}
+                        for c in raw_cookies:
+                            try:
+                                for k, morsel in c.items():
+                                    pairs[str(k)] = str(morsel.value)
+                            except Exception:
+                                pass
+                        has_auth = ("SAPISID" in pairs or "__Secure-3PAPISID" in pairs) and (
+                            "__Secure-1PSID" in pairs or "SID" in pairs or "__Secure-3PSID" in pairs
+                        )
+                        if has_auth:
+                            cookie_str = "; ".join(f"{k}={v}" for k, v in pairs.items())
+                            save_ytmusic_cookies(cookie_str)
+                            auth_ok = ytm_service.refresh_auth()
+                            _log(f"AUTH: Captured YouTube Music login cookies ({len(pairs)} cookies), auth={auth_ok}")
+                            try:
+                                login_win.destroy()
+                            except Exception:
+                                pass
+                            if self._window:
+                                try:
+                                    self._window.evaluate_js(
+                                        f"window.__onYTMAuthUpdated && window.__onYTMAuthUpdated({'true' if auth_ok else 'false'});"
+                                    )
+                                except Exception:
+                                    pass
+                            return
+                    except Exception:
+                        if closed_flag["closed"]:
+                            return
+
+            threading.Thread(target=_watch_login, daemon=True).start()
+            return {"ok": True}
+        except Exception as exc:
+            _log(f"AUTH POPUP ERROR: {exc}")
+            return {"ok": False, "error": str(exc)}
+
+    def logout_ytmusic(self) -> dict:
+        clear_ytmusic_cookies()
+        ytm_service.refresh_auth()
+        return {"ok": True, "authenticated": ytm_service.is_authenticated}
+
+    def add_local_folder(self) -> list[str]:
+        if not self._window:
+            return state_store.get().get("localFolders") or []
+        res = self._window.create_file_dialog(webview.FOLDER_DIALOG)
+        if res and len(res) > 0:
+            folder = str(res[0])
+            folders = list(state_store.get().get("localFolders") or [])
+            if folder not in folders:
+                folders.append(folder)
+                state_store.update({"localFolders": folders})
+            return folders
+        return state_store.get().get("localFolders") or []
+
+
+def start_server(port: int) -> None:
+    config = uvicorn.Config(
+        fastapi_app,
+        host="127.0.0.1",
+        port=port,
+        log_level="warning",
+        access_log=False,
+        log_config=None,
+    )
+    server = uvicorn.Server(config)
+    server.run()
+
+
+def _show_error_box(title: str, text: str) -> None:
+    if sys.platform == "win32":
+        try:
+            ctypes.windll.user32.MessageBoxW(None, text, title, 0x10)
+        except Exception:
+            pass
+
+
+def _bring_existing_to_front(window_title: str) -> bool:
+    if sys.platform != "win32":
+        return False
+    try:
+        user32 = ctypes.windll.user32
+        hwnd = user32.FindWindowW(None, window_title)
+        if hwnd:
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+            user32.SetForegroundWindow(hwnd)
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def main() -> None:
+    try:
+        if _bring_existing_to_front("Spotube"):
+            _log("BOOT: Existing Spotube window brought to front; exiting duplicate.")
+            return
+
+        if sys.platform == "win32":
+            try:
+                ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("SpotubeVibe.Desktop.App.1")
+            except Exception:
+                pass
+
+        port = find_free_port(14820)
+        _log(f"BOOT: starting uvicorn on port {port}")
+        t = threading.Thread(target=start_server, args=(port,), daemon=True)
+        t.start()
+
+        # Wait briefly for embedded server to accept connections
+        deadline = time.time() + 10.0
+        ready = False
+        while time.time() < deadline:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                if s.connect_ex(("127.0.0.1", port)) == 0:
+                    ready = True
+                    break
+            time.sleep(0.05)
+        _log(f"BOOT: server ready={ready} on port {port}")
+        if not ready:
+            raise RuntimeError(f"Embedded server failed to bind on port {port}")
+
+        bridge = DesktopBridge()
+        win_cfg = (state_store.get().get("window") or {})
+        width = max(1080, int(win_cfg.get("width") or 1360))
+        height = max(700, int(win_cfg.get("height") or 850))
+
+        window = webview.create_window(
+            title="Spotube",
+            url=f"http://127.0.0.1:{port}/?v=7",
+            width=width,
+            height=height,
+            min_size=(960, 620),
+            resizable=True,
+            frameless=False,
+            background_color="#0B0B0D",
+            js_api=bridge,
+        )
+        bridge.bind(window)
+        window.events.shown += lambda: _log("BOOT: window SHOWN on screen")
+        window.events.loaded += lambda: _log("BOOT: UI loaded")
+
+        ico_path = ROOT_DIR / "assets" / "spotube_vibe.ico"
+        if not ico_path.exists():
+            ico_path = ROOT_DIR / "assets" / "spotube.ico"
+        threading.Thread(target=style_windows_native_chrome, args=("Spotube", ico_path), daemon=True).start()
+
+        wv_storage = ROOT_DIR / "data" / "webview_profile"
+        wv_storage.mkdir(parents=True, exist_ok=True)
+        _log("BOOT: calling webview.start(gui='edgechromium')")
+        webview.start(
+            gui="edgechromium",
+            private_mode=False,
+            storage_path=str(wv_storage),
+            icon=str(ico_path) if ico_path.exists() else None,
+            debug=False,
+        )
+        _log("BOOT: webview.start exited normally")
+    except Exception:
+        tb = traceback.format_exc()
+        _log("MAIN CRASH:\n" + tb)
+        _show_error_box("Spotube Vibe - Startup Error", f"Không thể mở Spotube Vibe:\n\n{tb[-900:]}")
+        raise
+
+
+if __name__ == "__main__":
+    main()

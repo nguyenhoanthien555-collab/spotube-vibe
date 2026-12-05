@@ -1,0 +1,667 @@
+"""Accurate multi-source Synced & Plain lyrics engine (LRCLib + NetEase + YTMusic)
+with YouTube noise stripping, strict title/artist/duration scoring, and per-track overrides."""
+from __future__ import annotations
+
+import concurrent.futures
+import json
+import os
+import re
+import threading
+import time
+import unicodedata
+from pathlib import Path
+from typing import Any
+
+import certifi
+import requests
+import yt_dlp
+
+_CA_FILE = os.environ.get("SSL_CERT_FILE")
+if _CA_FILE and os.path.exists(_CA_FILE):
+    certifi.where = lambda: _CA_FILE
+
+# Supports [mm:ss.xxx], [mm:ss:xx], and multi-timestamp lines like [00:12.34][01:02.10]Chorus
+_TS_TOKEN = re.compile(r"\[(\d{1,2}):(\d{2})(?:[\.:](\d{1,3}))?\]")
+_CREDIT_LINE = re.compile(
+    r"^(?:作词|作曲|编曲|制作人|混音|母带|和声|录音|监制|词|曲|演唱|歌手|Lyricist|Composer|Arranger)\s*[:：]",
+    re.I,
+)
+
+# Standalone YouTube noise tokens (safe to strip anywhere at end / after separators)
+_JUNK_WORDS = re.compile(
+    r"\b(?:official|m/?v|music\s*video|lyrics?\s*video|lyrics?|audio|video|hd|4k|hq|1080p|720p|"
+    r"vietsub|engsub|karaoke|full\s*hd|full|visualizer|prod\.?|ft\.?|feat\.?)\b",
+    re.I,
+)
+_SPEED_VARIANT = re.compile(r"\b(?:speed\s*up|sped\s*up|slowed|reverb|nightcore|remix|cover|live|acoustic)\b", re.I)
+_GENERIC_UPLOADER = re.compile(
+    r"\b(?:tv|lyrics?|music|channel|official|vevo|beat|audio|records?|entertainment|media|studio|vibes?|chill|lofi|radio|mix|topic)\b",
+    re.I,
+)
+
+
+def _fold(s: str) -> str:
+    """Lowercase and strip Vietnamese/Latin diacritics while keeping CJK/Kana/Hangul intact."""
+    s = (s or "").lower().replace("đ", "d")
+    s = unicodedata.normalize("NFKD", s)
+    s = "".join(ch for ch in s if not unicodedata.combining(ch))
+    # Normalize common Vietnamese/pop artist spelling variants
+    s = re.sub(r"\bm[\-\s]?tp\b", "mtp", s)
+    return s
+
+
+def _tokens(s: str) -> list[str]:
+    folded = _fold(s)
+    # Extract alphanumeric words and contiguous CJK/Kana/Hangul blocks
+    return re.findall(r"[a-z0-9]+|[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]+", folded)
+
+
+def parse_lrc(lrc_text: str) -> list[dict[str, Any]]:
+    lines: list[dict[str, Any]] = []
+    for raw in (lrc_text or "").splitlines():
+        s = raw.strip()
+        if not s:
+            continue
+        matches = list(_TS_TOKEN.finditer(s))
+        if not matches:
+            continue
+        text = _TS_TOKEN.sub("", s).strip()
+        if not text or _CREDIT_LINE.match(text):
+            continue
+        for m in matches:
+            mins = int(m.group(1))
+            secs = int(m.group(2))
+            frac = m.group(3) or "0"
+            ms = int(frac.ljust(3, "0")[:3]) if len(frac) <= 3 else int(frac[:3])
+            t = mins * 60 + secs + ms / 1000.0
+            lines.append({"time": round(t, 3), "text": text})
+    lines.sort(key=lambda x: x["time"])
+    return lines
+
+
+def clean_track_title(title: str) -> str:
+    """Strip YouTube noise: full-width/ASCII pipes, track numbers, brackets, speed-up clauses, MV/Lyrics/HD."""
+    s = (title or "").strip()
+    # Cut after ASCII '|' or full-width Japanese '｜'
+    if "|" in s or "｜" in s:
+        left = re.split(r"[|｜]", s, maxsplit=1)[0].strip()
+        if len(left) >= 2:
+            s = left
+    # Strip leading album track numbers like "04 Chiec Khan Gio Am" or "01. Title"
+    s = re.sub(r"^\d{1,2}\s*[\.\-\s]\s*(?=[A-Za-zÀ-ỹ\u3040-\u9fff])", "", s)
+    # Remove (...), [...], 【...】
+    s = re.sub(r"\s*[\(\[\【][^)\]\】]*[\)\]\】]", " ", s)
+    # Remove trailing clauses after - or / that contain speed up / cover / remix / official / mv
+    s = re.sub(
+        r"\s*[/\-–—]\s*(?:speed\s*up|sped\s*up|slowed|reverb|remix|cover|live|acoustic|official|m/?v|lyrics?|audio|ver\.?|version|hd|4k|prod\.?|ft\.?|feat\.?).*$",
+        "",
+        s,
+        flags=re.I,
+    )
+    if " / " in s:
+        first = s.split(" / ", 1)[0].strip()
+        if len(first) >= 2:
+            s = first
+    # Strip standalone YouTube noise words (e.g. "Em Đừng Đi Sơn Tùng MTP MV Lyrics HD")
+    s = _JUNK_WORDS.sub(" ", s)
+    s = re.sub(r"\s+", " ", s).strip(" -–—/|｜")
+    return s
+
+
+def primary_artist(artist: str) -> str:
+    s = (artist or "").strip()
+    s = re.sub(r"\s*-\s*Topic$", "", s, flags=re.I)
+    s = re.split(r"[,&×]|feat\.?|ft\.?", s, maxsplit=1, flags=re.I)[0].strip()
+    return s
+
+
+def is_generic_uploader(artist: str) -> bool:
+    if not artist or not artist.strip():
+        return True
+    return bool(_GENERIC_UPLOADER.search(artist))
+
+
+def build_query_variants(title: str, artist: str) -> list[tuple[str, str]]:
+    """Generate smart ordered (query_text, artist_hint) pairs."""
+    clean = clean_track_title(title)
+    # Normalize "MTP" -> "M-TP" for LRCLib exact spelling too
+    clean_norm = re.sub(r"\bMTP\b", "M-TP", clean, flags=re.I)
+    p_art = primary_artist(artist)
+    generic_ch = is_generic_uploader(p_art)
+
+    variants: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+
+    def add(t: str, a: str) -> None:
+        t2, a2 = re.sub(r"\s+", " ", t).strip(), a.strip()
+        key = (t2.lower(), a2.lower())
+        if t2 and key not in seen:
+            seen.add(key)
+            variants.append((t2, a2))
+
+    # 1. Clean title + real artist (skip artist if uploader looks like a reupload TV/Lyrics channel)
+    if not generic_ch:
+        add(clean_norm, p_art)
+        if clean_norm.lower() != clean.lower():
+            add(clean, p_art)
+
+    # 2. Clean title alone (handles "Em Đừng Đi Sơn Tùng M-TP" where artist is inside title!)
+    add(clean_norm, "")
+    if clean_norm.lower() != clean.lower():
+        add(clean, "")
+
+    # 3. If clean title has >= 5 words (often "<Song Name> <Artist Name>"), try trimming last 1-2 words
+    #    e.g. "Em Đừng Đi Sơn Tùng M-TP" -> "Em Đừng Đi Sơn Tùng" (hits LRCLib cleanly!)
+    words = clean.split()
+    if len(words) >= 5:
+        add(" ".join(words[:-1]), "" if generic_ch else p_art)
+        if not generic_ch:
+            add(" ".join(words[:-1]), "")
+
+    # 4. Bilingual split on " - " (e.g. "アメヲマツ、 - Ame Wo Matsu")
+    if " - " in clean:
+        for part in [p.strip() for p in clean.split(" - ") if len(p.strip()) >= 2]:
+            if not generic_ch:
+                add(part, p_art)
+            add(part, "")
+
+    # 5. Fallback with raw channel artist if we skipped it earlier
+    if generic_ch and p_art:
+        add(clean_norm, p_art)
+
+    return variants[:6]
+
+
+def score_candidate(
+    cand: dict[str, Any],
+    raw_title: str,
+    clean_title: str,
+    raw_artist: str,
+    track_duration: int,
+) -> float:
+    """Strictly score a lyrics candidate [0..100+]; rejects wrong-artist / wrong-song collisions."""
+    c_title = cand.get("title") or ""
+    c_artist = cand.get("artist") or ""
+    c_dur = int(cand.get("duration") or 0)
+    has_synced = bool(cand.get("hasSynced"))
+    line_count = int(cand.get("lineCount") or 0)
+
+    q_title_toks = set(_tokens(clean_title))
+    q_raw_toks = set(_tokens(raw_title))
+    q_art_toks = set(_tokens(primary_artist(raw_artist)))
+    c_title_toks = set(_tokens(c_title))
+    c_art_toks = set(_tokens(c_artist))
+
+    if not q_title_toks or not c_title_toks:
+        return -100.0
+
+    # 1. Title overlap: how much of candidate title appears in our cleaned title?
+    title_inter = q_title_toks & c_title_toks
+    c_title_cov = len(title_inter) / len(c_title_toks)
+    # How much of our cleaned title is explained by candidate (title + artist)?
+    combined_cand_toks = c_title_toks | c_art_toks
+    q_explained = len(q_title_toks & combined_cand_toks) / len(q_title_toks)
+
+    if c_title_cov < 0.5:
+        return -50.0  # Completely different song title
+
+    score = 0.0
+    score += c_title_cov * 38.0
+    score += q_explained * 32.0
+
+    # Exact folded title equality bonus
+    if _fold(c_title).strip() == _fold(clean_title).strip():
+        score += 14.0
+
+    # 2. Artist verification (CRITICAL to prevent wrong-artist collisions like Lạc/Trung Quân vs Lạc Quan/Wowy!)
+    generic_ch = is_generic_uploader(raw_artist)
+    all_raw_art_toks = set(_tokens(raw_artist))
+    art_in_artist = (len(all_raw_art_toks & c_art_toks) / len(q_art_toks)) if q_art_toks else 0.0
+    # Only count artist-in-title when >=2 artist tokens match raw_title (e.g. "Sơn Tùng MTP") OR uploader is generic/variant
+    art_title_hits = len(q_raw_toks & c_art_toks)
+    art_in_title = (art_title_hits / len(c_art_toks)) if c_art_toks else 0.0
+    strong_art_in_title = (art_in_title >= 0.5 and (art_title_hits >= 2 or generic_ch or bool(_SPEED_VARIANT.search(raw_title))))
+
+    # Extra unexplained words in clean_title beyond candidate title
+    extra_title_words = q_title_toks - c_title_toks
+    q_title_pure_cov = len(title_inter) / len(q_title_toks)
+
+    if art_in_artist >= 0.5:
+        score += 36.0
+    elif strong_art_in_title:
+        score += 32.0
+    elif art_in_artist > 0:
+        score += 14.0
+    else:
+        # Candidate artist matched NEITHER track artist NOR genuine artist-in-title!
+        if not generic_ch and not bool(_SPEED_VARIANT.search(raw_title)):
+            # Hard reject completely different singer on a genuine artist track
+            # (e.g. "SUPERCAR / Zach Templar" MUST NEVER match "SUPERCAR / Sơn Tùng M-TP"!)
+            return -50.0
+        elif extra_title_words:
+            # e.g. clean_title="Em Đừng Đi Sơn Tùng MTP", cand=("Em Đừng Đi", "Lương Gia Huy")
+            score -= 48.0
+        else:
+            score -= 12.0
+
+    # 3. Duration verification (skipped for speed-up/slowed/cover tracks)
+    is_variant = bool(_SPEED_VARIANT.search(raw_title))
+    if track_duration > 20 and c_dur > 20 and not is_variant:
+        diff = abs(track_duration - c_dur)
+        if diff <= 5:
+            score += 18.0
+        elif diff <= 12:
+            score += 10.0
+        elif diff <= 25:
+            score += 2.0
+        elif diff <= 45:
+            score -= 18.0
+        else:
+            score -= 40.0
+
+    # 4. Prefer synced lyrics with real substance over tiny/plain ones
+    if has_synced and line_count >= 6:
+        score += 12.0
+    elif has_synced:
+        score += 4.0
+
+    return round(score, 2)
+
+
+MIN_ACCEPT_SCORE = 58.0
+
+
+class LyricsService:
+    def __init__(self, data_dir: Path | None = None, ytm_service: Any = None) -> None:
+        self._lock = threading.RLock()
+        self._cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._ytm = ytm_service
+        self._override_path = (data_dir / "lyrics_overrides.json") if data_dir else None
+        self._overrides: dict[str, dict[str, Any]] = self._load_overrides()
+        self._http = requests.Session()
+        self._http.headers.update({"User-Agent": "SpotubeVibe/1.2 (https://github.com/spotube-vibe)"})
+
+    def _load_overrides(self) -> dict[str, dict[str, Any]]:
+        if self._override_path and self._override_path.exists():
+            try:
+                return json.loads(self._override_path.read_text(encoding="utf-8"))
+            except Exception:
+                pass
+        return {}
+
+    def _save_overrides(self) -> None:
+        if not self._override_path:
+            return
+        self._override_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self._override_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self._overrides, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(self._override_path)
+
+    def save_override(
+        self,
+        track_id: str,
+        synced: list[dict[str, Any]] | None = None,
+        plain: str | None = None,
+        source: str | None = None,
+        offset: float | None = None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            cur = dict(self._overrides.get(track_id) or {})
+            if synced is not None:
+                cur["synced"] = synced
+            if plain is not None:
+                cur["plain"] = plain
+            if source is not None:
+                cur["source"] = source
+            if offset is not None:
+                cur["offset"] = round(float(offset), 2)
+            self._overrides[track_id] = cur
+            self._save_overrides()
+            for k in list(self._cache.keys()):
+                if k.startswith(f"id:{track_id}|"):
+                    self._cache.pop(k, None)
+            return cur
+
+    def fetch(self, title: str, artist: str, duration: int = 0, track_id: str = "") -> dict[str, Any]:
+        saved_offset = 0.0
+        if track_id:
+            with self._lock:
+                ov = self._overrides.get(track_id)
+                if ov:
+                    saved_offset = float(ov.get("offset") or 0.0)
+                    if ov.get("synced") or ov.get("plain"):
+                        return {
+                            "synced": ov.get("synced") or [],
+                            "plain": ov.get("plain") or "",
+                            "source": ov.get("source") or "Custom",
+                            "offset": saved_offset,
+                        }
+
+        key = f"id:{track_id}|{title.lower().strip()}|{artist.lower().strip()}"
+        with self._lock:
+            hit = self._cache.get(key)
+            if hit and (time.time() - hit[0]) < 3600:
+                out = dict(hit[1])
+                out["offset"] = saved_offset
+                return out
+
+        res = self._resolve_accurate(title, artist, duration, track_id)
+        res["offset"] = saved_offset
+        with self._lock:
+            self._cache[key] = (time.time(), res)
+        return res
+
+    def _resolve_accurate(self, title: str, artist: str, duration: int, track_id: str) -> dict[str, Any]:
+        clean = clean_track_title(title)
+        p_art = primary_artist(artist)
+        variants = build_query_variants(title, artist)
+
+        candidates: list[dict[str, Any]] = []
+
+        # 1. Fast exact LRCLib /api/get when artist is genuine
+        if clean and p_art and not is_generic_uploader(p_art):
+            exact = self._lrclib_get(clean, p_art, duration)
+            if exact:
+                sc = score_candidate(exact, title, clean, artist, duration)
+                exact["score"] = sc
+                if sc >= 85.0 and exact["hasSynced"]:
+                    return {
+                        "synced": exact["synced"],
+                        "plain": exact["plain"],
+                        "source": "LRCLib",
+                        "matchedTitle": exact["title"],
+                        "matchedArtist": exact["artist"],
+                        "score": sc,
+                    }
+                candidates.append(exact)
+
+        # 2. Search LRCLib across smart cleaned variants until we get a high-confidence synced hit
+        for t_var, a_var in variants:
+            q = f"{t_var} {a_var}".strip()
+            items = self._lrclib_search_list(q, duration, limit=6)
+            for it in items:
+                it["score"] = score_candidate(it, title, clean, artist, duration)
+                candidates.append(it)
+            best_so_far = max((c["score"] for c in candidates if c["hasSynced"]), default=-100.0)
+            if best_so_far >= 88.0:
+                break
+
+        # 3. If LRCLib didn't yield a strong synced match, query NetEase (with the SAME strict scorer!)
+        best_lrc_synced = max((c["score"] for c in candidates if c["hasSynced"]), default=-100.0)
+        if best_lrc_synced < 78.0:
+            for t_var, a_var in variants[:2]:
+                q = f"{t_var} {a_var}".strip()
+                ne_items = self._netease_search_list(q, limit=4)
+                for it in ne_items:
+                    it["score"] = score_candidate(it, title, clean, artist, duration)
+                    candidates.append(it)
+                if max((c["score"] for c in candidates if c["hasSynced"]), default=-100.0) >= 85.0:
+                    break
+
+        # Pick best candidate above strict acceptance threshold (synced preferred among valid matches)
+        valid_synced = [c for c in candidates if c["hasSynced"] and c["score"] >= MIN_ACCEPT_SCORE]
+        if valid_synced:
+            valid_synced.sort(key=lambda x: x["score"], reverse=True)
+            best = valid_synced[0]
+            return {
+                "synced": best["synced"],
+                "plain": best["plain"],
+                "source": best["source"],
+                "matchedTitle": best["title"],
+                "matchedArtist": best["artist"],
+                "score": best["score"],
+            }
+
+        valid_plain = [c for c in candidates if c["plain"] and c["score"] >= MIN_ACCEPT_SCORE]
+        if valid_plain:
+            valid_plain.sort(key=lambda x: x["score"], reverse=True)
+            best = valid_plain[0]
+            return {
+                "synced": [],
+                "plain": best["plain"],
+                "source": best["source"],
+                "matchedTitle": best["title"],
+                "matchedArtist": best["artist"],
+                "score": best["score"],
+            }
+
+        # 4. YouTube Official Video / Track Manual Timed Subtitles (YouTube CC)
+        #    Unlocks Day-1 synced lyrics for brand-new releases (e.g. SUPERCAR - Sơn Tùng M-TP)!
+        if track_id and not track_id.startswith("local::"):
+            yt_cc = self._youtube_timed_subtitles(track_id, clean, p_art)
+            if yt_cc and yt_cc["synced"]:
+                return yt_cc
+
+        # 5. Official YouTube Music plain lyrics (exact videoId -> zero false-match risk!)
+        if track_id and not track_id.startswith("local::") and self._ytm is not None:
+            ytm_res = self._ytmusic_plain(track_id)
+            if ytm_res:
+                return ytm_res
+
+        return {"synced": [], "plain": "", "source": "none", "score": 0.0}
+
+    def _extract_yt_json3_subs(self, video_id: str) -> list[dict[str, Any]]:
+        opts = {
+            "quiet": True,
+            "no_warnings": True,
+            "skip_download": True,
+            "writesubtitles": True,
+            "socket_timeout": 7,
+            "extractor_args": {"youtube": {"player_client": ["android_music"]}},
+        }
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
+            subs = info.get("subtitles") or {}
+            if not subs:
+                return []
+            # Preferred subtitle languages order (skip live_chat)
+            lang_order = ["vi", "vi-VN", "en", "en-US", "ja", "ko", "zh", "zh-Hans"]
+            chosen_list = None
+            for lang in lang_order:
+                if lang in subs:
+                    chosen_list = subs[lang]
+                    break
+            if not chosen_list:
+                for lang, flist in subs.items():
+                    if lang != "live_chat" and flist:
+                        chosen_list = flist
+                        break
+            if not chosen_list:
+                return []
+            json3_entry = next((f for f in chosen_list if f.get("ext") == "json3"), None)
+            if not json3_entry or not json3_entry.get("url"):
+                return []
+            data = self._http.get(json3_entry["url"], timeout=6).json()
+            lines: list[dict[str, Any]] = []
+            for ev in data.get("events") or []:
+                segs = ev.get("segs") or []
+                txt = "".join(s.get("utf8", "") for s in segs).replace("\n", " ").strip()
+                txt = re.sub(r"\s+", " ", txt)
+                if txt and not _CREDIT_LINE.match(txt):
+                    lines.append({"time": round((ev.get("tStartMs") or 0) / 1000.0, 3), "text": txt})
+            return lines if len(lines) >= 6 else []
+        except Exception:
+            return []
+
+    def _youtube_timed_subtitles(self, track_id: str, clean_title: str, p_art: str) -> dict[str, Any] | None:
+        # Try direct video first
+        lines = self._extract_yt_json3_subs(track_id)
+        if lines:
+            return {
+                "synced": lines,
+                "plain": "\n".join(ln["text"] for ln in lines),
+                "source": "YouTube CC",
+                "matchedTitle": clean_title,
+                "matchedArtist": p_art,
+                "score": 90.0,
+            }
+        # If audio-only Topic track has no subs, check its Official Music Video on YouTube!
+        if self._ytm is None or not clean_title:
+            return None
+        try:
+            q = f"{clean_title} {p_art}".strip()
+            vids = self._ytm._client().search(q, filter="videos", limit=4)
+            q_toks = set(_tokens(clean_title))
+            a_toks = set(_tokens(p_art))
+            bad_vid = re.compile(r"\b(?:teaser|react|reaction|remix|mashup|karaoke|instrumental|remake)\b", re.I)
+            for v in vids or []:
+                mv_id = v.get("videoId")
+                v_title = v.get("title") or ""
+                if not mv_id or mv_id == track_id or bad_vid.search(v_title):
+                    continue
+                v_toks = set(_tokens(v_title))
+                if not q_toks or (len(q_toks & v_toks) / len(q_toks)) < 0.7:
+                    continue
+                if a_toks and not is_generic_uploader(p_art):
+                    v_art_toks = v_toks | set(_tokens(" ".join(a.get("name", "") for a in (v.get("artists") or []))))
+                    if len(a_toks & v_art_toks) == 0:
+                        continue
+                mv_lines = self._extract_yt_json3_subs(mv_id)
+                if mv_lines:
+                    return {
+                        "synced": mv_lines,
+                        "plain": "\n".join(ln["text"] for ln in mv_lines),
+                        "source": "YouTube CC",
+                        "matchedTitle": v_title,
+                        "matchedArtist": p_art,
+                        "score": 88.0,
+                    }
+        except Exception:
+            pass
+        return None
+
+    def search_candidates(self, query: str, duration: int = 0) -> list[dict[str, Any]]:
+        """Manual search across BOTH LRCLib and NetEase in parallel for user selection."""
+        q = query.strip()
+        if not q:
+            return []
+        results: list[dict[str, Any]] = []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            f_lrc = pool.submit(self._lrclib_search_list, q, duration, 8)
+            f_ne = pool.submit(self._netease_search_list, q, 6)
+            for fut in (f_lrc, f_ne):
+                try:
+                    results.extend(fut.result(timeout=7))
+                except Exception:
+                    pass
+        results.sort(key=lambda x: (0 if x["hasSynced"] else 1, -x["lineCount"]))
+        return results[:12]
+
+    def _lrclib_get(self, title: str, artist: str, duration: int) -> dict[str, Any] | None:
+        try:
+            params: dict[str, Any] = {"track_name": title, "artist_name": artist}
+            if duration > 0:
+                params["duration"] = duration
+            r = self._http.get("https://lrclib.net/api/get", params=params, timeout=5)
+            if r.status_code == 200:
+                data = r.json()
+                synced = parse_lrc(data.get("syncedLyrics") or "")
+                plain = (data.get("plainLyrics") or "").strip()
+                if synced or plain:
+                    return {
+                        "title": data.get("trackName") or title,
+                        "artist": data.get("artistName") or artist,
+                        "duration": int(data.get("duration") or 0),
+                        "hasSynced": len(synced) > 0,
+                        "lineCount": len(synced) if synced else len(plain.splitlines()),
+                        "source": "LRCLib",
+                        "synced": synced,
+                        "plain": plain,
+                    }
+        except Exception:
+            pass
+        return None
+
+    def _lrclib_search_list(self, query: str, duration: int, limit: int = 8) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        try:
+            r = self._http.get("https://lrclib.net/api/search", params={"q": query}, timeout=6)
+            if r.status_code != 200:
+                return out
+            arr = r.json()
+            if not isinstance(arr, list):
+                return out
+            for item in arr[:limit * 2]:
+                synced = parse_lrc(item.get("syncedLyrics") or "")
+                plain = (item.get("plainLyrics") or "").strip()
+                if not synced and not plain:
+                    continue
+                out.append(
+                    {
+                        "title": item.get("trackName") or item.get("name") or query,
+                        "artist": item.get("artistName") or "",
+                        "duration": int(item.get("duration") or 0),
+                        "hasSynced": len(synced) > 0,
+                        "lineCount": len(synced) if synced else len(plain.splitlines()),
+                        "source": "LRCLib",
+                        "synced": synced,
+                        "plain": plain,
+                    }
+                )
+                if len(out) >= limit:
+                    break
+        except Exception:
+            pass
+        return out
+
+    def _netease_search_list(self, query: str, limit: int = 5) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        try:
+            hdrs = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "Referer": "https://music.163.com/"}
+            r = self._http.post(
+                "https://music.163.com/api/search/get",
+                data={"s": query, "type": 1, "limit": limit},
+                headers=hdrs,
+                timeout=5,
+            )
+            if r.status_code != 200:
+                return out
+            songs = (r.json().get("result") or {}).get("songs") or []
+            for song in songs[:limit]:
+                sid = song.get("id")
+                if not sid:
+                    continue
+                r2 = self._http.get(
+                    "https://music.163.com/api/song/lyric",
+                    params={"id": sid, "lv": 1, "tv": -1},
+                    headers=hdrs,
+                    timeout=5,
+                )
+                if r2.status_code != 200:
+                    continue
+                lrc = (r2.json().get("lrc") or {}).get("lyric") or ""
+                synced = parse_lrc(lrc)
+                plain = "\n".join(ln["text"] for ln in synced) if synced else ""
+                if not synced:
+                    continue
+                arts = ", ".join(a.get("name", "") for a in (song.get("artists") or []) if a.get("name"))
+                out.append(
+                    {
+                        "title": song.get("name") or query,
+                        "artist": arts,
+                        "duration": int((song.get("duration") or 0) // 1000),
+                        "hasSynced": True,
+                        "lineCount": len(synced),
+                        "source": "NetEase",
+                        "synced": synced,
+                        "plain": plain,
+                    }
+                )
+        except Exception:
+            pass
+        return out
+
+    def _ytmusic_plain(self, video_id: str) -> dict[str, Any] | None:
+        try:
+            wp = self._ytm._client().get_watch_playlist(videoId=video_id, limit=1)
+            lbid = (wp or {}).get("lyrics")
+            if not lbid:
+                return None
+            ld = self._ytm._client().get_lyrics(lbid, timestamps=False)
+            txt = (ld or {}).get("lyrics")
+            if isinstance(txt, str) and txt.strip():
+                return {"synced": [], "plain": txt.strip(), "source": "YTMusic"}
+        except Exception:
+            pass
+        return None

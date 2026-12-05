@@ -1,0 +1,10 @@
+# User data & credentials (NEVER commit personal YouTube cookies/queue/cache!)
+data/
+.venv/
+runtime/
+__pycache__/
+*.pyc
+*.pyo
+*.log
+SpotubeVibe.vbs
+Spotube.exe
