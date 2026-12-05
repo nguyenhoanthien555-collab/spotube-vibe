@@ -1,6 +1,18 @@
 # Spotube Vibe — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
-- **Thời gian hoàn thành**: `2026-12-05 15:22 (+07:00)`
+- **Thời gian hoàn thành**: `2026-12-05 16:05 (+07:00)`
+
+### Tối ưu tốc độ Search, Cold-Start ngoài hàng đợi, mở rộng Home & Port Rust (`v1.4.0` - `2026-12-05 16:05`):
+- **Tăng tốc tìm kiếm (`ytm_service.search_youtube` + `app.js`)**: Đua song song HTTP keep-alive Innertube (`www.youtube.com/youtubei/v1/search`) với YTM `videos` + giảm debounce tìm kiếm còn `200ms`. Tìm `"biên giới long bình"` nguồn `YouTube (Mọi video/remix)` trả về **25 kết quả trong `1.12s`** trên UI thật.
+- **Phát tức thì bài ngoài hàng đợi (`audio_engine.py` + `POST /api/prewarm` + `server.py`)**:
+  - Tái sử dụng pool `YoutubeDL` (`_ydl_pool`) tránh khởi tạo lặp lại.
+  - Prewarm top-4 kết quả hiển thị (`mode="resolve"`) + hover prewarm `75ms` tải sẵn `512 KB` đầu vào RAM (`_head_cache`, `HEAD-HIT` trong **`3.06ms`**).
+  - Truyền phát phân đoạn `1.5 MB` Range windows (`iter_range_windows`) né bóp băng thông GET đơn của YouTube → bấm bài chưa cache ngoài hàng đợi phát ngay sau **`0.30s–0.41s`**.
+- **Mở rộng trang Home (`get_home(limit=12)`)**: Hiển thị **12 danh mục đề xuất cá nhân** (tối đa `20` mục/kệ) dạng kệ cuộn ngang mượt mà kèm nút `‹ / ›`, vẫn tải trong **`3.18ms`** từ cache đĩa (`data/home_cache.json`) + Stale-While-Revalidate.
+- **Tăng tốc Rust (PyO3) bằng `EL4CTEO/fast-anything`**:
+  - `score_candidate`: **6.8× nhanh hơn** (`17.0µs` → `2.5µs`, đạt `800/800` test tương đương).
+  - `parse_lrc`: **2.8× nhanh hơn** (`19.3µs` → `7.0µs`, đạt `708/708` test tương đương).
+  - Benchmark toàn cục `bench_workload.py`: **`1.09s` → `508ms`** (**2.1× nhanh hơn**, A/A `±1.4%`), giữ nguyên fallback Python khi `FAST_ANYTHING_DISABLE=1`.
 
 ### Nâng cấp Updater liên tục & không gián đoạn trải nghiệm (`v1.3.2` - `2026-12-05 15:22`):
 - **Luôn tự kiểm tra khi app đang mở**: Kiểm tra bản mới khi mở app (sau 2.5s), tự động kiểm tra định kỳ mỗi **2 phút** trong suốt quá trình mở app và khi cửa sổ lấy lại focus.

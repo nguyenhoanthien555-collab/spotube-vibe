@@ -6,9 +6,10 @@ import os
 import re
 import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 import certifi
 import requests
@@ -53,6 +54,10 @@ class StreamInfo:
     client_used: str
 
 
+HEAD_CHUNK_BYTES = 512 * 1024  # 512 KB (~30s of 135kbps audio, fetches in ~60ms)
+MAX_HEAD_CACHE_ITEMS = 32
+
+
 class AudioEngine:
     def __init__(self, cache_dir: Path, downloads_dir: Path, max_cache_mb: int = 1500) -> None:
         self.cache_dir = cache_dir
@@ -62,14 +67,41 @@ class AudioEngine:
         self.downloads_dir.mkdir(parents=True, exist_ok=True)
 
         self._url_cache: dict[str, StreamInfo] = {}
+        self._head_cache: OrderedDict[str, tuple[bytes, int, StreamInfo]] = OrderedDict()
+        self._head_lock = threading.Lock()
         self._locks_guard = threading.Lock()
         self._video_locks: dict[str, threading.Lock] = {}
+        self._ydl_pool_lock = threading.Lock()
+        self._ydl_pool: dict[str, tuple[threading.Lock, yt_dlp.YoutubeDL]] = {}
         self._prefetch_state: dict[str, str] = {}  # video_id -> "queued"|"caching"|"ready"|"error"
-        self._executor = concurrent.futures.ThreadPoolExecutor(max_workers=3, thread_name_prefix="prefetch")
+        self._prewarm_inflight: set[str] = set()
+        self._executor = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="prefetch")
+        self._prewarm_executor = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="prewarm")
         self._http = requests.Session()
-        adapter = requests.adapters.HTTPAdapter(pool_connections=16, pool_maxsize=32)
+        adapter = requests.adapters.HTTPAdapter(pool_connections=20, pool_maxsize=40)
         self._http.mount("https://", adapter)
         self._http.mount("http://", adapter)
+
+    def _get_ydl(self, client: list[str] | None) -> tuple[threading.Lock, yt_dlp.YoutubeDL]:
+        key = ",".join(client) if client else "default"
+        with self._ydl_pool_lock:
+            entry = self._ydl_pool.get(key)
+            if entry is None:
+                opts: dict[str, Any] = {
+                    "format": "bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio/best",
+                    "quiet": True,
+                    "no_warnings": True,
+                    "skip_download": True,
+                    "noplaylist": True,
+                    "socket_timeout": 8,
+                }
+                if client is not None:
+                    opts["extractor_args"] = {
+                        "youtube": {"player_client": client, "skip": ["translated_subs", "hls", "dash"]}
+                    }
+                entry = (threading.Lock(), yt_dlp.YoutubeDL(opts))
+                self._ydl_pool[key] = entry
+            return entry
 
     def _get_lock(self, video_id: str) -> threading.Lock:
         with self._locks_guard:
@@ -93,13 +125,36 @@ class AudioEngine:
         st = self._prefetch_state.get(video_id)
         if st:
             return st
+        with self._head_lock:
+            if video_id in self._head_cache:
+                return "warm"
         info = self._url_cache.get(video_id)
         if info and (time.time() - info.resolved_at) < 10800:
             return "resolved"
         return "idle"
 
+    def get_head_chunk(self, video_id: str) -> tuple[bytes, int, StreamInfo] | None:
+        with self._head_lock:
+            hit = self._head_cache.get(video_id)
+            if hit is None:
+                return None
+            if (time.time() - hit[2].resolved_at) >= 10800:
+                self._head_cache.pop(video_id, None)
+                return None
+            self._head_cache.move_to_end(video_id)
+            return hit
+
+    def _put_head_chunk(self, video_id: str, data: bytes, total_len: int, si: StreamInfo) -> None:
+        if not data:
+            return
+        with self._head_lock:
+            self._head_cache[video_id] = (data, total_len, si)
+            self._head_cache.move_to_end(video_id)
+            while len(self._head_cache) > MAX_HEAD_CACHE_ITEMS:
+                self._head_cache.popitem(last=False)
+
     def resolve_stream(self, video_id: str, force_refresh: bool = False) -> StreamInfo:
-        """Resolve direct audio stream URL in ~0.8-1.0s with thread-safe deduplication."""
+        """Resolve direct audio stream URL using pooled YoutubeDL instances with thread-safe deduplication."""
         now = time.time()
         if not force_refresh:
             cached = self._url_cache.get(video_id)
@@ -116,20 +171,9 @@ class AudioEngine:
             last_err: Exception | None = None
             url_target = f"https://www.youtube.com/watch?v={video_id}"
             for client in PLAYER_CLIENTS:
-                opts: dict[str, Any] = {
-                    "format": "bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio/best",
-                    "quiet": True,
-                    "no_warnings": True,
-                    "skip_download": True,
-                    "noplaylist": True,
-                    "socket_timeout": 10,
-                }
-                if client is not None:
-                    opts["extractor_args"] = {
-                        "youtube": {"player_client": client, "skip": ["translated_subs", "hls", "dash"]}
-                    }
+                ydl_lock, ydl = self._get_ydl(client)
                 try:
-                    with yt_dlp.YoutubeDL(opts) as ydl:
+                    with ydl_lock:
                         info = ydl.extract_info(url_target, download=False)
                     stream_url = info.get("url")
                     if not stream_url:
@@ -158,6 +202,144 @@ class AudioEngine:
                     continue
 
             raise RuntimeError(f"Could not resolve stream for {video_id}: {last_err}")
+
+    def prewarm_tracks(self, video_ids: list[str], mode: str = "resolve") -> dict[str, str]:
+        """Fast non-blocking prewarm for tracks outside the queue (Search, Home, Playlists).
+        mode='resolve': resolves stream URLs in parallel (0 MB disk/RAM).
+        mode='head': resolves stream URL + fetches first 512 KB into RAM for <10ms cold start on click.
+        """
+        statuses: dict[str, str] = {}
+        clean = [v for v in video_ids[:4] if v and not v.startswith("local::")]
+        for vid in clean:
+            if self.get_cached_file(vid) is not None:
+                statuses[vid] = "ready"
+                continue
+            if mode == "head" and self.get_head_chunk(vid) is not None:
+                statuses[vid] = "warm"
+                continue
+            if mode == "resolve" and vid in self._url_cache and (time.time() - self._url_cache[vid].resolved_at) < 10800:
+                statuses[vid] = "resolved"
+                continue
+            key = f"{mode}:{vid}"
+            with self._head_lock:
+                if key in self._prewarm_inflight:
+                    statuses[vid] = "warming"
+                    continue
+                self._prewarm_inflight.add(key)
+            statuses[vid] = "warming"
+            self._prewarm_executor.submit(self._prewarm_worker, vid, mode, key)
+        return statuses
+
+    def _prewarm_worker(self, video_id: str, mode: str, inflight_key: str) -> None:
+        try:
+            si = self.resolve_stream(video_id)
+            if mode == "head" and self.get_head_chunk(video_id) is None and self.get_cached_file(video_id) is None:
+                hdrs = dict(si.http_headers)
+                end_b = min(HEAD_CHUNK_BYTES - 1, si.content_length - 1) if si.content_length > 0 else (HEAD_CHUNK_BYTES - 1)
+                hdrs["Range"] = f"bytes=0-{end_b}"
+                resp = self._http.get(si.url, headers=hdrs, timeout=(5, 10))
+                if resp.status_code in (403, 410):
+                    resp.close()
+                    si = self.resolve_stream(video_id, force_refresh=True)
+                    hdrs = dict(si.http_headers)
+                    hdrs["Range"] = f"bytes=0-{end_b}"
+                    resp = self._http.get(si.url, headers=hdrs, timeout=(5, 10))
+                if resp.status_code in (200, 206):
+                    total_len = si.content_length
+                    cr = resp.headers.get("Content-Range", "")
+                    if "/" in cr:
+                        try:
+                            total_len = int(cr.split("/")[-1])
+                        except ValueError:
+                            pass
+                    elif resp.status_code == 200:
+                        total_len = len(resp.content)
+                    if total_len > 0 and si.content_length <= 0:
+                        si.content_length = total_len
+                    self._put_head_chunk(video_id, resp.content, total_len or len(resp.content), si)
+                resp.close()
+        except Exception:
+            pass
+        finally:
+            with self._head_lock:
+                self._prewarm_inflight.discard(inflight_key)
+
+    def iter_range_windows(
+        self,
+        si: StreamInfo,
+        start: int,
+        end: int | None,
+        window_size: int = 1572864,
+    ) -> Iterator[bytes]:
+        """Yield bytes from [start..end] using chunked Range requests (immune to YouTube single-GET throttling)."""
+        offset = start
+        target_end = end if end is not None else (si.content_length - 1 if si.content_length > 0 else None)
+
+        # Serve from RAM head chunk immediately if range starts inside [0..len(head))
+        head = self.get_head_chunk(si.video_id)
+        if head is not None and offset < len(head[0]):
+            head_bytes, head_total, _ = head
+            if target_end is None and head_total > 0:
+                target_end = head_total - 1
+            slice_end = len(head_bytes) if target_end is None else min(len(head_bytes), target_end + 1)
+            if slice_end > offset:
+                yield head_bytes[offset:slice_end]
+                offset = slice_end
+                if target_end is not None and offset > target_end:
+                    return
+
+        while target_end is None or offset <= target_end:
+            win_end = offset + window_size - 1
+            if target_end is not None:
+                win_end = min(win_end, target_end)
+            hdrs = dict(si.http_headers)
+            hdrs["Range"] = f"bytes={offset}-{win_end}"
+            resp = self._http.get(si.url, headers=hdrs, stream=True, timeout=(6, 15))
+            if resp.status_code in (403, 410):
+                resp.close()
+                si = self.resolve_stream(si.video_id, force_refresh=True)
+                hdrs = dict(si.http_headers)
+                hdrs["Range"] = f"bytes={offset}-{win_end}"
+                resp = self._http.get(si.url, headers=hdrs, stream=True, timeout=(6, 15))
+            if resp.status_code == 416:
+                resp.close()
+                break
+            if resp.status_code not in (200, 206):
+                resp.close()
+                break
+            cr = resp.headers.get("Content-Range", "")
+            if "/" in cr and target_end is None:
+                try:
+                    parsed_total = int(cr.split("/")[-1])
+                    if parsed_total > 0:
+                        si.content_length = parsed_total
+                        target_end = parsed_total - 1
+                except ValueError:
+                    pass
+            got = 0
+            first_capture = bytearray() if offset == 0 and self.get_head_chunk(si.video_id) is None else None
+            try:
+                for chunk in resp.iter_content(chunk_size=65536):
+                    if not chunk:
+                        continue
+                    got += len(chunk)
+                    if first_capture is not None and len(first_capture) < HEAD_CHUNK_BYTES:
+                        first_capture.extend(chunk)
+                    yield chunk
+            finally:
+                resp.close()
+            if first_capture and len(first_capture) >= 16384:
+                self._put_head_chunk(
+                    si.video_id,
+                    bytes(first_capture[:HEAD_CHUNK_BYTES]),
+                    si.content_length or (target_end + 1 if target_end is not None else 0),
+                    si,
+                )
+            if got == 0:
+                break
+            offset += got
+            if target_end is None and got < window_size:
+                break
 
     def prefetch_tracks(self, video_ids: list[str]) -> dict[str, str]:
         """Proactively resolve and download upcoming tracks into local disk cache."""

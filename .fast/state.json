@@ -1,0 +1,747 @@
+{
+  "version": 1,
+  "command": [
+    "C:\\Users\\Hoan Thien\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+    "E:\\Spotube\\bench_workload.py"
+  ],
+  "lang": "python",
+  "runtime": "C:\\Users\\Hoan Thien\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+  "base": ".",
+  "wall": 3.127713499998208,
+  "unprofiled": 1.0833839,
+  "hotspots": [
+    {
+      "id": "backend.lyrics_service.score_candidate",
+      "file": "backend/lyrics_service.py",
+      "line": 175,
+      "end_line": 268,
+      "name": "score_candidate",
+      "qualname": "score_candidate",
+      "module": "backend.lyrics_service",
+      "kind": "function",
+      "ncalls": 28800,
+      "tottime": 0.1338085,
+      "cumtime": 1.9812886,
+      "share": 0.6334623040125431,
+      "self_share": 0.04278157190550754,
+      "portability": 1.0,
+      "score": 0.6334623040125431,
+      "blockers": [],
+      "warnings": [
+        "calls _fold, _tokens, is_generic_uploader, they get ported together with it"
+      ],
+      "params": [
+        {
+          "name": "cand",
+          "annotation": "dict[str, Any]",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "raw_title",
+          "annotation": "str",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "clean_title",
+          "annotation": "str",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "raw_artist",
+          "annotation": "str",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "track_duration",
+          "annotation": "int",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": "float",
+      "source": "def score_candidate(\n    cand: dict[str, Any],\n    raw_title: str,\n    clean_title: str,\n    raw_artist: str,\n    track_duration: int,\n) -> float:\n    \"\"\"Strictly score a lyrics candidate [0..100+]; rejects wrong-artist / wrong-song collisions.\"\"\"\n    c_title = cand.get(\"title\") or \"\"\n    c_artist = cand.get(\"artist\") or \"\"\n    c_dur = int(cand.get(\"duration\") or 0)\n    has_synced = bool(cand.get(\"hasSynced\"))\n    line_count = int(cand.get(\"lineCount\") or 0)\n\n    q_title_toks = set(_tokens(clean_title))\n    q_raw_toks = set(_tokens(raw_title))\n    q_art_toks = set(_tokens(primary_artist(raw_artist)))\n    c_title_toks = set(_tokens(c_title))\n    c_art_toks = set(_tokens(c_artist))\n\n    if not q_title_toks or not c_title_toks:\n        return -100.0\n\n    # 1. Title overlap: how much of candidate title appears in our cleaned title?\n    title_inter = q_title_toks & c_title_toks\n    c_title_cov = len(title_inter) / len(c_title_toks)\n    # How much of our cleaned title is explained by candidate (title + artist)?\n    combined_cand_toks = c_title_toks | c_art_toks\n    q_explained = len(q_title_toks & combined_cand_toks) / len(q_title_toks)\n\n    if c_title_cov < 0.5:\n        return -50.0  # Completely different song title\n\n    score = 0.0\n    score += c_title_cov * 38.0\n    score += q_explained * 32.0\n\n    # Exact folded title equality bonus\n    if _fold(c_title).strip() == _fold(clean_title).strip():\n        score += 14.0\n\n    # 2. Artist verification (CRITICAL to prevent wrong-artist collisions like Lạc/Trung Quân vs Lạc Quan/Wowy!)\n    generic_ch = is_generic_uploader(raw_artist)\n    all_raw_art_toks = set(_tokens(raw_artist))\n    art_in_artist = (len(all_raw_art_toks & c_art_toks) / len(q_art_toks)) if q_art_toks else 0.0\n    # Only count artist-in-title when >=2 artist tokens match raw_title (e.g. \"Sơn Tùng MTP\") OR uploader is generic/variant\n    art_title_hits = len(q_raw_toks & c_art_toks)\n    art_in_title = (art_title_hits / len(c_art_toks)) if c_art_toks else 0.0\n    strong_art_in_title = (art_in_title >= 0.5 and (art_title_hits >= 2 or generic_ch or bool(_SPEED_VARIANT.search(raw_title))))\n\n    # Extra unexplained words in clean_title beyond candidate title\n    extra_title_words = q_title_toks - c_title_toks\n    q_title_pure_cov = len(title_inter) / len(q_title_toks)\n\n    if art_in_artist >= 0.5:\n        score += 36.0\n    elif strong_art_in_title:\n        score += 32.0\n    elif art_in_artist > 0:\n        score += 14.0\n    else:\n        # Candidate artist matched NEITHER track artist NOR genuine artist-in-title!\n        if not generic_ch and not bool(_SPEED_VARIANT.search(raw_title)):\n            # Hard reject completely different singer on a genuine artist track\n            # (e.g. \"SUPERCAR / Zach Templar\" MUST NEVER match \"SUPERCAR / Sơn Tùng M-TP\"!)\n            return -50.0\n        elif extra_title_words:\n            # e.g. clean_title=\"Em Đừng Đi Sơn Tùng MTP\", cand=(\"Em Đừng Đi\", \"Lương Gia Huy\")\n            score -= 48.0\n        else:\n            score -= 12.0\n\n    # 3. Duration verification (skipped for speed-up/slowed/cover tracks)\n    is_variant = bool(_SPEED_VARIANT.search(raw_title))\n    if track_duration > 20 and c_dur > 20 and not is_variant:\n        diff = abs(track_duration - c_dur)\n        if diff <= 5:\n            score += 18.0\n        elif diff <= 12:\n            score += 10.0\n        elif diff <= 25:\n            score += 2.0\n        elif diff <= 45:\n            score -= 18.0\n        else:\n            score -= 40.0\n\n    # 4. Prefer synced lyrics with real substance over tiny/plain ones\n    if has_synced and line_count >= 6:\n        score += 12.0\n    elif has_synced:\n        score += 4.0\n\n    return round(score, 2)",
+      "calls": [
+        "_fold",
+        "_tokens",
+        "is_generic_uploader",
+        "primary_artist"
+      ],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.lyrics_service.parse_lrc",
+      "file": "backend/lyrics_service.py",
+      "line": 59,
+      "end_line": 79,
+      "name": "parse_lrc",
+      "qualname": "parse_lrc",
+      "module": "backend.lyrics_service",
+      "kind": "function",
+      "ncalls": 7200,
+      "tottime": 0.2274365,
+      "cumtime": 0.4327943,
+      "share": 0.13837402306836863,
+      "self_share": 0.07271653877509252,
+      "portability": 1.0,
+      "score": 0.13837402306836863,
+      "blockers": [],
+      "warnings": [],
+      "params": [
+        {
+          "name": "lrc_text",
+          "annotation": "str",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": "list[dict[str, Any]]",
+      "source": "def parse_lrc(lrc_text: str) -> list[dict[str, Any]]:\n    lines: list[dict[str, Any]] = []\n    for raw in (lrc_text or \"\").splitlines():\n        s = raw.strip()\n        if not s:\n            continue\n        matches = list(_TS_TOKEN.finditer(s))\n        if not matches:\n            continue\n        text = _TS_TOKEN.sub(\"\", s).strip()\n        if not text or _CREDIT_LINE.match(text):\n            continue\n        for m in matches:\n            mins = int(m.group(1))\n            secs = int(m.group(2))\n            frac = m.group(3) or \"0\"\n            ms = int(frac.ljust(3, \"0\")[:3]) if len(frac) <= 3 else int(frac[:3])\n            t = mins * 60 + secs + ms / 1000.0\n            lines.append({\"time\": round(t, 3), \"text\": text})\n    lines.sort(key=lambda x: x[\"time\"])\n    return lines",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.lyrics_service.build_query_variants",
+      "file": "backend/lyrics_service.py",
+      "line": 124,
+      "end_line": 172,
+      "name": "build_query_variants",
+      "qualname": "build_query_variants",
+      "module": "backend.lyrics_service",
+      "kind": "function",
+      "ncalls": 7200,
+      "tottime": 0.026396500000000003,
+      "cumtime": 0.238387,
+      "share": 0.07621765868265637,
+      "self_share": 0.008439551768413291,
+      "portability": 1.0,
+      "score": 0.07621765868265637,
+      "blockers": [],
+      "warnings": [
+        "calls clean_track_title, is_generic_uploader, primary_artist, they get ported together with it"
+      ],
+      "params": [
+        {
+          "name": "title",
+          "annotation": "str",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "artist",
+          "annotation": "str",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": "list[tuple[str, str]]",
+      "source": "def build_query_variants(title: str, artist: str) -> list[tuple[str, str]]:\n    \"\"\"Generate smart ordered (query_text, artist_hint) pairs.\"\"\"\n    clean = clean_track_title(title)\n    # Normalize \"MTP\" -> \"M-TP\" for LRCLib exact spelling too\n    clean_norm = re.sub(r\"\\bMTP\\b\", \"M-TP\", clean, flags=re.I)\n    p_art = primary_artist(artist)\n    generic_ch = is_generic_uploader(p_art)\n\n    variants: list[tuple[str, str]] = []\n    seen: set[tuple[str, str]] = set()\n\n    def add(t: str, a: str) -> None:\n        t2, a2 = re.sub(r\"\\s+\", \" \", t).strip(), a.strip()\n        key = (t2.lower(), a2.lower())\n        if t2 and key not in seen:\n            seen.add(key)\n            variants.append((t2, a2))\n\n    # 1. Clean title + real artist (skip artist if uploader looks like a reupload TV/Lyrics channel)\n    if not generic_ch:\n        add(clean_norm, p_art)\n        if clean_norm.lower() != clean.lower():\n            add(clean, p_art)\n\n    # 2. Clean title alone (handles \"Em Đừng Đi Sơn Tùng M-TP\" where artist is inside title!)\n    add(clean_norm, \"\")\n    if clean_norm.lower() != clean.lower():\n        add(clean, \"\")\n\n    # 3. If clean title has >= 5 words (often \"<Song Name> <Artist Name>\"), try trimming last 1-2 words\n    #    e.g. \"Em Đừng Đi Sơn Tùng M-TP\" -> \"Em Đừng Đi Sơn Tùng\" (hits LRCLib cleanly!)\n    words = clean.split()\n    if len(words) >= 5:\n        add(\" \".join(words[:-1]), \"\" if generic_ch else p_art)\n        if not generic_ch:\n            add(\" \".join(words[:-1]), \"\")\n\n    # 4. Bilingual split on \" - \" (e.g. \"アメヲマツ、 - Ame Wo Matsu\")\n    if \" - \" in clean:\n        for part in [p.strip() for p in clean.split(\" - \") if len(p.strip()) >= 2]:\n            if not generic_ch:\n                add(part, p_art)\n            add(part, \"\")\n\n    # 5. Fallback with raw channel artist if we skipped it earlier\n    if generic_ch and p_art:\n        add(clean_norm, p_art)\n\n    return variants[:6]",
+      "calls": [
+        "clean_track_title",
+        "is_generic_uploader",
+        "primary_artist"
+      ],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.ytm_service.normalize_track",
+      "file": "backend/ytm_service.py",
+      "line": 59,
+      "end_line": 88,
+      "name": "normalize_track",
+      "qualname": "normalize_track",
+      "module": "backend.ytm_service",
+      "kind": "function",
+      "ncalls": 7200,
+      "tottime": 0.0264546,
+      "cumtime": 0.08500790000000001,
+      "share": 0.02717892799326048,
+      "self_share": 0.008458127638613689,
+      "portability": 1.0,
+      "score": 0.02717892799326048,
+      "blockers": [],
+      "warnings": [
+        "calls _parse_duration, _pick_thumb, they get ported together with it"
+      ],
+      "params": [
+        {
+          "name": "item",
+          "annotation": "dict[str, Any]",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "fallback_thumb",
+          "annotation": "str",
+          "default": "''",
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "fallback_album",
+          "annotation": "str",
+          "default": "''",
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": "dict[str, Any] | None",
+      "source": "def normalize_track(item: dict[str, Any], fallback_thumb: str = \"\", fallback_album: str = \"\") -> dict[str, Any] | None:\n    vid = item.get(\"videoId\")\n    if not vid:\n        return None\n    artists_list = item.get(\"artists\") or []\n    artists = [a.get(\"name\", \"\") for a in artists_list if isinstance(a, dict) and a.get(\"name\")]\n    if not artists and isinstance(item.get(\"author\"), str):\n        artists = [item[\"author\"]]\n    album_obj = item.get(\"album\")\n    album_name = fallback_album\n    if isinstance(album_obj, dict) and album_obj.get(\"name\"):\n        album_name = album_obj[\"name\"]\n    elif isinstance(album_obj, str) and album_obj:\n        album_name = album_obj\n\n    dur = item.get(\"duration_seconds\")\n    if dur is None:\n        dur = _parse_duration(item.get(\"duration\") or item.get(\"length\") or 0)\n    thumb = _pick_thumb(item.get(\"thumbnails\") or item.get(\"thumbnail\")) or fallback_thumb\n    if not thumb and vid:\n        thumb = f\"https://i.ytimg.com/vi/{vid}/hqdefault.jpg\"\n    return {\n        \"id\": vid,\n        \"title\": item.get(\"title\", \"Unknown Track\"),\n        \"artist\": \", \".join(artists) if artists else \"Unknown Artist\",\n        \"album\": album_name,\n        \"duration\": int(dur or 0),\n        \"thumbnail\": thumb,\n        \"source\": \"ytm\",\n    }",
+      "calls": [
+        "_parse_duration",
+        "_pick_thumb"
+      ],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.spotube_sync.upgrade_thumb_url",
+      "file": "backend/spotube_sync.py",
+      "line": 139,
+      "end_line": 145,
+      "name": "upgrade_thumb_url",
+      "qualname": "upgrade_thumb_url",
+      "module": "backend.spotube_sync",
+      "kind": "function",
+      "ncalls": 7200,
+      "tottime": 0.0057949,
+      "cumtime": 0.017337400000000003,
+      "share": 0.005543154767855155,
+      "self_share": 0.0018527592121219928,
+      "portability": 1.0,
+      "score": 0.005543154767855155,
+      "blockers": [],
+      "warnings": [],
+      "params": [
+        {
+          "name": "url",
+          "annotation": "str",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "size",
+          "annotation": "int",
+          "default": "544",
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": "str",
+      "source": "def upgrade_thumb_url(url: str, size: int = 544) -> str:\n    \"\"\"Upgrade YouTube/Google thumbnail URLs to sharp high-res artwork.\"\"\"\n    if not url:\n        return \"\"\n    if \"googleusercontent.com\" in url or \"ggpht.com\" in url:\n        return re.sub(r\"=w\\d+-h\\d+[^&]*\", f\"=w{size}-h{size}-l90-rj\", url)\n    return url",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "bench_workload.py:load_real_tracks",
+      "file": "bench_workload.py",
+      "line": 66,
+      "end_line": 95,
+      "name": "load_real_tracks",
+      "qualname": "load_real_tracks",
+      "module": "__main__",
+      "kind": "function",
+      "ncalls": 1,
+      "tottime": 0.000308,
+      "cumtime": 0.0008106000000000001,
+      "share": 0.00025916696014531527,
+      "self_share": 0.0000984744926286172,
+      "portability": 1.0,
+      "score": 0.00025916696014531527,
+      "blockers": [],
+      "warnings": [],
+      "params": [],
+      "returns": "list[dict]",
+      "source": "def load_real_tracks() -> list[dict]:\n    cache_path = ROOT / \"data\" / \"home_cache.json\"\n    tracks: list[dict] = []\n    if cache_path.exists():\n        obj = json.loads(cache_path.read_text(encoding=\"utf-8\"))\n        for sec in obj.get(\"sections\", []):\n            for item in sec.get(\"items\", []):\n                if item.get(\"kind\") == \"track\" or item.get(\"id\"):\n                    tracks.append(\n                        {\n                            \"videoId\": item.get(\"id\", \"dQw4w9WgXcQ\"),\n                            \"title\": f\"{item.get('title', 'Track')} (Official MV) | 4K Lyrics\",\n                            \"artists\": [{\"name\": item.get(\"artist\", \"Artist\")}],\n                            \"album\": {\"name\": item.get(\"album\", \"Album\")},\n                            \"duration\": \"03:45\",\n                            \"thumbnails\": [{\"url\": item.get(\"thumbnail\", \"\"), \"width\": 544}],\n                        }\n                    )\n    if not tracks:\n        tracks = [\n            {\n                \"videoId\": \"abc123def45\",\n                \"title\": \"Sơn Tùng M-TP | Chúng Ta Của Hiện Tại (Official Music Video) [HD]\",\n                \"artists\": [{\"name\": \"Sơn Tùng M-TP\"}],\n                \"album\": {\"name\": \"Single\"},\n                \"duration\": \"05:01\",\n                \"thumbnails\": [{\"url\": \"https://i.ytimg.com/vi/abc123def45/hqdefault.jpg\", \"width\": 480}],\n            }\n        ]\n    return tracks",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "bench_workload.py:main",
+      "file": "bench_workload.py",
+      "line": 98,
+      "end_line": 114,
+      "name": "main",
+      "qualname": "main",
+      "module": "__main__",
+      "kind": "function",
+      "ncalls": 1,
+      "tottime": 0.0446211,
+      "cumtime": 2.8783591000000004,
+      "share": 0.9202758181021532,
+      "self_share": 0.014266364230619447,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "does I/O: print",
+        "not deterministic: time.perf_counter"
+      ],
+      "warnings": [
+        "calls load_real_tracks, they get ported together with it"
+      ],
+      "params": [],
+      "returns": "None",
+      "source": "def main() -> None:\n    tracks = load_real_tracks()\n    t0 = time.perf_counter()\n    acc = 0.0\n    for _ in range(180):\n        for tr in tracks[:40]:\n            norm = normalize_track(tr)\n            if not norm:\n                continue\n            cleaned = clean_track_title(norm[\"title\"])\n            _ = build_query_variants(norm[\"title\"], norm[\"artist\"])\n            for cand in SAMPLE_CANDIDATES:\n                acc += score_candidate(cand, norm[\"title\"], cleaned, norm[\"artist\"], 300)\n            lines = parse_lrc(SAMPLE_LRC)\n            acc += len(lines)\n    dt = time.perf_counter() - t0\n    print(f\"bench_workload finished in {dt:.3f}s (acc={acc:.1f}, tracks={len(tracks)})\")",
+      "calls": [
+        "load_real_tracks"
+      ],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.lyrics_service._tokens",
+      "file": "backend/lyrics_service.py",
+      "line": 53,
+      "end_line": 56,
+      "name": "_tokens",
+      "qualname": "_tokens",
+      "module": "backend.lyrics_service",
+      "kind": "function",
+      "ncalls": 144000,
+      "tottime": 0.05562,
+      "cumtime": 1.6878417,
+      "share": 0.5396407631328659,
+      "self_share": 0.017782958701310674,
+      "portability": 1.0,
+      "score": 0.0,
+      "blockers": [],
+      "warnings": [
+        "calls _fold, they get ported together with it"
+      ],
+      "params": [
+        {
+          "name": "s",
+          "annotation": "str",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": "list[str]",
+      "source": "def _tokens(s: str) -> list[str]:\n    folded = _fold(s)\n    # Extract alphanumeric words and contiguous CJK/Kana/Hangul blocks\n    return re.findall(r\"[a-z0-9]+|[\\u3040-\\u30ff\\u3400-\\u9fff\\uac00-\\ud7af]+\", folded)",
+      "calls": [
+        "_fold"
+      ],
+      "covered_by": "backend.lyrics_service.score_candidate",
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.lyrics_service._fold",
+      "file": "backend/lyrics_service.py",
+      "line": 43,
+      "end_line": 50,
+      "name": "_fold",
+      "qualname": "_fold",
+      "module": "backend.lyrics_service",
+      "kind": "function",
+      "ncalls": 144000,
+      "tottime": 0.15700360000000002,
+      "cumtime": 1.4119014,
+      "share": 0.4514164740475139,
+      "self_share": 0.05019756445086482,
+      "portability": 1.0,
+      "score": 0.0,
+      "blockers": [],
+      "warnings": [],
+      "params": [
+        {
+          "name": "s",
+          "annotation": "str",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": "str",
+      "source": "def _fold(s: str) -> str:\n    \"\"\"Lowercase and strip Vietnamese/Latin diacritics while keeping CJK/Kana/Hangul intact.\"\"\"\n    s = (s or \"\").lower().replace(\"đ\", \"d\")\n    s = unicodedata.normalize(\"NFKD\", s)\n    s = \"\".join(ch for ch in s if not unicodedata.combining(ch))\n    # Normalize common Vietnamese/pop artist spelling variants\n    s = re.sub(r\"\\bm[\\-\\s]?tp\\b\", \"mtp\", s)\n    return s",
+      "calls": [],
+      "covered_by": "backend.lyrics_service.score_candidate",
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.lyrics_service.clean_track_title",
+      "file": "backend/lyrics_service.py",
+      "line": 82,
+      "end_line": 108,
+      "name": "clean_track_title",
+      "qualname": "clean_track_title",
+      "module": "backend.lyrics_service",
+      "kind": "function",
+      "ncalls": 14400,
+      "tottime": 0.0341148,
+      "cumtime": 0.17599900000000002,
+      "share": 0.05627081892254544,
+      "self_share": 0.010907265003658278,
+      "portability": 1.0,
+      "score": 0.0,
+      "blockers": [],
+      "warnings": [],
+      "params": [
+        {
+          "name": "title",
+          "annotation": "str",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": "str",
+      "source": "def clean_track_title(title: str) -> str:\n    \"\"\"Strip YouTube noise: full-width/ASCII pipes, track numbers, brackets, speed-up clauses, MV/Lyrics/HD.\"\"\"\n    s = (title or \"\").strip()\n    # Cut after ASCII '|' or full-width Japanese '｜'\n    if \"|\" in s or \"｜\" in s:\n        left = re.split(r\"[|｜]\", s, maxsplit=1)[0].strip()\n        if len(left) >= 2:\n            s = left\n    # Strip leading album track numbers like \"04 Chiec Khan Gio Am\" or \"01. Title\"\n    s = re.sub(r\"^\\d{1,2}\\s*[\\.\\-\\s]\\s*(?=[A-Za-zÀ-ỹ\\u3040-\\u9fff])\", \"\", s)\n    # Remove (...), [...], 【...】\n    s = re.sub(r\"\\s*[\\(\\[\\【][^)\\]\\】]*[\\)\\]\\】]\", \" \", s)\n    # Remove trailing clauses after - or / that contain speed up / cover / remix / official / mv\n    s = re.sub(\n        r\"\\s*[/\\-–—]\\s*(?:speed\\s*up|sped\\s*up|slowed|reverb|remix|cover|live|acoustic|official|m/?v|lyrics?|audio|ver\\.?|version|hd|4k|prod\\.?|ft\\.?|feat\\.?).*$\",\n        \"\",\n        s,\n        flags=re.I,\n    )\n    if \" / \" in s:\n        first = s.split(\" / \", 1)[0].strip()\n        if len(first) >= 2:\n            s = first\n    # Strip standalone YouTube noise words (e.g. \"Em Đừng Đi Sơn Tùng MTP MV Lyrics HD\")\n    s = _JUNK_WORDS.sub(\" \", s)\n    s = re.sub(r\"\\s+\", \" \", s).strip(\" -–—/|｜\")\n    return s",
+      "calls": [],
+      "covered_by": "backend.lyrics_service.build_query_variants",
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.lyrics_service.primary_artist",
+      "file": "backend/lyrics_service.py",
+      "line": 111,
+      "end_line": 115,
+      "name": "primary_artist",
+      "qualname": "primary_artist",
+      "module": "backend.lyrics_service",
+      "kind": "function",
+      "ncalls": 36000,
+      "tottime": 0.0309728,
+      "cumtime": 0.1643564,
+      "share": 0.052548419156707986,
+      "self_share": 0.009902697289894916,
+      "portability": 1.0,
+      "score": 0.0,
+      "blockers": [],
+      "warnings": [],
+      "params": [
+        {
+          "name": "artist",
+          "annotation": "str",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": "str",
+      "source": "def primary_artist(artist: str) -> str:\n    s = (artist or \"\").strip()\n    s = re.sub(r\"\\s*-\\s*Topic$\", \"\", s, flags=re.I)\n    s = re.split(r\"[,&×]|feat\\.?|ft\\.?\", s, maxsplit=1, flags=re.I)[0].strip()\n    return s",
+      "calls": [],
+      "covered_by": "backend.lyrics_service.score_candidate",
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.lyrics_service.build_query_variants.<locals>.add",
+      "file": "backend/lyrics_service.py",
+      "line": 135,
+      "end_line": 140,
+      "name": "add",
+      "qualname": "build_query_variants.<locals>.add",
+      "module": "backend.lyrics_service",
+      "kind": "nested",
+      "ncalls": 17280,
+      "tottime": 0.0243745,
+      "cumtime": 0.0658039,
+      "share": 0.02103897943339046,
+      "self_share": 0.007793073118753992,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "nested function"
+      ],
+      "warnings": [],
+      "params": [
+        {
+          "name": "t",
+          "annotation": "str",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "a",
+          "annotation": "str",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": "None",
+      "source": "    def add(t: str, a: str) -> None:\n        t2, a2 = re.sub(r\"\\s+\", \" \", t).strip(), a.strip()\n        key = (t2.lower(), a2.lower())\n        if t2 and key not in seen:\n            seen.add(key)\n            variants.append((t2, a2))",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.ytm_service._pick_thumb",
+      "file": "backend/ytm_service.py",
+      "line": 52,
+      "end_line": 56,
+      "name": "_pick_thumb",
+      "qualname": "_pick_thumb",
+      "module": "backend.ytm_service",
+      "kind": "function",
+      "ncalls": 7200,
+      "tottime": 0.0056622,
+      "cumtime": 0.0311877,
+      "share": 0.009971405629069884,
+      "self_share": 0.0018103320524732343,
+      "portability": 1.0,
+      "score": 0.0,
+      "blockers": [],
+      "warnings": [],
+      "params": [
+        {
+          "name": "thumbs",
+          "annotation": "list[dict[str, Any]] | None",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "size",
+          "annotation": "int",
+          "default": "544",
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": "str",
+      "source": "def _pick_thumb(thumbs: list[dict[str, Any]] | None, size: int = 544) -> str:\n    if not thumbs:\n        return \"\"\n    best = sorted(thumbs, key=lambda t: int(t.get(\"width\", 0) or 0), reverse=True)[0]\n    return upgrade_thumb_url(best.get(\"url\", \"\"), size=size)",
+      "calls": [],
+      "covered_by": "backend.ytm_service.normalize_track",
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.ytm_service._parse_duration",
+      "file": "backend/ytm_service.py",
+      "line": 35,
+      "end_line": 49,
+      "name": "_parse_duration",
+      "qualname": "_parse_duration",
+      "module": "backend.ytm_service",
+      "kind": "function",
+      "ncalls": 7200,
+      "tottime": 0.0105809,
+      "cumtime": 0.0157007,
+      "share": 0.005019865150695227,
+      "self_share": 0.0033829505164095315,
+      "portability": 1.0,
+      "score": 0.0,
+      "blockers": [],
+      "warnings": [],
+      "params": [
+        {
+          "name": "val",
+          "annotation": "Any",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": "int",
+      "source": "def _parse_duration(val: Any) -> int:\n    if isinstance(val, (int, float)):\n        return int(val)\n    if not isinstance(val, str):\n        return 0\n    parts = val.strip().split(\":\")\n    try:\n        nums = [int(p) for p in parts]\n        if len(nums) == 2:\n            return nums[0] * 60 + nums[1]\n        if len(nums) == 3:\n            return nums[0] * 3600 + nums[1] * 60 + nums[2]\n    except ValueError:\n        pass\n    return 0",
+      "calls": [],
+      "covered_by": "backend.ytm_service.normalize_track",
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.lyrics_service.is_generic_uploader",
+      "file": "backend/lyrics_service.py",
+      "line": 118,
+      "end_line": 121,
+      "name": "is_generic_uploader",
+      "qualname": "is_generic_uploader",
+      "module": "backend.lyrics_service",
+      "kind": "function",
+      "ncalls": 7200,
+      "tottime": 0.0041877,
+      "cumtime": 0.0105686,
+      "share": 0.0033790179311519596,
+      "self_share": 0.0013389014051326629,
+      "portability": 1.0,
+      "score": 0.0,
+      "blockers": [],
+      "warnings": [],
+      "params": [
+        {
+          "name": "artist",
+          "annotation": "str",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": "bool",
+      "source": "def is_generic_uploader(artist: str) -> bool:\n    if not artist or not artist.strip():\n        return True\n    return bool(_GENERIC_UPLOADER.search(artist))",
+      "calls": [],
+      "covered_by": "backend.lyrics_service.score_candidate",
+      "owner": null,
+      "records": {}
+    }
+  ],
+  "ports": {
+    "backend.lyrics_service.parse_lrc": {
+      "id": "backend.lyrics_service.parse_lrc",
+      "file": "backend/lyrics_service.py",
+      "module": "backend.lyrics_service",
+      "func": "parse_lrc",
+      "ext": "fa_backend_lyrics_service_parse_lrc",
+      "crate_dir": ".fast/ports/backend.lyrics_service.parse_lrc",
+      "recorded": 500,
+      "calls_seen": 7200,
+      "verify": {
+        "built": true,
+        "build_log": null,
+        "total": 708,
+        "derived": 208,
+        "edges": 8,
+        "held_out": 100,
+        "passed": 708,
+        "failed": 0,
+        "failures": [],
+        "micro": {
+          "original_ns": 19329.799979459494,
+          "rust_ns": 7022.599980700761,
+          "speedup": 2.7525133187965865,
+          "clock_ns": 0.0
+        },
+        "lang": "python",
+        "source_hash": "7d6f92fb24c028e6",
+        "switched_off": false
+      },
+      "enabled": true,
+      "lang": "python",
+      "owner": null,
+      "line": 59,
+      "sources": [
+        "def parse_lrc(lrc_text: str) -> list[dict[str, Any]]:\n    lines: list[dict[str, Any]] = []\n    for raw in (lrc_text or \"\").splitlines():\n        s = raw.strip()\n        if not s:\n            continue\n        matches = list(_TS_TOKEN.finditer(s))\n        if not matches:\n            continue\n        text = _TS_TOKEN.sub(\"\", s).strip()\n        if not text or _CREDIT_LINE.match(text):\n            continue\n        for m in matches:\n            mins = int(m.group(1))\n            secs = int(m.group(2))\n            frac = m.group(3) or \"0\"\n            ms = int(frac.ljust(3, \"0\")[:3]) if len(frac) <= 3 else int(frac[:3])\n            t = mins * 60 + secs + ms / 1000.0\n            lines.append({\"time\": round(t, 3), \"text\": text})\n    lines.sort(key=lambda x: x[\"time\"])\n    return lines"
+      ]
+    },
+    "backend.lyrics_service.score_candidate": {
+      "id": "backend.lyrics_service.score_candidate",
+      "file": "backend/lyrics_service.py",
+      "module": "backend.lyrics_service",
+      "func": "score_candidate",
+      "ext": "fa_backend_lyrics_service_score_candidate",
+      "crate_dir": ".fast/ports/backend.lyrics_service.score_candidate",
+      "recorded": 500,
+      "calls_seen": 28800,
+      "verify": {
+        "built": true,
+        "build_log": null,
+        "total": 800,
+        "derived": 300,
+        "edges": 100,
+        "held_out": 100,
+        "passed": 800,
+        "failed": 0,
+        "failures": [],
+        "micro": {
+          "original_ns": 16991.799988318235,
+          "rust_ns": 2512.400009436533,
+          "speedup": 6.763174623665545,
+          "clock_ns": 0.0
+        },
+        "lang": "python",
+        "source_hash": "c1290584594a7050",
+        "switched_off": false
+      },
+      "enabled": true,
+      "lang": "python",
+      "owner": null,
+      "line": 175,
+      "sources": [
+        "def score_candidate(\n    cand: dict[str, Any],\n    raw_title: str,\n    clean_title: str,\n    raw_artist: str,\n    track_duration: int,\n) -> float:\n    \"\"\"Strictly score a lyrics candidate [0..100+]; rejects wrong-artist / wrong-song collisions.\"\"\"\n    c_title = cand.get(\"title\") or \"\"\n    c_artist = cand.get(\"artist\") or \"\"\n    c_dur = int(cand.get(\"duration\") or 0)\n    has_synced = bool(cand.get(\"hasSynced\"))\n    line_count = int(cand.get(\"lineCount\") or 0)\n\n    q_title_toks = set(_tokens(clean_title))\n    q_raw_toks = set(_tokens(raw_title))\n    q_art_toks = set(_tokens(primary_artist(raw_artist)))\n    c_title_toks = set(_tokens(c_title))\n    c_art_toks = set(_tokens(c_artist))\n\n    if not q_title_toks or not c_title_toks:\n        return -100.0\n\n    # 1. Title overlap: how much of candidate title appears in our cleaned title?\n    title_inter = q_title_toks & c_title_toks\n    c_title_cov = len(title_inter) / len(c_title_toks)\n    # How much of our cleaned title is explained by candidate (title + artist)?\n    combined_cand_toks = c_title_toks | c_art_toks\n    q_explained = len(q_title_toks & combined_cand_toks) / len(q_title_toks)\n\n    if c_title_cov < 0.5:\n        return -50.0  # Completely different song title\n\n    score = 0.0\n    score += c_title_cov * 38.0\n    score += q_explained * 32.0\n\n    # Exact folded title equality bonus\n    if _fold(c_title).strip() == _fold(clean_title).strip():\n        score += 14.0\n\n    # 2. Artist verification (CRITICAL to prevent wrong-artist collisions like Lạc/Trung Quân vs Lạc Quan/Wowy!)\n    generic_ch = is_generic_uploader(raw_artist)\n    all_raw_art_toks = set(_tokens(raw_artist))\n    art_in_artist = (len(all_raw_art_toks & c_art_toks) / len(q_art_toks)) if q_art_toks else 0.0\n    # Only count artist-in-title when >=2 artist tokens match raw_title (e.g. \"Sơn Tùng MTP\") OR uploader is generic/variant\n    art_title_hits = len(q_raw_toks & c_art_toks)\n    art_in_title = (art_title_hits / len(c_art_toks)) if c_art_toks else 0.0\n    strong_art_in_title = (art_in_title >= 0.5 and (art_title_hits >= 2 or generic_ch or bool(_SPEED_VARIANT.search(raw_title))))\n\n    # Extra unexplained words in clean_title beyond candidate title\n    extra_title_words = q_title_toks - c_title_toks\n    q_title_pure_cov = len(title_inter) / len(q_title_toks)\n\n    if art_in_artist >= 0.5:\n        score += 36.0\n    elif strong_art_in_title:\n        score += 32.0\n    elif art_in_artist > 0:\n        score += 14.0\n    else:\n        # Candidate artist matched NEITHER track artist NOR genuine artist-in-title!\n        if not generic_ch and not bool(_SPEED_VARIANT.search(raw_title)):\n            # Hard reject completely different singer on a genuine artist track\n            # (e.g. \"SUPERCAR / Zach Templar\" MUST NEVER match \"SUPERCAR / Sơn Tùng M-TP\"!)\n            return -50.0\n        elif extra_title_words:\n            # e.g. clean_title=\"Em Đừng Đi Sơn Tùng MTP\", cand=(\"Em Đừng Đi\", \"Lương Gia Huy\")\n            score -= 48.0\n        else:\n            score -= 12.0\n\n    # 3. Duration verification (skipped for speed-up/slowed/cover tracks)\n    is_variant = bool(_SPEED_VARIANT.search(raw_title))\n    if track_duration > 20 and c_dur > 20 and not is_variant:\n        diff = abs(track_duration - c_dur)\n        if diff <= 5:\n            score += 18.0\n        elif diff <= 12:\n            score += 10.0\n        elif diff <= 25:\n            score += 2.0\n        elif diff <= 45:\n            score -= 18.0\n        else:\n            score -= 40.0\n\n    # 4. Prefer synced lyrics with real substance over tiny/plain ones\n    if has_synced and line_count >= 6:\n        score += 12.0\n    elif has_synced:\n        score += 4.0\n\n    return round(score, 2)",
+        "def _fold(s: str) -> str:\n    \"\"\"Lowercase and strip Vietnamese/Latin diacritics while keeping CJK/Kana/Hangul intact.\"\"\"\n    s = (s or \"\").lower().replace(\"đ\", \"d\")\n    s = unicodedata.normalize(\"NFKD\", s)\n    s = \"\".join(ch for ch in s if not unicodedata.combining(ch))\n    # Normalize common Vietnamese/pop artist spelling variants\n    s = re.sub(r\"\\bm[\\-\\s]?tp\\b\", \"mtp\", s)\n    return s",
+        "def _tokens(s: str) -> list[str]:\n    folded = _fold(s)\n    # Extract alphanumeric words and contiguous CJK/Kana/Hangul blocks\n    return re.findall(r\"[a-z0-9]+|[\\u3040-\\u30ff\\u3400-\\u9fff\\uac00-\\ud7af]+\", folded)",
+        "def is_generic_uploader(artist: str) -> bool:\n    if not artist or not artist.strip():\n        return True\n    return bool(_GENERIC_UPLOADER.search(artist))",
+        "def primary_artist(artist: str) -> str:\n    s = (artist or \"\").strip()\n    s = re.sub(r\"\\s*-\\s*Topic$\", \"\", s, flags=re.I)\n    s = re.split(r\"[,&×]|feat\\.?|ft\\.?\", s, maxsplit=1, flags=re.I)[0].strip()\n    return s"
+      ]
+    }
+  },
+  "bench": {
+    "lang": "python",
+    "command": [
+      "C:\\Users\\Hoan Thien\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+      "E:\\Spotube\\bench_workload.py"
+    ],
+    "runs": 5,
+    "ports": [
+      "backend.lyrics_service.parse_lrc",
+      "backend.lyrics_service.score_candidate"
+    ],
+    "before": {
+      "median": 1.0940017,
+      "mean": 1.0901530999999998,
+      "min": 1.0724279,
+      "max": 1.1085828,
+      "stddev": 0.014136784326995968
+    },
+    "after": {
+      "median": 0.5075744,
+      "mean": 0.5210845,
+      "min": 0.5042382,
+      "max": 0.5697554,
+      "stddev": 0.024842466827108795
+    },
+    "speedup": 2.1230854172630944,
+    "speedup_q1": 2.0292828673878773,
+    "speedup_q3": 2.148303580850813,
+    "aa": {
+      "median": 0.030895919348461476,
+      "q1": -1.4134563978790426,
+      "q3": 1.3584572022707353
+    },
+    "verdict": "faster",
+    "cpu_before": {
+      "median": 1.078125,
+      "mean": 1.078125,
+      "min": 1.0625,
+      "max": 1.09375,
+      "stddev": 0.013975424859373685
+    },
+    "cpu_after": {
+      "median": 0.5,
+      "mean": 0.5125,
+      "min": 0.5,
+      "max": 0.546875,
+      "stddev": 0.018221724671391562
+    },
+    "cpu_speedup": 2.125,
+    "output_diff": "the original prints something different from run to run, so its output can't be compared with the Rust ports'",
+    "scope": {
+      "date": "2026-12-05",
+      "os": "windows",
+      "arch": "x86_64",
+      "cpus": 16,
+      "cpu": "13th Gen Intel(R) Core(TM) i7-13620H"
+    }
+  }
+}

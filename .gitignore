@@ -8,3 +8,7 @@ __pycache__/
 *.log
 SpotubeVibe.vbs
 Spotube.exe
+.fast/ports/*/target/
+.fast/recordings/
+.fast/app.log
+.fast/*.tmp

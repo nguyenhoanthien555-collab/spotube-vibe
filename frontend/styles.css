@@ -764,11 +764,76 @@ html, body {
   justify-content: space-between;
 }
 
-/* Horizontal Media Shelf */
+/* Horizontal Media Shelf (Library Grid + Scrollable Home Shelves) */
 .media-shelf {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(172px, 1fr));
   gap: 16px;
+}
+
+.media-shelf-scroll {
+  display: flex;
+  gap: 14px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-bottom: 10px;
+  scroll-behavior: smooth;
+  scroll-snap-type: x proximity;
+}
+
+.media-shelf-scroll::-webkit-scrollbar {
+  height: 4px;
+}
+
+.media-shelf-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.media-shelf-scroll::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 999px;
+}
+
+.media-shelf-scroll:hover::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.media-shelf-scroll .media-tile {
+  flex: 0 0 174px;
+  width: 174px;
+  scroll-snap-align: start;
+}
+
+.shelf-nav-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.shelf-count-tag {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-right: 4px;
+}
+
+.shelf-nav-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1px solid var(--border-hairline);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-secondary);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: all 140ms ease;
+}
+
+.shelf-nav-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
 }
 
 .media-tile {

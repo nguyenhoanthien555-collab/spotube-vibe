@@ -1,6 +1,6 @@
 {
-  "version": "1.3.2",
+  "version": "1.4.0",
   "repo": "nguyenhoanthien555-collab/spotube-vibe",
   "branch": "main",
-  "changelog": "Updater kiểm tra liên tục khi app mở và cập nhật ngầm không dừng nhạc, không reset app."
+  "changelog": "Tối ưu tốc độ tìm kiếm & phát ngay bài ngoài hàng đợi (Prewarm + Range windows + Rust PyO3 fast-anything), mở rộng Home 12 danh mục đề xuất cá nhân."
 }

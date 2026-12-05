@@ -665,3 +665,41 @@ class LyricsService:
         except Exception:
             pass
         return None
+
+# >>> fast-anything: backend.lyrics_service.score_candidate >>>
+# Uses the verified Rust port. FAST_ANYTHING_DISABLE=1 runs the Python above instead.
+# Undo with:  fast-anything disable backend.lyrics_service.score_candidate
+def _fast_anything_load():
+    import os, sys
+    if os.environ.get("FAST_ANYTHING_DISABLE"):
+        return None
+    lib = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../.fast/lib"))
+    if lib not in sys.path:
+        sys.path.append(lib)
+    try:
+        from fa_backend_lyrics_service_score_candidate import score_candidate
+    except ImportError:
+        return None
+    return score_candidate
+score_candidate = _fast_anything_load() or score_candidate
+del _fast_anything_load
+# <<< fast-anything: backend.lyrics_service.score_candidate <<<
+
+# >>> fast-anything: backend.lyrics_service.parse_lrc >>>
+# Uses the verified Rust port. FAST_ANYTHING_DISABLE=1 runs the Python above instead.
+# Undo with:  fast-anything disable backend.lyrics_service.parse_lrc
+def _fast_anything_load():
+    import os, sys
+    if os.environ.get("FAST_ANYTHING_DISABLE"):
+        return None
+    lib = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../.fast/lib"))
+    if lib not in sys.path:
+        sys.path.append(lib)
+    try:
+        from fa_backend_lyrics_service_parse_lrc import parse_lrc
+    except ImportError:
+        return None
+    return parse_lrc
+parse_lrc = _fast_anything_load() or parse_lrc
+del _fast_anything_load
+# <<< fast-anything: backend.lyrics_service.parse_lrc <<<

@@ -115,7 +115,7 @@ const appState = {
   searchResults: [],
   homeSections: null,
   loadingRadio: false,
-  appVersion: "1.3.2",
+  appVersion: "1.4.0",
   updateInfo: null,
   updatingNow: false,
   lastUpdateCheckAt: 0,
@@ -1023,11 +1023,35 @@ function renderLyricsPanel() {
   }
 }
 
+const _prewarmedSet = new Set();
+function prewarmIds(ids, mode = "resolve") {
+  const clean = (ids || []).filter((id) => id && !String(id).startsWith("local::") && !_prewarmedSet.has(`${mode}:${id}`));
+  if (!clean.length) return;
+  clean.forEach((id) => _prewarmedSet.add(`${mode}:${id}`));
+  fetch("/api/prewarm", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ids: clean.slice(0, 4), mode }),
+  }).catch(() => {});
+}
+
+function attachHoverPrewarm(el, trackId) {
+  if (!el || !trackId || String(trackId).startsWith("local::")) return;
+  let hoverTimer = null;
+  el.addEventListener("mouseenter", () => {
+    if (_prewarmedSet.has(`head:${trackId}`)) return;
+    hoverTimer = setTimeout(() => prewarmIds([trackId], "head"), 75);
+  });
+  el.addEventListener("mouseleave", () => {
+    if (hoverTimer) { clearTimeout(hoverTimer); hoverTimer = null; }
+  });
+}
+
 /* --- HOME VIEW --- */
 async function renderHomeView(forceRefresh = false) {
   const stage = $("#main-stage");
   if (!appState.homeSections || forceRefresh) {
-    stage.innerHTML = `<div class="view-header"><div><h1 class="view-title">Home</h1><p class="view-subtitle">Đang tải gợi ý từ YouTube Music...</p></div></div>`;
+    stage.innerHTML = `<div class="view-header"><div><h1 class="view-title">Home</h1><p class="view-subtitle">Đang tải toàn bộ đề xuất âm nhạc từ YouTube Music...</p></div></div>`;
     try {
       const data = await api(forceRefresh ? "/api/home?refresh=1" : "/api/home");
       appState.homeSections = data.sections || [];
@@ -1047,15 +1071,22 @@ async function renderHomeView(forceRefresh = false) {
     <div class="view-header">
       <div>
         <h1 class="view-title">Home</h1>
-        <p class="view-subtitle">${appState.authenticated ? "Đã đồng bộ tài khoản YouTube Music từ Spotube" : "Khám phá âm nhạc trên YouTube Music"}</p>
+        <p class="view-subtitle">${appState.authenticated ? `Đã đồng bộ tài khoản YouTube Music • ${sections.length} danh mục đề xuất cá nhân` : `Khám phá ${sections.length} danh mục trên YouTube Music`}</p>
       </div>
       <button class="secondary-btn" id="btn-refresh-home">Làm mới</button>
     </div>
     ${sections.map((sec, sIdx) => `
       <section class="section-block">
-        <div class="section-heading"><span>${esc(sec.title)}</span></div>
-        <div class="media-shelf">
-          ${sec.items.slice(0, 12).map((it, iIdx) => `
+        <div class="section-heading">
+          <span>${esc(sec.title)}</span>
+          <div class="shelf-nav-group">
+            <span class="shelf-count-tag">${Math.min(20, sec.items.length)} mục</span>
+            <button class="shelf-nav-btn" data-shelf-prev="${sIdx}" title="Cuộn trái">‹</button>
+            <button class="shelf-nav-btn" data-shelf-next="${sIdx}" title="Cuộn phải">›</button>
+          </div>
+        </div>
+        <div class="media-shelf-scroll" id="home-shelf-${sIdx}">
+          ${sec.items.slice(0, 20).map((it, iIdx) => `
             <div class="media-tile" data-sec="${sIdx}" data-idx="${iIdx}">
               <div class="tile-cover ${it.kind === "artist" ? "round" : ""}">
                 ${it.thumbnail ? `<img src="${esc(it.thumbnail)}" loading="lazy" alt="" />` : ""}
@@ -1075,10 +1106,28 @@ async function renderHomeView(forceRefresh = false) {
     renderHomeView(true);
   });
 
+  $$(".shelf-nav-btn[data-shelf-prev]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const shelf = $(`#home-shelf-${btn.dataset.shelfPrev}`);
+      if (shelf) shelf.scrollBy({ left: -560, behavior: "smooth" });
+    });
+  });
+  $$(".shelf-nav-btn[data-shelf-next]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const shelf = $(`#home-shelf-${btn.dataset.shelfNext}`);
+      if (shelf) shelf.scrollBy({ left: 560, behavior: "smooth" });
+    });
+  });
+
+  const homeTrackIds = [];
   $$(".media-tile").forEach((el) => {
+    const sec = sections[Number(el.dataset.sec)];
+    const item = sec.items[Number(el.dataset.idx)];
+    if (item?.kind === "track") {
+      if (homeTrackIds.length < 4) homeTrackIds.push(item.id);
+      attachHoverPrewarm(el, item.id);
+    }
     el.addEventListener("click", () => {
-      const sec = sections[Number(el.dataset.sec)];
-      const item = sec.items[Number(el.dataset.idx)];
       if (item.kind === "track") {
         const sectionTracks = sec.items.filter((x) => x.kind === "track");
         const startIdx = sectionTracks.findIndex((x) => x.id === item.id);
@@ -1089,6 +1138,7 @@ async function renderHomeView(forceRefresh = false) {
       }
     });
   });
+  if (homeTrackIds.length) prewarmIds(homeTrackIds, "resolve");
 }
 
 /* --- SEARCH VIEW --- */
@@ -1118,7 +1168,7 @@ function renderSearchView() {
   inp.addEventListener("input", () => {
     appState.searchQuery = inp.value;
     clearTimeout(searchDebounce);
-    searchDebounce = setTimeout(runSearch, 340);
+    searchDebounce = setTimeout(runSearch, 200);
   });
   inp.addEventListener("keydown", (e) => {
     if (e.key === "Enter") { clearTimeout(searchDebounce); runSearch(); }
@@ -1607,6 +1657,7 @@ function renderTrackTable(container, tracks) {
   container.querySelectorAll(".track-row").forEach((row) => {
     const idx = Number(row.dataset.tidx);
     const tr = tracks[idx];
+    attachHoverPrewarm(row, tr.id);
     row.addEventListener("click", (e) => {
       if (e.target.closest(".btn-tr-next")) {
         e.stopPropagation();
@@ -1621,6 +1672,9 @@ function renderTrackTable(container, tracks) {
       playTracksList(tracks, idx);
     });
   });
+  // Pre-resolve stream URLs for top 4 visible tracks so clicking any top result skips yt-dlp delay!
+  const topIds = tracks.slice(0, 4).map((t) => t.id);
+  if (topIds.length) prewarmIds(topIds, "resolve");
 }
 
 function highlightPlayingRows() {

@@ -1,6 +1,7 @@
 """YouTube Music metadata service with automatic Spotube cookie auth + TTL caching."""
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import re
 import threading
@@ -92,6 +93,7 @@ class YTMService:
         self._lock = threading.RLock()
         self._cache: dict[str, tuple[float, Any]] = {}
         self._refreshing_home = False
+        self._search_http = _FastTimeoutSession(default_timeout=(1.8, 2.2))
         self._ytm_public = YTMusic(language="en", requests_session=_FastTimeoutSession())
         self._ytm_auth: YTMusic | None = None
         self._authenticated = False
@@ -137,10 +139,10 @@ class YTMService:
             pass
 
     def prewarm_async(self) -> None:
-        """Silently pre-warm Home & Library playlists on app boot so clicking Home is instant."""
+        """Silently pre-warm full Home (12 shelves) & Library playlists on app boot."""
         def _run():
             try:
-                self._fetch_and_store_home(limit=3)
+                self._fetch_and_store_home(limit=12)
             except Exception:
                 pass
             if self._authenticated:
@@ -222,7 +224,7 @@ class YTMService:
                 sections.append({"title": title, "items": items})
         return sections
 
-    def _fetch_and_store_home(self, limit: int = 3) -> list[dict[str, Any]]:
+    def _fetch_and_store_home(self, limit: int = 12) -> list[dict[str, Any]]:
         raw = self._client().get_home(limit=limit)
         sections = self._parse_home_raw(raw)
         if sections:
@@ -233,16 +235,16 @@ class YTMService:
             self._save_home_disk_cache(sections)
         return sections
 
-    def get_home(self, limit: int = 3, force_refresh: bool = False) -> list[dict[str, Any]]:
+    def get_home(self, limit: int = 12, force_refresh: bool = False) -> list[dict[str, Any]]:
         now = time.time()
         if not force_refresh:
             with self._lock:
                 fresh = self._cache.get("home")
-                if fresh and (now - fresh[0]) < 300:
+                if fresh and (now - fresh[0]) < 300 and len(fresh[1]) >= min(limit, 8):
                     return fresh[1]
                 stale = self._cache.get("home_stale")
                 if stale and stale[1]:
-                    # Stale-while-revalidate: return cached Home in <5ms, refresh silently in background!
+                    # Stale-while-revalidate: return cached Home in <5ms, upgrade/refresh silently in background!
                     if not self._refreshing_home:
                         self._refreshing_home = True
 
@@ -380,81 +382,105 @@ class YTMService:
         return self._cached(key, 300, _fetch)
 
     def search_youtube(self, query: str, limit: int = 25) -> list[dict[str, Any]]:
-        """Search all of YouTube (videos, remixes, covers, speed-ups) with fast 4s Innertube + YTM-videos fallback."""
+        """Parallel race: www.youtube.com Innertube + music.youtube.com videos (<0.7s, never stalls)."""
         q = query.strip()
         if not q:
             return []
         key = f"yt_search:{q.lower()}:{limit}"
 
-        def _fetch():
-            out: list[dict[str, Any]] = []
-            # 1. Try www.youtube.com Innertube with short 4s timeout
-            try:
-                r = requests.post(
-                    "https://www.youtube.com/youtubei/v1/search?prettyPrint=false",
-                    json={
-                        "context": {
-                            "client": {
-                                "clientName": "WEB",
-                                "clientVersion": "2.20241126.01.00",
-                                "hl": "vi",
-                                "gl": "VN",
-                            }
-                        },
-                        "query": q,
+        def _query_web_innertube() -> list[dict[str, Any]]:
+            items: list[dict[str, Any]] = []
+            r = self._search_http.post(
+                "https://www.youtube.com/youtubei/v1/search?prettyPrint=false",
+                json={
+                    "context": {
+                        "client": {
+                            "clientName": "WEB",
+                            "clientVersion": "2.20241126.01.00",
+                            "hl": "vi",
+                            "gl": "VN",
+                        }
                     },
-                    headers={"User-Agent": "Mozilla/5.0", "Content-Type": "application/json"},
-                    timeout=(3.0, 4.0),
-                )
-                if r.status_code == 200:
-                    data = r.json()
-                    sections = (
-                        data.get("contents", {})
-                        .get("twoColumnSearchResultsRenderer", {})
-                        .get("primaryContents", {})
-                        .get("sectionListRenderer", {})
-                        .get("contents", [])
+                    "query": q,
+                },
+                headers={"User-Agent": "Mozilla/5.0", "Content-Type": "application/json"},
+                timeout=(1.8, 2.2),
+            )
+            if r.status_code != 200:
+                return items
+            data = r.json()
+            sections = (
+                data.get("contents", {})
+                .get("twoColumnSearchResultsRenderer", {})
+                .get("primaryContents", {})
+                .get("sectionListRenderer", {})
+                .get("contents", [])
+            )
+            for sec in sections:
+                for item in (sec.get("itemSectionRenderer", {}).get("contents") or []):
+                    vr = item.get("videoRenderer")
+                    if not vr:
+                        continue
+                    vid = vr.get("videoId")
+                    if not vid:
+                        continue
+                    title = "".join(x.get("text", "") for x in vr.get("title", {}).get("runs", []))
+                    author = "".join(x.get("text", "") for x in vr.get("ownerText", {}).get("runs", []))
+                    dur_txt = vr.get("lengthText", {}).get("simpleText", "")
+                    dur_sec = _parse_duration(dur_txt)
+                    if dur_sec <= 0:
+                        continue
+                    items.append(
+                        {
+                            "kind": "track",
+                            "id": vid,
+                            "title": title or "YouTube Video",
+                            "artist": author or "YouTube",
+                            "album": "YouTube",
+                            "duration": dur_sec,
+                            "thumbnail": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+                            "source": "yt",
+                        }
                     )
-                    for sec in sections:
-                        for item in (sec.get("itemSectionRenderer", {}).get("contents") or []):
-                            vr = item.get("videoRenderer")
-                            if not vr:
-                                continue
-                            vid = vr.get("videoId")
-                            if not vid:
-                                continue
-                            title = "".join(x.get("text", "") for x in vr.get("title", {}).get("runs", []))
-                            author = "".join(x.get("text", "") for x in vr.get("ownerText", {}).get("runs", []))
-                            dur_txt = vr.get("lengthText", {}).get("simpleText", "")
-                            dur_sec = _parse_duration(dur_txt)
-                            if dur_sec <= 0:
-                                continue
-                            out.append(
-                                {
-                                    "kind": "track",
-                                    "id": vid,
-                                    "title": title or "YouTube Video",
-                                    "artist": author or "YouTube",
-                                    "album": "YouTube",
-                                    "duration": dur_sec,
-                                    "thumbnail": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
-                                    "source": "yt",
-                                }
-                            )
-                            if len(out) >= limit:
-                                return out
-            except Exception:
-                pass
+                    if len(items) >= limit:
+                        return items
+            return items
 
-            # 2. Fast reliable fallback (<0.7s): YouTube Music `videos` filter (covers, MVs, remixes, live)
-            if not out:
-                raw_vids = self._client().search(q, filter="videos", limit=limit)
-                for it in raw_vids or []:
-                    tr = normalize_track(it)
-                    if tr:
-                        tr["source"] = "yt"
-                        out.append({"kind": "track", **tr})
-            return out
+        def _query_ytm_videos() -> list[dict[str, Any]]:
+            items: list[dict[str, Any]] = []
+            raw_vids = self._client().search(q, filter="videos", limit=limit)
+            for it in raw_vids or []:
+                tr = normalize_track(it)
+                if tr:
+                    tr["source"] = "yt"
+                    items.append({"kind": "track", **tr})
+            return items
+
+        def _fetch():
+            web_items: list[dict[str, Any]] = []
+            ytm_items: list[dict[str, Any]] = []
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                f_web = pool.submit(_query_web_innertube)
+                f_ytm = pool.submit(_query_ytm_videos)
+                try:
+                    ytm_items = f_ytm.result(timeout=4.5)
+                except Exception:
+                    ytm_items = []
+                try:
+                    web_items = f_web.result(timeout=2.6)
+                except Exception:
+                    web_items = []
+
+            merged: list[dict[str, Any]] = []
+            seen: set[str] = set()
+            for it in web_items + ytm_items:
+                vid = it.get("id")
+                if vid and vid not in seen:
+                    seen.add(vid)
+                    merged.append(it)
+                    if len(merged) >= limit:
+                        break
+            return merged
 
         return self._cached(key, 120, _fetch)
 

@@ -44,6 +44,11 @@ class PrefetchBody(BaseModel):
     ids: list[str]
 
 
+class PrewarmBody(BaseModel):
+    ids: list[str]
+    mode: str = "resolve"
+
+
 class DownloadBody(BaseModel):
     id: str
     title: str
@@ -149,7 +154,7 @@ def api_auth_status() -> dict[str, Any]:
 def api_home(refresh: int = Query(0)) -> dict[str, Any]:
     try:
         return {
-            "sections": ytm_service.get_home(limit=3, force_refresh=bool(refresh)),
+            "sections": ytm_service.get_home(limit=12, force_refresh=bool(refresh)),
             "authenticated": ytm_service.is_authenticated,
         }
     except Exception as exc:
@@ -274,6 +279,13 @@ def api_prefetch(body: PrefetchBody) -> dict[str, Any]:
     return {"statuses": statuses}
 
 
+@app.post("/api/prewarm")
+def api_prewarm(body: PrewarmBody) -> dict[str, Any]:
+    mode = "head" if body.mode == "head" else "resolve"
+    statuses = audio_engine.prewarm_tracks(body.ids, mode=mode)
+    return {"statuses": statuses}
+
+
 @app.get("/api/prefetch/status")
 def api_prefetch_status(ids: str = Query("")) -> dict[str, Any]:
     out: dict[str, str] = {}
@@ -287,7 +299,7 @@ def api_prefetch_status(ids: str = Query("")) -> dict[str, Any]:
 
 @app.get("/api/stream/{video_id}")
 def api_stream(video_id: str, request: Request, refresh: int = Query(0)):
-    """Serve cached audio instantly (0ms) or range-proxy live YouTube audio stream."""
+    """Serve cached audio instantly (0-5ms), RAM head-chunk (<10ms), or fast unthrottled Range windows."""
     if not refresh:
         cached = audio_engine.get_cached_file(video_id)
         if cached is not None:
@@ -299,55 +311,60 @@ def api_stream(video_id: str, request: Request, refresh: int = Query(0)):
                 headers={"X-Spotube-Cache": "HIT"},
             )
 
-    # Trigger background disk caching for future instant replays/seeks
-    audio_engine.prefetch_tracks([video_id])
-
     try:
         si = audio_engine.resolve_stream(video_id, force_refresh=bool(refresh))
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc))
 
-    req_headers = dict(si.http_headers)
+    # Background cache ONLY after serving or if not already in head-cache race
+    audio_engine.prefetch_tracks([video_id])
+
+    head = None if refresh else audio_engine.get_head_chunk(video_id)
+    total_len = (head[1] if head and head[1] > 0 else si.content_length)
     range_header = request.headers.get("range")
-    if range_header:
-        req_headers["Range"] = range_header
+    start = 0
+    end: int | None = None
+    is_partial = False
 
-    resp = audio_engine._http.get(si.url, headers=req_headers, stream=True, timeout=(10, 30))
-    if resp.status_code in (403, 410):
-        resp.close()
-        si = audio_engine.resolve_stream(video_id, force_refresh=True)
-        req_headers = dict(si.http_headers)
-        if range_header:
-            req_headers["Range"] = range_header
-        resp = audio_engine._http.get(si.url, headers=req_headers, stream=True, timeout=(10, 30))
+    if range_header and range_header.startswith("bytes="):
+        is_partial = True
+        spec = range_header[6:].split(",")[0].strip()
+        parts = spec.split("-", 1)
+        if parts[0]:
+            start = max(0, int(parts[0]))
+            if len(parts) > 1 and parts[1]:
+                end = int(parts[1])
+        elif len(parts) > 1 and parts[1] and total_len > 0:
+            # Suffix range bytes=-N
+            suffix = int(parts[1])
+            start = max(0, total_len - suffix)
+            end = total_len - 1
 
-    if resp.status_code not in (200, 206):
-        code = resp.status_code
-        resp.close()
-        raise HTTPException(status_code=502, detail=f"Upstream audio returned HTTP {code}")
+    if total_len > 0:
+        if end is None or end >= total_len:
+            end = total_len - 1
+        if start >= total_len:
+            raise HTTPException(status_code=416, detail="Requested Range Not Satisfiable")
 
     out_headers: dict[str, str] = {
         "Accept-Ranges": "bytes",
-        "X-Spotube-Cache": "MISS",
+        "X-Spotube-Cache": "HEAD-HIT" if (head is not None and start < len(head[0])) else "MISS",
         "X-Spotube-Client": si.client_used,
         "X-Spotube-Bitrate": str(int(si.abr)),
     }
-    for h in ("Content-Length", "Content-Range"):
-        if h in resp.headers:
-            out_headers[h] = resp.headers[h]
-
-    def iter_bytes():
-        try:
-            for chunk in resp.iter_content(chunk_size=65536):
-                if chunk:
-                    yield chunk
-        finally:
-            resp.close()
+    status_code = 206 if is_partial else 200
+    if total_len > 0 and end is not None:
+        out_headers["Content-Length"] = str(end - start + 1)
+        if is_partial:
+            out_headers["Content-Range"] = f"bytes {start}-{end}/{total_len}"
+    elif is_partial:
+        # Upstream unknown total_len fallback: probe first Range window directly
+        status_code = 206
 
     return StreamingResponse(
-        iter_bytes(),
-        status_code=resp.status_code,
-        media_type=resp.headers.get("Content-Type") or si.mime,
+        audio_engine.iter_range_windows(si, start, end),
+        status_code=status_code,
+        media_type=si.mime,
         headers=out_headers,
     )
 
