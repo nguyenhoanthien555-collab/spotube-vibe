@@ -1,6 +1,11 @@
 # Spotube Vibe — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
-- **Thời gian hoàn thành**: `2026-12-06 02:39 (+07:00)`
+- **Thời gian hoàn thành**: `2026-12-06 11:18 (+07:00)`
+
+### Bản Cập Nhật Cầu Nối Sang Repo Phát Hành `Spotube_released` (`v1.6.3` - `2026-12-06 11:18`):
+- **Chuyển kênh Self-Updater chính thức sang `nguyenhoanthien555-collab/Spotube_released` (`backend/updater.py`, `main.py`, `version.json`)**:
+  - Thêm `?t=<timestamp>` + `Cache-Control: no-cache` khi tải `Spotube_Setup.exe` từ `raw.githubusercontent.com` để tránh cache CDN, và tự dọn `data/update_download/` sau khi nâng cấp (`cleanup_update_cache()`).
+  - Đẩy đồng thời `v1.6.3` lên `spotube-vibe` (cầu nối cho máy dùng bản `<= 1.6.0` chuyển sang repo mới trước khi `spotube-vibe` khóa Private) và lên repo công khai `Spotube_released`.
 
 ### Đổi Icon Sakura Pulse, Bộ Cài 1-Click `Spotube_Setup.exe` & Updater Dự Phòng Đa Kênh (`v1.6.2` - `2026-12-06 02:39`):
 - **Cơ chế Updater 2 tầng (`backend/updater.py`)**: Kiểm tra `Spotube_released` trước (cài nâng cấp trực tiếp qua `Spotube_Setup.exe --silent`), tự động dự phòng sang `spotube-vibe` (khi repo giữ Public hoặc chưa tạo `Spotube_released`) để không bao giờ bị lỗi 404.

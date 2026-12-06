@@ -456,6 +456,13 @@ def main() -> None:
             _log("BOOT: Existing Spotube window brought to front; exiting duplicate.")
             return
 
+        try:
+            from backend.updater import cleanup_update_cache
+
+            cleanup_update_cache()
+        except Exception:
+            pass
+
         if sys.platform == "win32":
             try:
                 ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("SpotubeVibe.Desktop.App.1")
@@ -487,7 +494,7 @@ def main() -> None:
 
         window = webview.create_window(
             title="Spotube",
-            url=f"http://127.0.0.1:{port}/?v=15",
+            url=f"http://127.0.0.1:{port}/?v=16",
             width=width,
             height=height,
             min_size=(960, 620),

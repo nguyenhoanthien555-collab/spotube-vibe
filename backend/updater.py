@@ -108,6 +108,16 @@ def check_for_updates() -> dict[str, Any]:
     }
 
 
+def cleanup_update_cache() -> None:
+    """Remove leftover downloaded Spotube_Setup.exe after an upgrade has relaunched cleanly."""
+    try:
+        dl_dir = DATA_DIR / "update_download"
+        if dl_dir.exists():
+            shutil.rmtree(dl_dir, ignore_errors=True)
+    except Exception:
+        pass
+
+
 def apply_update() -> dict[str, Any]:
     local = get_local_info()
     repos = _candidate_repos(local)
@@ -119,12 +129,17 @@ def apply_update() -> dict[str, Any]:
     # 1. Prefer silent Spotube_Setup.exe upgrade when Spotube_released is live on GitHub
     if os.name == "nt":
         for repo in repos:
-            setup_url = f"https://raw.githubusercontent.com/{repo}/{branch}/Spotube_Setup.exe"
+            setup_url = f"https://raw.githubusercontent.com/{repo}/{branch}/Spotube_Setup.exe?t={int(time.time())}"
             setup_dir = DATA_DIR / "update_download"
             setup_dir.mkdir(parents=True, exist_ok=True)
             setup_exe = setup_dir / "Spotube_Setup.exe"
             try:
-                with requests.get(setup_url, stream=True, timeout=(8, 90)) as r:
+                with requests.get(
+                    setup_url,
+                    stream=True,
+                    timeout=(8, 90),
+                    headers={"Cache-Control": "no-cache"},
+                ) as r:
                     if r.status_code == 404:
                         continue
                     if r.status_code == 200:
