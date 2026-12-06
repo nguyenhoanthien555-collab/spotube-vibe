@@ -1,7 +1,7 @@
 {
-  "version": "1.6.3",
+  "version": "1.6.4",
   "repo": "nguyenhoanthien555-collab/spotube-vibe",
   "releaseRepo": "nguyenhoanthien555-collab/Spotube_released",
   "branch": "main",
-  "changelog": "Bản cập nhật cầu nối chuyển kênh tự động sang Spotube_released, chống cache CDN khi tải Spotube_Setup.exe và giữ nguyên toàn bộ dữ liệu."
+  "changelog": "Sửa tìm lời bài hát có tag đầu (Vietsub | ...), nhận diện kênh reup tiếng Việt, đồng bộ Rust .pyd và chuẩn hóa ngôn ngữ dùng chung."
 }

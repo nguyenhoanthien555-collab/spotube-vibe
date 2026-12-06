@@ -131,7 +131,7 @@ const appState = {
   animeFolderFilter: "all",
   animeSearchQuery: "",
   animeVisibleCount: 24,
-  appVersion: "1.6.3",
+  appVersion: "1.6.4",
   updateInfo: null,
   updatingNow: false,
   lastUpdateCheckAt: 0,
@@ -1374,7 +1374,7 @@ function renderNowPlayingView() {
     stage.innerHTML = `
       <div class="empty-state">
         <h2>Chưa có bài hát nào trong hàng đợi</h2>
-        <p>Khám phá Home hoặc tìm kiếm bài hát yêu thích của anh để bắt đầu nghe nhạc tức thì.</p>
+        <p>Khám phá Home hoặc tìm kiếm bài hát yêu thích của bạn để bắt đầu nghe nhạc tức thì.</p>
         <div style="display:flex;gap:10px;margin-top:8px">
           <button class="primary-btn" onclick="navigate('home')">Mở Home</button>
           <button class="secondary-btn" onclick="navigate('search')">Tìm bài hát</button>
@@ -1472,6 +1472,38 @@ function updateNowPlayingNextChip() {
   chip.innerHTML = `<span class="badge-mini ${badgeCls}">${badgeText}</span><span>Next:</span><span class="np-next-title">${esc(nxt.title)}</span>`;
 }
 
+function cleanLyricsSearchQuery(rawTitle, rawArtist) {
+  const stripNoise = (seg) => String(seg || "")
+    .replace(/^\d{1,2}\s*[\.\-\s]\s*(?=[A-Za-zÀ-ỹ\u3040-\u9fff])/, "")
+    .replace(/\s*[\(\[\【][^)\]\】]*[\)\]\】]/g, " ")
+    .replace(/\s*[/\-–—]\s*(?:speed\s*up|sped\s*up|slowed|reverb|remix|cover|live|acoustic|official|m\/?v|lyrics?|audio|ver\.?|version|hd|4k|prod\.?|ft\.?|feat\.?).*$/i, "")
+    .replace(/\b(?:official|m\/?v|music\s*video|lyrics?\s*video|lyrics?|audio|video|hd|4k|hq|1080p|720p|vietsub|engsub|karaoke|full\s*hd|full|visualizer|prod\.?|ft\.?|feat\.?)\b/gi, " ")
+    .replace(/\s+/g, " ")
+    .replace(/^[\s\-–—/|｜]+|[\s\-–—/|｜]+$/g, "");
+
+  const raw = String(rawTitle || "").trim();
+  let cleanT = "";
+  if (raw.includes("|") || raw.includes("｜")) {
+    const segs = raw.split(/[|｜]/).map((s) => s.trim()).filter(Boolean);
+    for (const seg of segs) {
+      const cand = stripNoise(seg);
+      if (cand.length >= 2) { cleanT = cand; break; }
+    }
+  } else {
+    cleanT = stripNoise(raw);
+  }
+  cleanT = cleanT.replace(/\s*[–—]\s*/g, " ").replace(/\s+-\s+/g, " ").replace(/\s+/g, " ").trim();
+
+  const rawA = String(rawArtist || "").replace(/\s*-\s*Topic$/i, "").split(/[,&×]|feat\.?|ft\.?/i)[0].trim();
+  const foldedA = rawA.toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d");
+  const isGenericA = !rawA || /\b(?:tv|lyrics?|music|channel|official|vevo|beat|audio|records?|entertainment|media|studio|vibes?|chill|lofi|radio|mix|topic|vietsub|engsub|subteam|karaoke|cover|remix|nightcore|speed\s*up|sped\s*up|slowed|edm|nhac|am\s*nhac|moi\s*ngay|tong\s*hop|giai\s*tri|playlist|sound)\b/i.test(foldedA);
+
+  if (!isGenericA && rawA && !cleanT.toLowerCase().includes(rawA.toLowerCase())) {
+    return `${cleanT} ${rawA}`.trim();
+  }
+  return cleanT || rawA;
+}
+
 function renderLyricsPanel() {
   const box = $("#np-lyrics-box");
   if (!box) return;
@@ -1479,9 +1511,7 @@ function renderLyricsPanel() {
   const tr = appState.queue[appState.currentIndex];
 
   if (appState.lyricsMode === "search") {
-    const cleanT = (tr?.title || "").replace(/\s*[\(\[\|｜].*$/, "").trim();
-    const cleanA = (tr?.artist || "").split(",")[0].trim();
-    const defaultQ = cleanA && !cleanT.toLowerCase().includes(cleanA.toLowerCase()) ? `${cleanT} ${cleanA}` : cleanT;
+    const defaultQ = cleanLyricsSearchQuery(tr?.title, tr?.artist);
     box.innerHTML = `
       <div class="lyric-picker-box">
         <div style="font-weight:700;font-size:15px">Tìm & chọn lời Synced (LRCLib + NetEase)</div>
@@ -1502,7 +1532,7 @@ function renderLyricsPanel() {
         const items = res.items || [];
         appState.lyricsSearchResults = items;
         if (!items.length) {
-          list.innerHTML = `<div class="setting-desc">Không tìm thấy lời khớp. Thử rút gọn tên bài hát nhé anh.</div>`;
+          list.innerHTML = `<div class="setting-desc">Không tìm thấy lời khớp. Thử rút gọn hoặc đổi từ khóa bài hát nhé.</div>`;
           return;
         }
         list.innerHTML = items.map((it, idx) => `
@@ -1795,7 +1825,7 @@ async function runSearch() {
     if (appState.view === "search") renderSearchResults();
   } catch {
     if (mySeq !== searchSeq) return;
-    if (box) box.innerHTML = `<div class="empty-state">Lỗi tìm kiếm, thử lại nhé anh.</div>`;
+    if (box) box.innerHTML = `<div class="empty-state">Lỗi tìm kiếm, vui lòng thử lại.</div>`;
   }
 }
 
@@ -1943,7 +1973,7 @@ async function renderDownloadsView() {
     if (window.pywebview?.api?.open_downloads_folder) window.pywebview.api.open_downloads_folder();
   });
   if (tracks.length) renderTrackTable($("#dl-tracks-list"), tracks);
-  else $("#dl-tracks-list").innerHTML = `<div class="empty-state">Chưa tải bài hát nào. Bấm nút Tải về ở thanh phát nhạc để lưu nhạc offline nhé anh.</div>`;
+  else $("#dl-tracks-list").innerHTML = `<div class="empty-state">Chưa tải bài hát nào. Bấm nút Tải về ở thanh phát nhạc để lưu nhạc offline.</div>`;
 }
 
 function updateAccountUI() {
@@ -2028,7 +2058,7 @@ function renderThemeStudioContent() {
                 <span class="anime-swatch-dot" style="background:${appState.themeCustom.bgTint}"></span>
               </div>
             </div>
-            <div class="theme-card-title">🖼️ Ảnh của anh</div>
+            <div class="theme-card-title">🖼️ Ảnh của bạn</div>
             <div class="theme-card-desc">Ảnh nền riêng &amp; phối màu tự trích xuất</div>
           </button>
         ` : ""}
@@ -2158,7 +2188,7 @@ function renderSettingsView() {
         <div class="setting-row">
           <div>
             <div><strong>${appState.authenticated ? "● Đã đăng nhập YouTube Music" : "○ Chưa đăng nhập"}</strong></div>
-            <div class="setting-desc">${appState.authenticated ? "Đang đồng bộ Home, Playlists, Liked Songs & Albums của anh" : "Đăng nhập để đồng bộ Playlist, Liked Songs và gợi ý cá nhân"}</div>
+            <div class="setting-desc">${appState.authenticated ? "Đang đồng bộ Home, Playlists, Liked Songs & Albums của bạn" : "Đăng nhập để đồng bộ Playlist, Liked Songs và gợi ý cá nhân"}</div>
           </div>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">

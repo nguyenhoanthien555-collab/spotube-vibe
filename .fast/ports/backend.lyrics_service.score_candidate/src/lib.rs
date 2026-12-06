@@ -16,7 +16,7 @@ static RE_SPEED_VARIANT: LazyLock<Regex> = LazyLock::new(|| {
 });
 static RE_GENERIC_UPLOADER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)\b(?:tv|lyrics?|music|channel|official|vevo|beat|audio|records?|entertainment|media|studio|vibes?|chill|lofi|radio|mix|topic)\b",
+        r"(?i)\b(?:tv|lyrics?|music|channel|official|vevo|beat|audio|records?|entertainment|media|studio|vibes?|chill|lofi|radio|mix|topic|vietsub|engsub|subteam|karaoke|cover|remix|nightcore|speed\s*up|sped\s*up|slowed|edm|nhac|am\s*nhac|moi\s*ngay|tong\s*hop|giai\s*tri|playlist|sound)\b",
     )
     .unwrap()
 });
@@ -115,7 +115,9 @@ fn is_generic_uploader(artist: &str) -> bool {
     if trimmed.is_empty() {
         return true;
     }
-    RE_GENERIC_UPLOADER.is_match(artist)
+    let mut folded = String::with_capacity(trimmed.len());
+    fold_into(trimmed, &mut folded);
+    RE_GENERIC_UPLOADER.is_match(&folded)
 }
 
 #[inline]

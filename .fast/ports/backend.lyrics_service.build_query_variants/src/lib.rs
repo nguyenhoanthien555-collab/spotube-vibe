@@ -33,10 +33,11 @@ static RE_ARTIST_SPLIT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)[,&×]|feat\.?|ft\.?").unwrap());
 static RE_GENERIC_UPLOADER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)\b(?:tv|lyrics?|music|channel|official|vevo|beat|audio|records?|entertainment|media|studio|vibes?|chill|lofi|radio|mix|topic)\b",
+        r"(?i)\b(?:tv|lyrics?|music|channel|official|vevo|beat|audio|records?|entertainment|media|studio|vibes?|chill|lofi|radio|mix|topic|vietsub|engsub|subteam|karaoke|cover|remix|nightcore|speed\s*up|sped\s*up|slowed|edm|nhac|am\s*nhac|moi\s*ngay|tong\s*hop|giai\s*tri|playlist|sound)\b",
     )
     .unwrap()
 });
+static RE_DASH_SPLIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+[-–—]\s+").unwrap());
 
 #[inline]
 fn is_track_title_start(ch: char) -> bool {
@@ -67,16 +68,8 @@ fn fold_str(s: &str) -> String {
     out
 }
 
-fn clean_track_title(title: &str) -> String {
-    let mut s = title.trim().to_string();
-    if s.contains('|') || s.contains('｜') {
-        if let Some(m) = RE_PIPE.find(&s) {
-            let left = s[..m.start()].trim();
-            if left.chars().count() >= 2 {
-                s = left.to_string();
-            }
-        }
-    }
+fn clean_segment_noise(seg: &str) -> String {
+    let mut s = seg.trim().to_string();
     if let Some(m) = RE_TRACK_NUM_PREFIX.find(&s) {
         if let Some(next_ch) = s[m.end()..].chars().next() {
             if is_track_title_start(next_ch) {
@@ -103,6 +96,27 @@ fn clean_track_title(title: &str) -> String {
         .to_string()
 }
 
+fn clean_track_title(title: &str) -> String {
+    let s = title.trim();
+    if s.contains('|') || s.contains('｜') {
+        let parts: Vec<&str> = RE_PIPE.split(s).map(|p| p.trim()).filter(|p| !p.is_empty()).collect();
+        for p in &parts {
+            let cand = clean_segment_noise(p);
+            if cand.chars().count() >= 2 {
+                return cand;
+            }
+        }
+        for p in &parts {
+            let cand = clean_segment_noise(p);
+            if !cand.is_empty() {
+                return cand;
+            }
+        }
+        return String::new();
+    }
+    clean_segment_noise(s)
+}
+
 #[inline]
 fn primary_artist(artist: &str) -> &str {
     let mut s = artist.trim();
@@ -120,7 +134,8 @@ fn is_generic_uploader(artist: &str) -> bool {
     if artist.trim().is_empty() {
         return true;
     }
-    RE_GENERIC_UPLOADER.is_match(artist)
+    let folded = fold_str(artist);
+    RE_GENERIC_UPLOADER.is_match(&folded)
 }
 
 #[pyfunction]
@@ -175,16 +190,22 @@ fn build_query_variants(title: &str, artist: &str) -> Vec<(String, String)> {
         }
     }
 
-    // 4. Bilingual split on " - "
-    if clean.contains(" - ") {
-        for raw_part in clean.split(" - ") {
-            let part = raw_part.trim();
-            if part.chars().count() >= 2 {
-                if !generic_ch {
-                    add(part, p_art);
-                }
-                add(part, "");
+    // 4. Split on ASCII/Unicode dash (" - ", " – ", " — ")
+    let dash_parts: Vec<&str> = RE_DASH_SPLIT
+        .split(&clean)
+        .map(|p| p.trim())
+        .filter(|p| p.chars().count() >= 2)
+        .collect();
+    if dash_parts.len() >= 2 {
+        if generic_ch && dash_parts.len() == 2 {
+            add(dash_parts[0], dash_parts[1]);
+            add(dash_parts[1], dash_parts[0]);
+        }
+        for part in dash_parts {
+            if !generic_ch {
+                add(part, p_art);
             }
+            add(part, "");
         }
     }
 

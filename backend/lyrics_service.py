@@ -35,7 +35,9 @@ _JUNK_WORDS = re.compile(
 )
 _SPEED_VARIANT = re.compile(r"\b(?:speed\s*up|sped\s*up|slowed|reverb|nightcore|remix|cover|live|acoustic)\b", re.I)
 _GENERIC_UPLOADER = re.compile(
-    r"\b(?:tv|lyrics?|music|channel|official|vevo|beat|audio|records?|entertainment|media|studio|vibes?|chill|lofi|radio|mix|topic)\b",
+    r"\b(?:tv|lyrics?|music|channel|official|vevo|beat|audio|records?|entertainment|media|studio|"
+    r"vibes?|chill|lofi|radio|mix|topic|vietsub|engsub|subteam|karaoke|cover|remix|nightcore|"
+    r"speed\s*up|sped\s*up|slowed|edm|nhac|am\s*nhac|moi\s*ngay|tong\s*hop|giai\s*tri|playlist|sound)\b",
     re.I,
 )
 
@@ -79,33 +81,45 @@ def parse_lrc(lrc_text: str) -> list[dict[str, Any]]:
     return lines
 
 
-def clean_track_title(title: str) -> str:
-    """Strip YouTube noise: full-width/ASCII pipes, track numbers, brackets, speed-up clauses, MV/Lyrics/HD."""
-    s = (title or "").strip()
-    # Cut after ASCII '|' or full-width Japanese '｜'
-    if "|" in s or "｜" in s:
-        left = re.split(r"[|｜]", s, maxsplit=1)[0].strip()
-        if len(left) >= 2:
-            s = left
-    # Strip leading album track numbers like "04 Chiec Khan Gio Am" or "01. Title"
-    s = re.sub(r"^\d{1,2}\s*[\.\-\s]\s*(?=[A-Za-zÀ-ỹ\u3040-\u9fff])", "", s)
-    # Remove (...), [...], 【...】
-    s = re.sub(r"\s*[\(\[\【][^)\]\】]*[\)\]\】]", " ", s)
-    # Remove trailing clauses after - or / that contain speed up / cover / remix / official / mv
-    s = re.sub(
+def _clean_segment_noise(seg: str) -> str:
+    """Strip brackets, trailing variant clauses, and YouTube noise words from a single segment."""
+    t = (seg or "").strip()
+    t = re.sub(r"^\d{1,2}\s*[\.\-\s]\s*(?=[A-Za-zÀ-ỹ\u3040-\u9fff])", "", t)
+    t = re.sub(r"\s*[\(\[\【][^)\]\】]*[\)\]\】]", " ", t)
+    t = re.sub(
         r"\s*[/\-–—]\s*(?:speed\s*up|sped\s*up|slowed|reverb|remix|cover|live|acoustic|official|m/?v|lyrics?|audio|ver\.?|version|hd|4k|prod\.?|ft\.?|feat\.?).*$",
         "",
-        s,
+        t,
         flags=re.I,
     )
-    if " / " in s:
-        first = s.split(" / ", 1)[0].strip()
+    if " / " in t:
+        first = t.split(" / ", 1)[0].strip()
         if len(first) >= 2:
-            s = first
-    # Strip standalone YouTube noise words (e.g. "Em Đừng Đi Sơn Tùng MTP MV Lyrics HD")
-    s = _JUNK_WORDS.sub(" ", s)
-    s = re.sub(r"\s+", " ", s).strip(" -–—/|｜")
-    return s
+            t = first
+    t = _JUNK_WORDS.sub(" ", t)
+    return re.sub(r"\s+", " ", t).strip(" -–—/|｜")
+
+
+def clean_track_title(title: str) -> str:
+    """Strip YouTube noise: smart pipe picking, track numbers, brackets, speed-up clauses, MV/Lyrics/HD."""
+    s = (title or "").strip()
+    # Pick the first non-noise pipe-separated segment (handles both "Song | MV" and "Vietsub | Song - Artist | Lyrics")
+    if "|" in s or "｜" in s:
+        parts = [p.strip() for p in re.split(r"[|｜]", s) if p.strip()]
+        chosen = ""
+        for p in parts:
+            cand = _clean_segment_noise(p)
+            if len(cand) >= 2:
+                chosen = cand
+                break
+        if not chosen and parts:
+            for p in parts:
+                cand = _clean_segment_noise(p)
+                if cand:
+                    chosen = cand
+                    break
+        return chosen
+    return _clean_segment_noise(s)
 
 
 def primary_artist(artist: str) -> str:
@@ -118,7 +132,7 @@ def primary_artist(artist: str) -> str:
 def is_generic_uploader(artist: str) -> bool:
     if not artist or not artist.strip():
         return True
-    return bool(_GENERIC_UPLOADER.search(artist))
+    return bool(_GENERIC_UPLOADER.search(_fold(artist)))
 
 
 def build_query_variants(title: str, artist: str) -> list[tuple[str, str]]:
@@ -158,9 +172,13 @@ def build_query_variants(title: str, artist: str) -> list[tuple[str, str]]:
         if not generic_ch:
             add(" ".join(words[:-1]), "")
 
-    # 4. Bilingual split on " - " (e.g. "アメヲマツ、 - Ame Wo Matsu")
-    if " - " in clean:
-        for part in [p.strip() for p in clean.split(" - ") if len(p.strip()) >= 2]:
+    # 4. Split on ASCII/Unicode dash (" - ", " – ", " — ") for "<Song> – <Artist>" or bilingual titles
+    dash_parts = [p.strip() for p in re.split(r"\s+[-–—]\s+", clean) if len(p.strip()) >= 2]
+    if len(dash_parts) >= 2:
+        if generic_ch and len(dash_parts) == 2:
+            add(dash_parts[0], dash_parts[1])
+            add(dash_parts[1], dash_parts[0])
+        for part in dash_parts:
             if not generic_ch:
                 add(part, p_art)
             add(part, "")

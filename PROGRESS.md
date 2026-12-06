@@ -1,6 +1,14 @@
 # Spotube Vibe — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
-- **Thời gian hoàn thành**: `2026-12-06 11:18 (+07:00)`
+- **Thời gian hoàn thành**: `2026-12-06 11:38 (+07:00)`
+
+### Sửa Tìm Lời Nhạc Tag Đầu (`Vietsub | ...`), Đồng Bộ Rust `.pyd` & Chuẩn Hóa Xưng Hô Chung (`v1.6.4` - `2026-12-06 11:38`):
+- **Khắc phục triệt để cắt nhầm tiêu đề có tag ở đầu (`backend/lyrics_service.py`, `.fast/ports/`, `frontend/app.js`)**:
+  - Sửa `clean_track_title` (`_clean_segment_noise`) và `cleanLyricsSearchQuery()` để bỏ qua các đoạn tag đầu thuần nhiễu (`Vietsub | ...`, `[Vietsub] | ...`), chọn đoạn chứa tên bài thực sự và tách dấu `–` / `—` / `-` rút cặp `(Tên bài, Ca sĩ)`.
+  - Mở rộng `_GENERIC_UPLOADER` (qua `_fold` trong cả Python lẫn 2 port Rust `build_query_variants` & `score_candidate`, biên dịch lại `.pyd`) nhận diện kênh `vietsub`, `engsub`, `moi ngay`, `nhac`, `karaoke`, `cover`, `remix`, `nightcore`.
+- **Chuẩn hóa ngôn ngữ bản dùng chung (`frontend/app.js`)**:
+  - Đổi toàn bộ 6 chỗ xưng hô cá nhân `"anh"` sang `"bạn"` / trung tính.
+- **Kiểm chứng thực tế**: `Vietsub | Shadow of the Sun – Max Elto | Lyrics Video` (`Vietsub Mỗi Ngày`) tự động trả **`LRCLib • 25` dòng synced** và ô Tìm lời điền chuẩn `Shadow of the Sun Max Elto` (12 kết quả).
 
 ### Bản Cập Nhật Cầu Nối Sang Repo Phát Hành `Spotube_released` (`v1.6.3` - `2026-12-06 11:18`):
 - **Chuyển kênh Self-Updater chính thức sang `nguyenhoanthien555-collab/Spotube_released` (`backend/updater.py`, `main.py`, `version.json`)**:
