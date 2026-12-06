@@ -2,11 +2,15 @@
 
 Tài liệu này áp dụng bắt buộc cho mọi phiên làm việc và agent khi chỉnh sửa hoặc phát hành phiên bản mới tại `E:\Spotube`.
 
+> **CHỐT CHẶN PHÁT HÀNH BẮT BUỘC ([RELEASE_RULES.md](file:///E:/Spotube/RELEASE_RULES.md))**:
+> - **Khi anh (chủ dự án) CHƯA duyệt**: Tuyệt đối **không** đẩy (`git push`) hay đồng bộ bản build sang repo release (`E:\Spotube_released` / `Spotube_released`), và **không** được nâng `"version"` trong `version.json` / `appVersion` / tag.
+> - Chỉ khi **anh đã duyệt rõ ràng** mới được phép nâng version, build `Spotube_Setup.exe`, và đẩy sang nhánh phát hành để kích hoạt Auto-Update cho người dùng.
+
 ---
 
-## 1. Bắt buộc tăng phiên bản khi phát hành chính thức (Release Checklist)
+## 1. Bắt buộc tăng phiên bản CHỈ KHI đã được duyệt phát hành (Release Checklist)
 
-Mỗi khi hoàn thiện tính năng mới, sửa lỗi, hoặc chuẩn bị phát hành bản mới lên GitHub để hệ thống Self-Updater (`backend/updater.py`) đồng bộ sang máy người dùng khác, **BẮT BUỘC** thực hiện đủ 5 bước sau theo đúng thứ tự:
+Chỉ sau khi anh đã kiểm tra và duyệt phát hành chính thức sang GitHub để hệ thống Self-Updater (`backend/updater.py`) đồng bộ sang máy người dùng khác (xem chi tiết tại [RELEASE_RULES.md](file:///E:/Spotube/RELEASE_RULES.md)), **BẮT BUỘC** thực hiện đủ 5 bước sau theo đúng thứ tự:
 
 1. **Tăng số phiên bản SemVer trong [version.json](file:///E:/Spotube/version.json)**:
    - Updater đọc `releaseRepo` (`nguyenhoanthien555-collab/Spotube_released`) từ `https://raw.githubusercontent.com/nguyenhoanthien555-collab/Spotube_released/main/version.json` (vì repo dev `spotube-vibe` là Private).
