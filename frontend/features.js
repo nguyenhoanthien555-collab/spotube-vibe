@@ -539,7 +539,8 @@
     const biBtn = $("#focus-btn-bilingual");
     if (biBtn) {
       const m = appState.lyricsBilingual;
-      biBtn.textContent = `🌐 ${m === "vi" ? "Tiếng Việt" : m === "roman" ? "Phiên âm" : m === "en" ? "English" : "Song ngữ"}`;
+      biBtn.classList.toggle("active", !!(m && m !== "off"));
+      biBtn.title = `Song ngữ: ${m === "vi" ? "Tiếng Việt" : m === "roman" ? "Phiên âm" : m === "en" ? "English" : "Tắt"}`;
     }
 
     const box = $("#focus-lyrics-box");
@@ -1466,6 +1467,8 @@
     closeAppModal();
     const sp = $("#sleep-popover");
     if (sp) sp.style.display = "none";
+    const lm = $("#np-lyrics-menu-pop");
+    if (lm) lm.style.display = "none";
     $$(".bilingual-pop").forEach((p) => { p.style.display = "none"; });
   };
 
@@ -1572,6 +1575,10 @@
       }
       if (!e.target.closest(".bilingual-wrap")) {
         $$(".bilingual-pop").forEach((p) => { p.style.display = "none"; });
+      }
+      if (!e.target.closest(".lyrics-menu-wrap")) {
+        const lm = $("#np-lyrics-menu-pop");
+        if (lm) lm.style.display = "none";
       }
     });
     window.addEventListener("beforeunload", () => flushListeningStats(false));

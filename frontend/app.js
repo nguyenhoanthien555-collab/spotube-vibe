@@ -1518,9 +1518,7 @@ function renderNowPlayingView() {
   const ld = appState.lyricsData;
   const hasSynced = !!(ld.synced && ld.synced.length);
   const off = Number(ld.offset || 0);
-  const sourcePill = ld.source && ld.source !== "none"
-    ? `<span class="lyric-source-tag ${hasSynced ? "" : "plain"}">${esc(ld.source)}${hasSynced ? ` • ${ld.synced.length}` : ""}</span>`
-    : "";
+  const hasActiveOpt = (appState.lyricsBilingual && appState.lyricsBilingual !== "off") || Math.abs(off) >= 0.05;
 
   stage.innerHTML = `
     <div class="np-stage">
@@ -1529,23 +1527,48 @@ function renderNowPlayingView() {
           <button class="seg-btn ${appState.lyricsMode === "synced" ? "active" : ""}" data-lmode="synced">Synced</button>
           <button class="seg-btn ${appState.lyricsMode === "plain" ? "active" : ""}" data-lmode="plain">Plain</button>
         </div>
-        <div class="lyrics-tools">
-          ${sourcePill}
-          ${hasSynced ? `
-            <div class="offset-pill" title="Chỉnh sớm/trễ nhịp lời (lưu riêng cho bài này)">
-              <button id="btn-off-minus">−</button>
-              <span id="lyric-offset-val" title="Bấm để đặt về 0.0s">${off >= 0 ? "+" : ""}${off.toFixed(1)}s</span>
-              <button id="btn-off-plus">+</button>
-            </div>` : ""}
-          <div class="bilingual-wrap">
-            <button class="chip-btn ${appState.lyricsBilingual !== "off" ? "active" : ""}" id="btn-lyric-bilingual" title="Dịch lời / Phiên âm song ngữ (Romaji / Pinyin / Tiếng Việt)">
-              🌐 ${appState.lyricsBilingual === "vi" ? "Tiếng Việt" : appState.lyricsBilingual === "roman" ? "Phiên âm" : appState.lyricsBilingual === "en" ? "English" : "Song ngữ"}
+        <div class="np-corner-tools">
+          <div class="lyrics-menu-wrap">
+            <button class="icon-btn subtle np-tool-btn ${hasActiveOpt ? "has-active" : ""}" id="btn-lyrics-menu" title="Tùy chọn lời bài hát (Song ngữ, lệch nhịp, tìm lời)">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="5" cy="12" r="1.5" fill="currentColor"/><circle cx="19" cy="12" r="1.5" fill="currentColor"/></svg>
+              <span class="np-tool-dot"></span>
             </button>
-            <div id="np-bilingual-pop" class="bilingual-pop" style="display:none"></div>
+            <div id="np-lyrics-menu-pop" class="lyrics-menu-pop" style="display:none">
+              <div class="lmp-head">
+                <span>Lời bài hát</span>
+                <span class="lmp-source">${esc(ld.source && ld.source !== "none" ? `${ld.source}${hasSynced ? ` • ${ld.synced.length} dòng` : ""}` : "Chưa có nguồn")}</span>
+              </div>
+              <div class="lmp-section">
+                <div class="lmp-label">Song ngữ &amp; Phiên âm</div>
+                <div class="lmp-seg">
+                  ${[["off", "Tắt"], ["vi", "Tiếng Việt"], ["roman", "Phiên âm"], ["en", "English"]].map(([k, lbl]) =>
+                    `<button class="lmp-seg-btn ${(appState.lyricsBilingual || "off") === k ? "active" : ""}" data-lmp-bi="${k}">${lbl}</button>`
+                  ).join("")}
+                </div>
+              </div>
+              ${hasSynced ? `
+                <div class="lmp-section lmp-row">
+                  <span class="lmp-label" style="margin:0">Lệch nhịp lời</span>
+                  <div class="offset-pill" title="Chỉnh sớm/trễ nhịp lời (lưu riêng cho bài này)">
+                    <button id="btn-off-minus">−</button>
+                    <span id="lyric-offset-val" title="Bấm để đặt về 0.0s">${off >= 0 ? "+" : ""}${off.toFixed(1)}s</span>
+                    <button id="btn-off-plus">+</button>
+                  </div>
+                </div>` : ""}
+              <div class="lmp-sep"></div>
+              <button class="lmp-action" id="btn-lyric-refresh">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                <span>Tìm lại lời tự động</span>
+              </button>
+              <button class="lmp-action" id="btn-lyric-search-open">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <span>Tìm &amp; chọn lời thủ công</span>
+              </button>
+            </div>
           </div>
-          <button class="chip-btn" id="btn-lyric-refresh" title="Xóa cache/ghi đè cũ & tìm lại lời tự động">↻ Tìm lại</button>
-          <button class="chip-btn" id="btn-lyric-search-open" title="Tìm & chọn lời Synced thủ công từ LRCLib / NetEase">🔍 Tìm lời</button>
-          <button class="chip-btn" id="btn-focus-lyrics" title="Chế độ Focus toàn màn hình kiểu Apple Music (Phím F)">⤢ Focus</button>
+          <button class="icon-btn subtle np-tool-btn" id="btn-focus-lyrics" title="Focus toàn màn hình (Phím F)">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+          </button>
         </div>
       </div>
       <div class="np-grid">
@@ -1570,9 +1593,25 @@ function renderNowPlayingView() {
     window.__openTrackContextMenu?.(e, tr, { inNowPlaying: true });
   });
   $("#btn-focus-lyrics")?.addEventListener("click", () => window.__toggleFocusLyrics?.(true));
-  $("#btn-lyric-bilingual")?.addEventListener("click", (e) => {
+
+  const menuPop = $("#np-lyrics-menu-pop");
+  $("#btn-lyrics-menu")?.addEventListener("click", (e) => {
     e.stopPropagation();
-    window.__toggleBilingualMenu?.("#np-bilingual-pop");
+    if (!menuPop) return;
+    menuPop.style.display = menuPop.style.display === "none" ? "flex" : "none";
+  });
+  menuPop?.addEventListener("click", (e) => e.stopPropagation());
+  menuPop?.querySelectorAll("[data-lmp-bi]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const nextMode = btn.dataset.lmpBi;
+      appState.lyricsBilingual = nextMode;
+      appState.lyricsSubLines = [];
+      scheduleSaveState();
+      if (nextMode !== "off") window.__loadBilingualLyrics?.(appState.lyricsTrackId);
+      menuPop.style.display = "none";
+      renderNowPlayingView();
+      window.__syncFocusLyricsView?.();
+    });
   });
 
   $$(".seg-btn[data-lmode]").forEach((btn) => {
@@ -1589,6 +1628,7 @@ function renderNowPlayingView() {
   $("#btn-lyric-refresh")?.addEventListener("click", async () => {
     const cur = appState.queue[appState.currentIndex];
     if (!cur) return;
+    if (menuPop) menuPop.style.display = "none";
     toast("Đang tìm lại lời đồng bộ mới nhất...");
     _lyricsPrefetchedIds.delete(cur.id);
     try { await fetch(`/api/lyrics/override/${encodeURIComponent(cur.id)}`, { method: "DELETE" }); } catch {}
@@ -1597,6 +1637,7 @@ function renderNowPlayingView() {
     fetchLyricsFor(cur);
   });
   $("#btn-lyric-search-open")?.addEventListener("click", () => {
+    if (menuPop) menuPop.style.display = "none";
     appState.lyricsMode = appState.lyricsMode === "search" ? "synced" : "search";
     renderLyricsPanel();
   });
