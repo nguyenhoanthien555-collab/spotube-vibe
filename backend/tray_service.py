@@ -30,7 +30,6 @@ if sys.platform == "win32":
     NIF_MESSAGE = 0x00000001
     NIF_ICON = 0x00000002
     NIF_TIP = 0x00000004
-    NIF_INFO = 0x00000010
 
     MF_STRING = 0x00000000
     MF_SEPARATOR = 0x00000800
@@ -173,22 +172,6 @@ class TrayService:
                 shell32.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(nid))
             except Exception:
                 pass
-
-    def show_balloon(self, title: str, message: str) -> None:
-        if sys.platform != "win32" or not self._hwnd:
-            return
-        try:
-            nid = NOTIFYICONDATAW()
-            nid.cbSize = ctypes.sizeof(NOTIFYICONDATAW)
-            nid.hWnd = self._hwnd
-            nid.uID = 1
-            nid.uFlags = NIF_INFO
-            nid.szInfoTitle = title[:62]
-            nid.szInfo = message[:250]
-            nid.dwInfoFlags = 0x00000001  # NIIF_INFO
-            shell32.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(nid))
-        except Exception:
-            pass
 
     def stop(self) -> None:
         if sys.platform != "win32":

@@ -1,6 +1,13 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
-- **Thời gian hoàn thành**: `2026-12-10 03:37 (+07:00)`
+- **Thời gian hoàn thành**: `2026-12-10 03:50 (+07:00)`
+
+### Hoàn Thiện Hành Vi Thoát Hẳn Khi Bấm X, Bỏ Thông Báo Khay Hệ Thống & Ghim 1 Icon Taskbar (`dev trên nền v1.6.4` - `2026-12-10 03:50`):
+- **Bấm `X` luôn thoát hẳn, bỏ hoàn toàn thông báo Windows balloon (`main.py`, `backend/tray_service.py`, `backend/app_state.py`, `frontend/index.html`, `frontend/features.js`, `frontend/app.js`)**:
+  - Gỡ bỏ `TrayService.show_balloon` / `NIF_INFO` và `_tray_notified` để không bao giờ bật hộp thông báo chạy ngầm của Windows.
+  - Sửa `_on_window_closing()` luôn trả `True` (thoát hẳn tiến trình khi bấm `X`), chỉ thu gọn im lặng xuống khay hệ thống khi người dùng chủ động bấm nút trong app (`#btn-tray-hide` ở thanh trên, nút `—` trong Mini-Player, hoặc nút `Thu xuống khay` trong Settings).
+- **Sửa lỗi Windows 11 tách 2 icon Taskbar khi chạy `Sora.exe` (`main.py`)**:
+  - Thêm `_is_native_sora_host()` (kiểm tra `GetModuleFileNameW(NULL)` == `Sora.exe`): khi chạy bằng native `Sora.exe`, không ghi đè `AppUserModelID` tùy biến nữa để Windows nhóm trực tiếp theo đường dẫn `Sora.exe`, đảm bảo ghim từ bất kỳ đâu (Taskbar, Desktop, Start Menu, Explorer) luôn đè khít lên **1 icon duy nhất** (chỉ giữ fallback `SetCurrentProcessExplicitAppUserModelID` khi chạy dev qua `pythonw.exe`).
 
 ### Đổi Tên Toàn Diện Sang **Sora**, Native Host `Sora.exe` (Sửa Task Manager), Mini-Player Không Khung & Tinh Gọn UI (`dev trên nền v1.6.4 — chờ duyệt phát hành` - `2026-12-10 03:37`):
 > *Tuân thủ `RELEASE_RULES.md`: chưa nâng `"version"` trong `version.json` / `appVersion`, chưa tạo tag phát hành và chưa đụng `E:\Spotube_released` cho tới khi anh nghiệm thu & duyệt.*

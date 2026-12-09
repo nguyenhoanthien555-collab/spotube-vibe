@@ -125,7 +125,7 @@ const appState = {
     visualizer: "both",
   },
   desktop: {
-    closeToTray: true,
+    closeToTray: false,
     discordRpc: true,
     discordClientId: "",
     offlineMode: false,
@@ -2472,10 +2472,10 @@ function renderSettingsView() {
         <h3>Desktop Windows, Offline &amp; Discord RPC</h3>
         <div class="setting-row">
           <div>
-            <div><strong>Thu xuống khay hệ thống (System Tray) khi bấm X</strong></div>
-            <div class="setting-desc">Giữ nhạc chạy ngầm ở góc taskbar thay vì tắt hẳn ứng dụng</div>
+            <div><strong>Chạy ngầm ở khay hệ thống (System Tray)</strong></div>
+            <div class="setting-desc">Bấm X luôn thoát hẳn ứng dụng; dùng nút này hoặc nút thu gọn trên thanh trên / Mini-Player để ẩn xuống khay</div>
           </div>
-          <label class="switch"><input id="set-close-tray" type="checkbox" ${appState.desktop.closeToTray !== false ? "checked" : ""} /><span class="switch-slider"></span></label>
+          <button class="secondary-btn" id="btn-settings-tray">Thu xuống khay</button>
         </div>
         <div class="setting-row">
           <div>
@@ -2628,10 +2628,9 @@ function renderSettingsView() {
       scheduleSaveState();
     });
   });
-  $("#set-close-tray")?.addEventListener("change", (e) => {
-    appState.desktop.closeToTray = e.target.checked;
-    scheduleSaveState();
-    toast(e.target.checked ? "Bấm X sẽ thu gọn xuống khay hệ thống" : "Bấm X sẽ thoát hẳn ứng dụng");
+  $("#btn-settings-tray")?.addEventListener("click", () => {
+    if (window.pywebview?.api?.hide_to_tray) window.pywebview.api.hide_to_tray();
+    else toast("Tính năng khay hệ thống hoạt động trên app Desktop");
   });
   $("#set-offline-mode")?.addEventListener("change", (e) => {
     window.__setOfflineMode?.(e.target.checked);

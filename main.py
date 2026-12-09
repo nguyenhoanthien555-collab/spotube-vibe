@@ -93,8 +93,22 @@ def find_free_port(preferred: int = 14820) -> int:
     return 14825
 
 
+def _is_native_sora_host() -> bool:
+    """Return True when hosted directly inside native Sora.exe (not python.exe/pythonw.exe)."""
+    if sys.platform != "win32":
+        return False
+    try:
+        buf = ctypes.create_unicode_buffer(512)
+        n = ctypes.windll.kernel32.GetModuleFileNameW(None, buf, 512)
+        if n > 0:
+            return Path(buf.value).name.lower() == "sora.exe"
+    except Exception:
+        pass
+    return False
+
+
 def _bind_taskbar_app_properties(hwnd: int, ico_path: Path) -> None:
-    """Bind Windows 11 Taskbar AppUserModelID, Icon, DisplayName & RelaunchCommand to Spotube.exe (never Python!)."""
+    """Bind Windows 11 Taskbar AppUserModelID, Icon, DisplayName & RelaunchCommand when hosted via pythonw.exe."""
     try:
         from ctypes import HRESULT, POINTER, Structure, byref, c_uint32, c_ulong, c_ushort, c_void_p, c_wchar_p, cast
 
@@ -178,7 +192,7 @@ def _find_own_window(window_title: str) -> int:
 
 
 def style_windows_native_chrome(window_title: str, ico_path: Path) -> None:
-    """Attach Spotube's green icon (Taskbar + Alt-Tab + Titlebar + WinForms Form.Icon) and dark titlebar."""
+    """Attach Sora's icon (Taskbar + Alt-Tab + Titlebar) and dark Windows 11 titlebar."""
     if sys.platform != "win32":
         return
     try:
@@ -205,7 +219,10 @@ def style_windows_native_chrome(window_title: str, ico_path: Path) -> None:
         for _ in range(80):
             hwnd = _find_own_window(window_title)
             if hwnd:
-                _bind_taskbar_app_properties(hwnd, ico_path)
+                # Native Sora.exe already has its own exe identity, icon & FileDescription;
+                # overriding AUMID there would split pinned Sora.lnk shortcuts into a 2nd Taskbar icon.
+                if not _is_native_sora_host():
+                    _bind_taskbar_app_properties(hwnd, ico_path)
                 if hicon_big:
                     set_class_long(hwnd, GCLP_HICON, hicon_big)
                     user32.SendMessageW(hwnd, WM_SETICON, 1, hicon_big)
@@ -237,7 +254,6 @@ class DesktopBridge:
         self._mini_mode = False
         self._saved_geom: tuple[int, int, int, int] | None = None
         self._force_quit = False
-        self._tray_notified = False
 
     def bind(self, window: webview.Window, tray: TrayService | None = None) -> None:
         self._window = window
@@ -288,9 +304,6 @@ class DesktopBridge:
             return {"ok": False}
         try:
             self._window.hide()
-            if self._tray and not self._tray_notified:
-                self._tray_notified = True
-                self._tray.show_balloon("Sora", "Ứng dụng đang chạy ngầm ở khay hệ thống. Nhấn biểu tượng để mở lại.")
             return {"ok": True}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
@@ -680,7 +693,7 @@ def main() -> None:
         except Exception:
             pass
 
-        if sys.platform == "win32":
+        if sys.platform == "win32" and not _is_native_sora_host():
             try:
                 ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Sora.Desktop.App.1")
             except Exception:
@@ -744,12 +757,8 @@ def main() -> None:
         bridge.bind(window, tray=tray)
 
         def _on_window_closing():
-            if bridge._force_quit:
-                return True
-            desk = (state_store.get().get("desktop") or {})
-            if desk.get("closeToTray", True):
-                bridge.hide_to_tray()
-                return False
+            # Always quit completely when closing the window (minimize to tray only via explicit in-app button)
+            bridge._force_quit = True
             return True
 
         window.events.closing += _on_window_closing

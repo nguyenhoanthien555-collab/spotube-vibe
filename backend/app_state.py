@@ -27,7 +27,7 @@ DEFAULT_AUDIO_DSP: dict[str, Any] = {
 }
 
 DEFAULT_DESKTOP_CFG: dict[str, Any] = {
-    "closeToTray": True,
+    "closeToTray": False,
     "discordRpc": True,
     "discordClientId": "",
     "offlineMode": False,

@@ -1403,10 +1403,12 @@
       e.preventDefault();
       window.pywebview?.api?.start_window_drag?.();
     });
-    $("#mini-btn-tray")?.addEventListener("click", () => {
+    const hideToTray = () => {
       if (window.pywebview?.api?.hide_to_tray) window.pywebview.api.hide_to_tray();
       else toast("Tính năng khay hệ thống hoạt động trên app Desktop");
-    });
+    };
+    $("#btn-tray-hide")?.addEventListener("click", hideToTray);
+    $("#mini-btn-tray")?.addEventListener("click", hideToTray);
     $("#mini-btn-prev")?.addEventListener("click", () => player.prev());
     $("#mini-btn-play")?.addEventListener("click", () => player.togglePlay());
     $("#mini-btn-next")?.addEventListener("click", () => player.next(true));
