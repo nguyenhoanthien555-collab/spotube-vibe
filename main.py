@@ -724,7 +724,7 @@ def main() -> None:
 
         window = webview.create_window(
             title="Sora",
-            url=f"http://127.0.0.1:{port}/?v=17",
+            url=f"http://127.0.0.1:{port}/?v=18",
             width=width,
             height=height,
             min_size=(960, 620),

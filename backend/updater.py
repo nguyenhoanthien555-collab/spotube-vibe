@@ -1,4 +1,4 @@
-"""Lightweight GitHub self-updater for Spotube (updates app code while preserving data/ & runtime/)."""
+"""Lightweight GitHub self-updater for Sora (updates app code while preserving data/ & runtime/)."""
 from __future__ import annotations
 
 import json
@@ -16,7 +16,7 @@ VERSION_FILE = ROOT_DIR / "version.json"
 DATA_DIR = ROOT_DIR / "data"
 
 # Only these paths are overwritten during an update; data/, runtime/, .venv/, .git/ are NEVER touched.
-UPDATABLE_FILES = ("main.py", "version.json", "README.txt", "SoraLauncher.c", "SpotubeLauncher.cs", "PROGRESS.md")
+UPDATABLE_FILES = ("main.py", "version.json", "README.txt", "SoraLauncher.c", "SoraLauncher.rc", "SpotubeLauncher.cs", "PROGRESS.md")
 UPDATABLE_DIRS = ("backend", "frontend", "assets")
 
 
@@ -109,7 +109,7 @@ def check_for_updates() -> dict[str, Any]:
 
 
 def cleanup_update_cache() -> None:
-    """Remove leftover downloaded Spotube_Setup.exe after an upgrade has relaunched cleanly."""
+    """Remove leftover downloaded Sora_Setup.exe after an upgrade has relaunched cleanly."""
     try:
         dl_dir = DATA_DIR / "update_download"
         if dl_dir.exists():
@@ -126,53 +126,54 @@ def apply_update() -> dict[str, Any]:
         return {"ok": False, "error": "Missing GitHub repo in version.json"}
 
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    # 1. Prefer silent Spotube_Setup.exe upgrade when Spotube_released is live on GitHub
+    # 1. Prefer silent Sora_Setup.exe upgrade (with fallback to legacy Spotube_Setup.exe)
     if os.name == "nt":
         for repo in repos:
-            setup_url = f"https://raw.githubusercontent.com/{repo}/{branch}/Spotube_Setup.exe?t={int(time.time())}"
-            setup_dir = DATA_DIR / "update_download"
-            setup_dir.mkdir(parents=True, exist_ok=True)
-            setup_exe = setup_dir / "Spotube_Setup.exe"
-            try:
-                with requests.get(
-                    setup_url,
-                    stream=True,
-                    timeout=(8, 90),
-                    headers={"Cache-Control": "no-cache"},
-                ) as r:
-                    if r.status_code == 404:
-                        continue
-                    if r.status_code == 200:
-                        with open(setup_exe, "wb") as f:
-                            for chunk in r.iter_content(chunk_size=131072):
-                                if chunk:
-                                    f.write(chunk)
-                        if setup_exe.exists() and setup_exe.stat().st_size > 1_000_000 and setup_exe.read_bytes()[:2] == b"MZ":
-                            import subprocess
+            for setup_name in ("Sora_Setup.exe", "Spotube_Setup.exe"):
+                setup_url = f"https://raw.githubusercontent.com/{repo}/{branch}/{setup_name}?t={int(time.time())}"
+                setup_dir = DATA_DIR / "update_download"
+                setup_dir.mkdir(parents=True, exist_ok=True)
+                setup_exe = setup_dir / setup_name
+                try:
+                    with requests.get(
+                        setup_url,
+                        stream=True,
+                        timeout=(8, 90),
+                        headers={"Cache-Control": "no-cache"},
+                    ) as r:
+                        if r.status_code == 404:
+                            continue
+                        if r.status_code == 200:
+                            with open(setup_exe, "wb") as f:
+                                for chunk in r.iter_content(chunk_size=131072):
+                                    if chunk:
+                                        f.write(chunk)
+                            if setup_exe.exists() and setup_exe.stat().st_size > 1_000_000 and setup_exe.read_bytes()[:2] == b"MZ":
+                                import subprocess
 
-                            remote_ver = check_for_updates().get("remoteVersion") or ""
-                            flags = 0x00000008 | 0x00000200 | 0x08000000  # DETACHED_PROCESS | NEW_PROCESS_GROUP | CREATE_NO_WINDOW
-                            subprocess.Popen(
-                                [
-                                    str(setup_exe),
-                                    "--silent",
-                                    f"--wait-pid={os.getpid()}",
-                                    f"--dir={ROOT_DIR}",
-                                    "--relaunch",
-                                ],
-                                cwd=str(setup_dir),
-                                creationflags=flags,
-                                close_fds=True,
-                            )
-                            return {
-                                "ok": True,
-                                "updatedTo": remote_ver or local.get("version"),
-                                "hotApplied": False,
-                                "needsRestart": True,
-                                "restarting": True,
-                            }
-            except Exception:
-                pass
+                                remote_ver = check_for_updates().get("remoteVersion") or ""
+                                flags = 0x00000008 | 0x00000200 | 0x08000000  # DETACHED_PROCESS | NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+                                subprocess.Popen(
+                                    [
+                                        str(setup_exe),
+                                        "--silent",
+                                        f"--wait-pid={os.getpid()}",
+                                        f"--dir={ROOT_DIR}",
+                                        "--relaunch",
+                                    ],
+                                    cwd=str(setup_dir),
+                                    creationflags=flags,
+                                    close_fds=True,
+                                )
+                                return {
+                                    "ok": True,
+                                    "updatedTo": remote_ver or local.get("version"),
+                                    "hotApplied": False,
+                                    "needsRestart": True,
+                                    "restarting": True,
+                                }
+                except Exception:
+                    pass
 
     # 2. Fallback to source archive zip update from the first reachable repo (e.g. public spotube-vibe)
     repo = repos[-1]

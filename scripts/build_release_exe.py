@@ -1,4 +1,4 @@
-"""Build standalone Spotube_Setup.exe (~24MB) and update E:\\Spotube_released cleanly."""
+"""Build standalone Sora_Setup.exe (~25MB) and update E:\\Spotube_released cleanly."""
 from __future__ import annotations
 
 import json
@@ -63,7 +63,7 @@ def build_payload_zip(out_zip: Path, runtime_dir: Path) -> None:
                     continue
                 zf.write(fp, rel.as_posix())
 
-        for fname in ("main.py", "Sora.exe", "SoraLauncher.c", "SoraLauncher.rc", "Spotube.exe", "SpotubeLauncher.cs", "version.json"):
+        for fname in ("main.py", "Sora.exe", "SoraLauncher.c", "SoraLauncher.rc", "version.json"):
             fp = ROOT / fname
             if fp.exists():
                 zf.write(fp, fname)
@@ -99,8 +99,8 @@ def compile_setup_exe(payload_zip: Path, out_exe: Path) -> None:
         "/optimize+",
         f"/win32icon:{ico}",
         f"/out:{out_exe}",
-        f"/resource:{payload_zip},Spotube_Payload.zip",
-        f"/resource:{logo_png},spotube_logo.png",
+        f"/resource:{payload_zip},Sora_Payload.zip",
+        f"/resource:{logo_png},sora_logo.png",
         f"/resource:{ver_json},version.json",
         "/reference:System.Windows.Forms.dll",
         "/reference:System.Drawing.dll",
@@ -120,7 +120,7 @@ def write_release_docs(version: str, changelog: str) -> None:
 Trình phát nhạc YouTube Music desktop siêu nhẹ, lời bài hát đồng bộ đa nguồn (LRCLib / Musixmatch / NetEase), Audio Pro DSP, phát nối tiếp không khựng và **Multi-Theme Studio (22 chủ đề + 805+ giao diện Anime/Japanese tự phối màu theo ảnh nền)**.
 
 ## Cách cài đặt
-1. Tải về duy nhất tệp **[`Spotube_Setup.exe`](./Spotube_Setup.exe?raw=true)** (~24 MB).
+1. Tải về duy nhất tệp **[`Sora_Setup.exe`](./Sora_Setup.exe?raw=true)** (~25 MB).
 2. Mở tệp vừa tải và bấm **Cài đặt Sora** (mặc định cài vào `%LocalAppData%\\Sora`, **không cần quyền Administrator**).
 3. Mở **Sora** từ màn hình Desktop hoặc Start Menu — có sẵn nút tự cập nhật trong app cho các phiên bản mới!
 
@@ -133,13 +133,18 @@ Trình phát nhạc YouTube Music desktop siêu nhẹ, lời bài hát đồng b
 def main() -> None:
     runtime_dir = _find_runtime_cache()
     RELEASE_DIR.mkdir(parents=True, exist_ok=True)
-    tmp_payload = Path(r"C:\Users\Hoan Thien\.gemini\antigravity\brain\7c43c4a0-337f-4360-9f13-060285f212b2\scratch\Spotube_Payload.zip")
-    out_exe = RELEASE_DIR / "Spotube_Setup.exe"
+    tmp_payload = Path(r"C:\Users\Hoan Thien\AppData\Local\Temp\Sora_Payload.zip")
+    out_exe = RELEASE_DIR / "Sora_Setup.exe"
 
-    build_payload_zip(tmp_payload, runtime_dir)
-    compile_setup_exe(tmp_payload, out_exe)
+    try:
+        build_payload_zip(tmp_payload, runtime_dir)
+        compile_setup_exe(tmp_payload, out_exe)
+    finally:
+        if tmp_payload.exists():
+            tmp_payload.unlink()
+
     ver_data = json.loads((ROOT / "version.json").read_text(encoding="utf-8"))
-    write_release_docs(ver_data.get("version", "1.6.1"), ver_data.get("changelog", ""))
+    write_release_docs(ver_data.get("version", "1.7.0"), ver_data.get("changelog", ""))
 
     size_mb = out_exe.stat().st_size / (1024 * 1024)
     print(f"BUILT_SETUP_EXE: {out_exe} ({size_mb:.2f} MB)")

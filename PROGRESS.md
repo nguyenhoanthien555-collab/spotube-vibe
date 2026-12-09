@@ -1,6 +1,16 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
-- **Thời gian hoàn thành**: `2026-12-10 03:50 (+07:00)`
+- **Thời gian hoàn thành**: `2026-12-10 03:58 (+07:00)`
+
+### Phát Hành Chính Thức **Sora `v1.7.0`** & Bộ Cài 1-Click `Sora_Setup.exe` (`v1.7.0` - `2026-12-10 03:58`):
+- **Đồng bộ phiên bản & đổi tên bộ cài sang `Sora_Setup.exe` (`version.json`, `frontend/app.js`, `frontend/index.html`, `main.py`, `backend/updater.py`, `SoraLauncher.rc`, `SpotubeSetup.cs`, `scripts/build_release_exe.py`)**:
+  - Nâng chính thức lên **`v1.7.0`** (cache-bust `?v=18`), biên dịch lại native **`Sora.exe` (`1.7.0.0`)** và đóng gói bộ cài mới **`Sora_Setup.exe` (`24.75 MB`, `Sora Setup 1.7.0.0`)** lên repo phát hành `Spotube_released` (thay thế `Spotube_Setup.exe`).
+  - Cập nhật Self-Updater (`backend/updater.py`) ưu tiên tải `Sora_Setup.exe` (giữ fallback `Spotube_Setup.exe`); bộ cài `Sora_Setup.exe` tự dọn shortcut `Spotube.lnk` cũ khi nâng cấp và bảo toàn 100% thư mục `data/`.
+- **Kết quả kiểm thử bộ cài phát hành `Sora_Setup.exe` (`2026-12-10 03:58`)**:
+  - **GUI bộ cài thật trên `winsta0\default`**: Hiển thị `Cài đặt Sora v1.7.0`, logo Sakura Pulse, thư mục mặc định `%LocalAppData%\Sora`, nút `Cài đặt Sora`.
+  - **Cài mới sạch (`--silent`)**: Thư mục `data/` rỗng 100%, đủ 3 file Rust `.pyd`, `runtime\python313.dll`, `Sora.exe`, `Uninstall.exe`, `version.json = 1.7.0`, không còn `Spotube.exe`.
+  - **Runtime độc lập (`PATH=C:\Windows\System32;C:\Windows`, `PYTHONNOUSERSITE=1`)**: Import đầy đủ backend & dependencies, PASS cả Rust `.pyd` (`score=150.0`) lẫn Python fallback (`FAST_ANYTHING_DISABLE=1`, `score=150.0`).
+  - **Nâng cấp & Gỡ cài đặt sạch**: Giữ nguyên 100% `data/state.json` & `data/ytmusic_session.json` khi nâng cấp; `Uninstall.exe --uninstall --silent` xóa sạch thư mục cài đặt.
 
 ### Hoàn Thiện Hành Vi Thoát Hẳn Khi Bấm X, Bỏ Thông Báo Khay Hệ Thống & Ghim 1 Icon Taskbar (`dev trên nền v1.6.4` - `2026-12-10 03:50`):
 - **Bấm `X` luôn thoát hẳn, bỏ hoàn toàn thông báo Windows balloon (`main.py`, `backend/tray_service.py`, `backend/app_state.py`, `frontend/index.html`, `frontend/features.js`, `frontend/app.js`)**:

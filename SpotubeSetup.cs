@@ -12,7 +12,14 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-static class SpotubeSetup {
+[assembly: AssemblyTitle("Sora Setup")]
+[assembly: AssemblyDescription("Trình cài đặt Sora Music Player")]
+[assembly: AssemblyProduct("Sora")]
+[assembly: AssemblyCompany("Sora")]
+[assembly: AssemblyVersion("1.7.0.0")]
+[assembly: AssemblyFileVersion("1.7.0.0")]
+
+static class SoraSetup {
     [DllImport("dwmapi.dll")]
     static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
@@ -42,7 +49,7 @@ static class SpotubeSetup {
     static Image LoadEmbeddedLogo() {
         try {
             Assembly asm = Assembly.GetExecutingAssembly();
-            using (Stream s = asm.GetManifestResourceStream("spotube_logo.png")) {
+            using (Stream s = asm.GetManifestResourceStream("sora_logo.png")) {
                 if (s != null) return Image.FromStream(s);
             }
         } catch {}
@@ -145,8 +152,8 @@ static class SpotubeSetup {
 
         Assembly asm = Assembly.GetExecutingAssembly();
         long extractedBytes = 0;
-        using (Stream payload = asm.GetManifestResourceStream("Spotube_Payload.zip")) {
-            if (payload == null) throw new Exception("Thiếu dữ liệu Spotube_Payload.zip trong file cài đặt.");
+        using (Stream payload = asm.GetManifestResourceStream("Sora_Payload.zip")) {
+            if (payload == null) throw new Exception("Thiếu dữ liệu Sora_Payload.zip trong file cài đặt.");
             using (ZipArchive zip = new ZipArchive(payload, ZipArchiveMode.Read)) {
                 int total = Math.Max(1, zip.Entries.Count);
                 int done = 0;
@@ -190,12 +197,20 @@ static class SpotubeSetup {
         if (!File.Exists(soraExe)) soraExe = Path.Combine(targetDir, "Spotube.exe");
         if (makeDesktop) {
             CreateShortcut(GetDesktopShortcutPath(), soraExe, targetDir, "Sora - Music Player");
+            try {
+                string oldDesk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Spotube.lnk");
+                if (File.Exists(oldDesk)) File.Delete(oldDesk);
+            } catch {}
         }
         if (makeStartMenu) {
             string smDir = GetStartMenuDir();
             CreateShortcut(Path.Combine(smDir, "Sora.lnk"), soraExe, targetDir, "Sora - Music Player");
             string uninstExe = Path.Combine(targetDir, "Uninstall.exe");
             CreateShortcut(Path.Combine(smDir, "Uninstall Sora.lnk"), uninstExe, targetDir, "Gỡ cài đặt Sora");
+            try {
+                string oldSm = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Spotube");
+                if (Directory.Exists(oldSm)) Directory.Delete(oldSm, true);
+            } catch {}
         }
         RegisterUninstall(targetDir, GetEmbeddedVersion(), Math.Max(extractedBytes, 60L * 1024 * 1024));
         if (onProgress != null) onProgress(100, "Cài đặt hoàn tất!");
@@ -528,8 +543,10 @@ static class SpotubeSetup {
         }
 
         if (silent) {
-            bool createDesktop = File.Exists(GetDesktopShortcutPath());
-            bool createStart = Directory.Exists(GetStartMenuDir());
+            string oldDesk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Spotube.lnk");
+            string oldSm = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Spotube");
+            bool createDesktop = File.Exists(GetDesktopShortcutPath()) || File.Exists(oldDesk);
+            bool createStart = Directory.Exists(GetStartMenuDir()) || Directory.Exists(oldSm);
             PerformInstall(targetDir, createDesktop, createStart, waitPid, null);
             if (relaunch) LaunchInstalledApp(targetDir);
             return 0;
