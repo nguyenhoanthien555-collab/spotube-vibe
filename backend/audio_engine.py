@@ -2,18 +2,24 @@
 from __future__ import annotations
 
 import concurrent.futures
+import json
 import os
 import re
 import threading
 import time
+import uuid
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
+from urllib.parse import quote
 
 import certifi
 import requests
 import yt_dlp
+from mutagen import File as MutagenFile
+from mutagen.id3 import APIC, ID3, TALB, TIT2, TPE1
+from mutagen.mp4 import MP4, MP4Cover
 
 # Respect environment SSL_CERT_FILE if present (e.g. corporate/local proxy)
 _CA_FILE = os.environ.get("SSL_CERT_FILE")
@@ -77,10 +83,17 @@ class AudioEngine:
         self._prewarm_inflight: set[str] = set()
         self._executor = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="prefetch")
         self._prewarm_executor = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="prewarm")
+        self._dl_executor = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="batch-dl")
         self._http = requests.Session()
         adapter = requests.adapters.HTTPAdapter(pool_connections=20, pool_maxsize=40)
         self._http.mount("https://", adapter)
         self._http.mount("http://", adapter)
+
+        self._meta_index_path = self.cache_dir / "cache_index.json"
+        self._meta_lock = threading.RLock()
+        self._cache_meta: dict[str, dict[str, Any]] = self._load_cache_index()
+        self._jobs_lock = threading.RLock()
+        self._dl_jobs: dict[str, dict[str, Any]] = {}
 
     def _get_ydl(self, client: list[str] | None) -> tuple[threading.Lock, yt_dlp.YoutubeDL]:
         key = ",".join(client) if client else "default"
@@ -455,9 +468,98 @@ class AudioEngine:
         except Exception:
             self._prefetch_state[video_id] = "error"
 
+    def _load_cache_index(self) -> dict[str, dict[str, Any]]:
+        if self._meta_index_path.exists():
+            try:
+                raw = json.loads(self._meta_index_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    return raw
+            except Exception:
+                pass
+        return {}
+
+    def _save_cache_index_locked(self) -> None:
+        try:
+            tmp = self._meta_index_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self._cache_meta, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(self._meta_index_path)
+        except Exception:
+            pass
+
+    def register_track_meta(self, tracks: list[dict[str, Any]]) -> None:
+        """Record track metadata so offline mode can browse & play all cached tracks in music_cache."""
+        changed = False
+        now = int(time.time())
+        with self._meta_lock:
+            for tr in tracks or []:
+                tid = str(tr.get("id") or "").strip()
+                if not tid or tid.startswith("local::"):
+                    continue
+                title = str(tr.get("title") or "").strip()
+                if not title:
+                    continue
+                prev = self._cache_meta.get(tid)
+                entry = {
+                    "id": tid,
+                    "title": title,
+                    "artist": str(tr.get("artist") or "Unknown Artist"),
+                    "album": str(tr.get("album") or ""),
+                    "duration": int(tr.get("duration") or 0),
+                    "thumbnail": str(tr.get("thumbnail") or ""),
+                    "source": str(tr.get("source") or "ytm"),
+                    "updatedAt": now,
+                }
+                if prev != entry:
+                    self._cache_meta[tid] = entry
+                    changed = True
+            if changed:
+                self._save_cache_index_locked()
+
+    def list_offline_cached(self, fallback_tracks: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+        """List all complete cached audio files in data/music_cache playable completely offline."""
+        fallback_map: dict[str, dict[str, Any]] = {}
+        for tr in fallback_tracks or []:
+            tid = str(tr.get("id") or "")
+            if tid and tid not in fallback_map:
+                fallback_map[tid] = tr
+
+        out: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        files = sorted(
+            [p for p in self.cache_dir.glob("*.*") if p.is_file() and not p.name.endswith((".part", ".json", ".tmp"))],
+            key=lambda x: x.stat().st_mtime,
+            reverse=True,
+        )
+        with self._meta_lock:
+            for p in files:
+                if p.suffix.lower() not in (".webm", ".m4a", ".mp4", ".opus", ".mp3"):
+                    continue
+                if p.stat().st_size <= 16384:
+                    continue
+                vid = p.stem
+                if vid in seen:
+                    continue
+                seen.add(vid)
+                meta = self._cache_meta.get(vid) or fallback_map.get(vid) or {}
+                out.append(
+                    {
+                        "id": vid,
+                        "title": meta.get("title") or f"Cached Track ({vid})",
+                        "artist": meta.get("artist") or "Offline Cache",
+                        "album": meta.get("album") or "Music Cache",
+                        "duration": int(meta.get("duration") or 0),
+                        "thumbnail": meta.get("thumbnail") or f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+                        "source": "ytm",
+                        "offlineCached": True,
+                        "ext": p.suffix.lstrip("."),
+                        "sizeMb": round(p.stat().st_size / (1024 * 1024), 2),
+                    }
+                )
+        return out
+
     def _enforce_cache_limit(self) -> None:
         limit_bytes = self.max_cache_mb * 1024 * 1024
-        files = [p for p in self.cache_dir.glob("*.*") if not p.name.endswith(".part") and p.is_file()]
+        files = [p for p in self.cache_dir.glob("*.*") if not p.name.endswith((".part", ".json", ".tmp")) and p.is_file()]
         total = sum(p.stat().st_size for p in files)
         if total <= limit_bytes:
             return
@@ -473,7 +575,7 @@ class AudioEngine:
                 pass
 
     def cache_stats(self) -> dict[str, Any]:
-        files = [p for p in self.cache_dir.glob("*.*") if not p.name.endswith(".part") and p.is_file()]
+        files = [p for p in self.cache_dir.glob("*.*") if not p.name.endswith((".part", ".json", ".tmp")) and p.is_file()]
         total_bytes = sum(p.stat().st_size for p in files)
         return {
             "count": len(files),
@@ -485,7 +587,7 @@ class AudioEngine:
     def clear_cache(self) -> int:
         removed = 0
         for p in self.cache_dir.glob("*"):
-            if p.is_file():
+            if p.is_file() and p.name != self._meta_index_path.name:
                 try:
                     p.unlink()
                     removed += 1
@@ -494,43 +596,268 @@ class AudioEngine:
         self._prefetch_state.clear()
         return removed
 
-    def download_track(self, video_id: str, title: str, artist: str) -> Path:
-        """Save audio track to Downloads folder (reuses disk cache instantly if already cached!)."""
+    def _resolve_m4a_preferred(self, video_id: str) -> StreamInfo:
+        """Prefer M4A (MP4 container) for downloads so mutagen can embed full Title/Artist/Album + Cover Art."""
+        url_target = f"https://www.youtube.com/watch?v={video_id}"
+        for client in (["android_music"], ["mediaconnect"], None):
+            opts: dict[str, Any] = {
+                "format": "bestaudio[ext=m4a]/bestaudio[ext=mp4]/bestaudio[ext=webm]/bestaudio/best",
+                "quiet": True,
+                "no_warnings": True,
+                "skip_download": True,
+                "noplaylist": True,
+                "socket_timeout": 8,
+            }
+            if client is not None:
+                opts["extractor_args"] = {"youtube": {"player_client": client, "skip": ["translated_subs", "hls", "dash"]}}
+            try:
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    info = ydl.extract_info(url_target, download=False)
+                stream_url = info.get("url")
+                if not stream_url:
+                    continue
+                ext = (info.get("ext") or "m4a").lower()
+                mime = MIME_MAP.get(ext, "audio/mp4")
+                hdrs = dict(info.get("http_headers") or {})
+                hdrs.setdefault("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+                return StreamInfo(
+                    video_id=video_id,
+                    url=stream_url,
+                    ext=ext,
+                    mime=mime,
+                    abr=float(info.get("abr") or 128.0),
+                    duration=int(info.get("duration") or 0),
+                    content_length=int(info.get("filesize") or info.get("filesize_approx") or 0),
+                    http_headers=hdrs,
+                    resolved_at=time.time(),
+                    client_used=",".join(client) if client else "default",
+                )
+            except Exception:
+                continue
+        return self.resolve_stream(video_id)
+
+    def _embed_tags_and_cover(
+        self,
+        file_path: Path,
+        title: str,
+        artist: str,
+        album: str = "",
+        thumbnail_url: str = "",
+        video_id: str = "",
+    ) -> bool:
+        """Embed Title/Artist/Album tags and high-res album cover art using mutagen."""
+        ext = file_path.suffix.lower()
+        cover_bytes: bytes | None = None
+        cover_mime = "image/jpeg"
+        urls = []
+        if thumbnail_url and thumbnail_url.startswith("http"):
+            urls.append(thumbnail_url)
+        if video_id and not video_id.startswith("local::"):
+            urls.append(f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg")
+        for u in urls:
+            try:
+                r = self._http.get(u, timeout=(4, 8))
+                if r.status_code == 200 and len(r.content) > 1024:
+                    cover_bytes = r.content
+                    ct = (r.headers.get("content-type") or "").lower()
+                    if "png" in ct or cover_bytes[:4] == b"\x89PNG":
+                        cover_mime = "image/png"
+                    break
+            except Exception:
+                continue
+
+        try:
+            if ext in (".m4a", ".mp4"):
+                audio = MP4(str(file_path))
+                audio["\xa9nam"] = [title]
+                audio["\xa9ART"] = [artist]
+                if album:
+                    audio["\xa9alb"] = [album]
+                if cover_bytes:
+                    fmt = MP4Cover.FORMAT_PNG if cover_mime == "image/png" else MP4Cover.FORMAT_JPEG
+                    audio["covr"] = [MP4Cover(cover_bytes, imageformat=fmt)]
+                audio.save()
+                return True
+            if ext == ".mp3":
+                try:
+                    tags = ID3(str(file_path))
+                except Exception:
+                    tags = ID3()
+                tags.add(TIT2(encoding=3, text=title))
+                tags.add(TPE1(encoding=3, text=artist))
+                if album:
+                    tags.add(TALB(encoding=3, text=album))
+                if cover_bytes:
+                    tags.add(APIC(encoding=3, mime=cover_mime, type=3, desc="Cover", data=cover_bytes))
+                tags.save(str(file_path))
+                return True
+        except Exception:
+            pass
+        return False
+
+    def download_track(
+        self,
+        video_id: str,
+        title: str,
+        artist: str,
+        album: str = "",
+        thumbnail: str = "",
+        dest_dir: Path | None = None,
+    ) -> Path:
+        """Save audio track to Downloads folder and embed full metadata tags & cover art via mutagen."""
+        target_dir = dest_dir or self.downloads_dir
+        target_dir.mkdir(parents=True, exist_ok=True)
         clean_name = re.sub(r'[<>:"/\\|?*]', "", f"{artist} - {title}").strip()[:140] or video_id
+
+        # Reuse cached m4a directly if available; otherwise resolve M4A preferred for mutagen cover support
         cached = self.get_cached_file(video_id)
-        if cached:
-            dest = self.downloads_dir / f"{clean_name}{cached.suffix}"
+        if cached and cached.suffix.lower() in (".m4a", ".mp4", ".mp3"):
+            dest = target_dir / f"{clean_name}{cached.suffix}"
             if not dest.exists():
                 dest.write_bytes(cached.read_bytes())
+            self._embed_tags_and_cover(dest, title, artist, album=album, thumbnail_url=thumbnail, video_id=video_id)
             return dest
 
-        si = self.resolve_stream(video_id)
-        dest = self.downloads_dir / f"{clean_name}.{si.ext}"
-        tmp = self.downloads_dir / f"{clean_name}.{si.ext}.part"
-        self._download_chunked_range(si, tmp)
-        tmp.replace(dest)
+        si = self._resolve_m4a_preferred(video_id)
+        dest = target_dir / f"{clean_name}.{si.ext}"
+        tmp = target_dir / f"{clean_name}.{si.ext}.part"
+        try:
+            self._download_chunked_range(si, tmp)
+            tmp.replace(dest)
+        except Exception:
+            tmp.unlink(missing_ok=True)
+            if cached:
+                dest = target_dir / f"{clean_name}{cached.suffix}"
+                dest.write_bytes(cached.read_bytes())
+            else:
+                raise
+        self._embed_tags_and_cover(dest, title, artist, album=album, thumbnail_url=thumbnail, video_id=video_id)
         return dest
 
-    def list_downloads(self) -> list[dict[str, Any]]:
-        out = []
-        for p in sorted(self.downloads_dir.glob("*"), key=lambda x: x.stat().st_mtime, reverse=True):
-            if p.is_file() and p.suffix.lower() in (".webm", ".m4a", ".mp3", ".opus", ".flac", ".ogg", ".wav"):
-                stem = p.stem
-                if " - " in stem:
-                    artist, title = stem.split(" - ", 1)
-                else:
-                    artist, title = "Downloaded", stem
-                out.append(
-                    {
-                        "id": f"local::{p}",
-                        "title": title,
-                        "artist": artist,
-                        "album": "Downloads",
-                        "duration": 0,
-                        "thumbnail": "",
-                        "source": "local",
-                        "path": str(p),
-                        "sizeMb": round(p.stat().st_size / (1024 * 1024), 2),
-                    }
+    def start_batch_download(self, name: str, tracks: list[dict[str, Any]]) -> dict[str, Any]:
+        """Queue a background playlist/album batch download with real-time progress tracking."""
+        clean_tracks = [t for t in (tracks or []) if t.get("id") and not str(t.get("id")).startswith("local::")]
+        job_id = f"dl_{uuid.uuid4().hex[:8]}"
+        safe_folder = re.sub(r'[<>:"/\\|?*]', "", (name or "Playlist").strip())[:80] or "Playlist"
+        dest_dir = self.downloads_dir / safe_folder
+        job = {
+            "id": job_id,
+            "name": name or "Playlist",
+            "folder": str(dest_dir),
+            "total": len(clean_tracks),
+            "done": 0,
+            "failed": 0,
+            "currentTitle": "",
+            "status": "running" if clean_tracks else "done",  # running | done | cancelled
+            "cancelled": False,
+            "startedAt": int(time.time()),
+            "finishedAt": 0 if clean_tracks else int(time.time()),
+        }
+        with self._jobs_lock:
+            self._dl_jobs[job_id] = job
+            # Keep only last 12 jobs in memory
+            if len(self._dl_jobs) > 12:
+                oldest = sorted(self._dl_jobs.keys(), key=lambda k: self._dl_jobs[k]["startedAt"])[:-12]
+                for k in oldest:
+                    if self._dl_jobs[k]["status"] != "running":
+                        self._dl_jobs.pop(k, None)
+
+        if clean_tracks:
+            self._dl_executor.submit(self._run_batch_job, job_id, dest_dir, clean_tracks)
+        return dict(job)
+
+    def _run_batch_job(self, job_id: str, dest_dir: Path, tracks: list[dict[str, Any]]) -> None:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        for tr in tracks:
+            with self._jobs_lock:
+                job = self._dl_jobs.get(job_id)
+                if not job or job["cancelled"]:
+                    if job:
+                        job["status"] = "cancelled"
+                        job["finishedAt"] = int(time.time())
+                    return
+                job["currentTitle"] = str(tr.get("title") or "")
+            try:
+                self.download_track(
+                    video_id=str(tr["id"]),
+                    title=str(tr.get("title") or tr["id"]),
+                    artist=str(tr.get("artist") or "Unknown"),
+                    album=str(tr.get("album") or job["name"]),
+                    thumbnail=str(tr.get("thumbnail") or ""),
+                    dest_dir=dest_dir,
                 )
+            except Exception:
+                with self._jobs_lock:
+                    if job_id in self._dl_jobs:
+                        self._dl_jobs[job_id]["failed"] += 1
+            with self._jobs_lock:
+                if job_id in self._dl_jobs:
+                    self._dl_jobs[job_id]["done"] += 1
+        with self._jobs_lock:
+            if job_id in self._dl_jobs and not self._dl_jobs[job_id]["cancelled"]:
+                self._dl_jobs[job_id]["status"] = "done"
+                self._dl_jobs[job_id]["currentTitle"] = ""
+                self._dl_jobs[job_id]["finishedAt"] = int(time.time())
+
+    def get_download_jobs(self) -> list[dict[str, Any]]:
+        with self._jobs_lock:
+            return [dict(j) for j in sorted(self._dl_jobs.values(), key=lambda x: x["startedAt"], reverse=True)]
+
+    def cancel_download_job(self, job_id: str) -> bool:
+        with self._jobs_lock:
+            job = self._dl_jobs.get(job_id)
+            if not job:
+                return False
+            job["cancelled"] = True
+            if job["status"] == "running":
+                job["status"] = "cancelled"
+                job["finishedAt"] = int(time.time())
+            return True
+
+    def list_downloads(self) -> list[dict[str, Any]]:
+        from .app_state import extract_local_cover
+
+        out = []
+        audio_files = [
+            p
+            for p in self.downloads_dir.rglob("*")
+            if p.is_file() and p.suffix.lower() in (".webm", ".m4a", ".mp3", ".opus", ".flac", ".ogg", ".wav")
+        ]
+        for p in sorted(audio_files, key=lambda x: x.stat().st_mtime, reverse=True):
+            stem = p.stem
+            if " - " in stem:
+                artist, title = stem.split(" - ", 1)
+            else:
+                artist, title = "Downloaded", stem
+            album = p.parent.name if p.parent != self.downloads_dir else "Downloads"
+            duration = 0
+            has_cover = False
+            try:
+                mf = MutagenFile(str(p), easy=True)
+                if mf is not None:
+                    if mf.info and hasattr(mf.info, "length"):
+                        duration = int(mf.info.length)
+                    if "title" in mf and mf["title"]:
+                        title = str(mf["title"][0])
+                    if "artist" in mf and mf["artist"]:
+                        artist = str(mf["artist"][0])
+                    if "album" in mf and mf["album"]:
+                        album = str(mf["album"][0])
+                has_cover = extract_local_cover(p) is not None
+            except Exception:
+                pass
+            p_str = str(p)
+            out.append(
+                {
+                    "id": f"local::{p_str}",
+                    "title": title,
+                    "artist": artist,
+                    "album": album,
+                    "duration": duration,
+                    "thumbnail": f"/api/local-cover?path={quote(p_str)}" if has_cover else "",
+                    "source": "local",
+                    "path": p_str,
+                    "sizeMb": round(p.stat().st_size / (1024 * 1024), 2),
+                }
+            )
         return out

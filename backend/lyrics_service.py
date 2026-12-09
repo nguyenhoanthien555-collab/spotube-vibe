@@ -324,6 +324,7 @@ class LyricsService:
         self._override_path = (data_dir / "lyrics_overrides.json") if data_dir else None
         self._disk_cache_path = (data_dir / "lyrics_cache.json") if data_dir else None
         self._overrides: dict[str, dict[str, Any]] = self._load_overrides()
+        self._translations_cache: dict[str, dict[str, Any]] = {}
         self._disk_cache: dict[str, dict[str, Any]] = self._load_disk_cache()
         self._disk_save_timer: threading.Timer | None = None
 
@@ -404,6 +405,8 @@ class LyricsService:
             if not isinstance(raw, dict) or raw.get("v") != _DISK_CACHE_VERSION:
                 return {}
             entries = raw.get("entries")
+            if isinstance(raw.get("translations"), dict):
+                self._translations_cache = dict(raw["translations"])
             if not isinstance(entries, dict):
                 return {}
             now = time.time()
@@ -445,7 +448,18 @@ class LyricsService:
                     reverse=True,
                 )[:_DISK_CACHE_MAX_ENTRIES]
                 self._disk_cache = dict(sorted_items)
-            payload = {"v": _DISK_CACHE_VERSION, "entries": self._disk_cache}
+            if len(self._translations_cache) > 500:
+                sorted_tr = sorted(
+                    self._translations_cache.items(),
+                    key=lambda kv: float((kv[1] or {}).get("ts") or 0.0),
+                    reverse=True,
+                )[:500]
+                self._translations_cache = dict(sorted_tr)
+            payload = {
+                "v": _DISK_CACHE_VERSION,
+                "entries": self._disk_cache,
+                "translations": self._translations_cache,
+            }
             try:
                 self._disk_cache_path.parent.mkdir(parents=True, exist_ok=True)
                 tmp = self._disk_cache_path.with_suffix(".tmp")
@@ -1259,6 +1273,48 @@ class LyricsService:
         if direct:
             return direct
         return self._ytmusic_search_fallback(video_id, clean_title, p_art, track_duration)
+
+    def translate_lines(self, track_id: str, lines: list[str], mode: str = "vi") -> dict[str, Any]:
+        """Translate or transliterate lyric lines and cache persistently inside lyrics_cache.json."""
+        from .lyrics_translator import translate_or_romanize_lines
+
+        clean_mode = mode if mode in ("vi", "en", "roman") else "vi"
+        clean_lines = [str(x or "") for x in (lines or [])[:300]]
+        if not clean_lines:
+            return {"ok": True, "mode": clean_mode, "items": [], "cached": False}
+
+        cache_key = f"{track_id or 'anon'}::{clean_mode}::{len(clean_lines)}"
+        with self._lock:
+            hit = self._translations_cache.get(cache_key)
+            if isinstance(hit, dict) and isinstance(hit.get("items"), list) and len(hit["items"]) == len(clean_lines):
+                return {
+                    "ok": True,
+                    "mode": clean_mode,
+                    "items": hit["items"],
+                    "provider": hit.get("provider") or "cache",
+                    "srcLang": hit.get("srcLang") or "",
+                    "cached": True,
+                }
+
+        res = translate_or_romanize_lines(self._get_http(), clean_lines, mode=clean_mode)
+        items = res.get("items") or ["" for _ in clean_lines]
+        if any(items):
+            with self._lock:
+                self._translations_cache[cache_key] = {
+                    "ts": time.time(),
+                    "items": items,
+                    "provider": res.get("provider") or "",
+                    "srcLang": res.get("srcLang") or "",
+                }
+            self._schedule_disk_save()
+        return {
+            "ok": True,
+            "mode": clean_mode,
+            "items": items,
+            "provider": res.get("provider") or "",
+            "srcLang": res.get("srcLang") or "",
+            "cached": False,
+        }
 
 # >>> fast-anything: backend.lyrics_service.score_candidate >>>
 # Uses the verified Rust port. FAST_ANYTHING_DISABLE=1 runs the Python above instead.

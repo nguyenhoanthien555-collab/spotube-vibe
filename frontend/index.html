@@ -43,6 +43,12 @@
     </div>
 
     <div class="titlebar-right">
+      <button id="offline-pill" class="offline-pill" style="display:none" title="Chế độ Offline đang bật — chỉ phát nhạc đã tải / đã cache">
+        <span>Offline</span>
+      </button>
+      <button id="btn-mini-toggle" class="icon-btn subtle" title="Chế độ Mini-Player nổi (Ctrl+M)">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><rect x="12" y="12" width="7" height="7" rx="1.5" fill="currentColor" stroke="none"/></svg>
+      </button>
       <div class="theme-picker-wrap">
         <button id="btn-theme-quick" class="theme-btn-quick" title="Đổi giao diện (Themes)">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/></svg>
@@ -103,6 +109,10 @@
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v2"/><circle cx="10" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
             <span>Artists</span>
           </button>
+          <button class="nav-item" data-view="recent">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>
+            <span>Nghe gần đây</span>
+          </button>
         </div>
 
         <div class="nav-section-label">On Device</div>
@@ -113,7 +123,11 @@
           </button>
           <button class="nav-item" data-view="downloads">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-            <span>Downloads</span>
+            <span>Downloads &amp; Offline</span>
+          </button>
+          <button class="nav-item" data-view="stats">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+            <span>Thống kê</span>
           </button>
         </div>
       </nav>
@@ -144,6 +158,7 @@
         </div>
         <div class="queue-actions">
           <button id="btn-load-radio" class="chip-btn" title="Thêm bài tương tự (Endless Radio)">+ Radio</button>
+          <button id="btn-clear-queue" class="chip-btn danger-subtle" title="Xóa toàn bộ bài kế tiếp trong hàng đợi">Xóa sạch</button>
           <button id="btn-close-queue" class="icon-btn subtle" title="Đóng hàng đợi">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
           </button>
@@ -208,6 +223,17 @@
 
     <!-- Right: Tools & Volume -->
     <div class="player-right">
+      <button id="btn-dsp" class="icon-btn subtle dsp-trigger-btn" title="Audio Pro: Equalizer 10-band, Crossfade, Reverb &amp; Tốc độ">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+        <span class="dsp-dot"></span>
+      </button>
+      <div class="sleep-wrap">
+        <button id="btn-sleep" class="icon-btn subtle sleep-trigger-btn" title="Hẹn giờ tắt nhạc (Sleep Timer)">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          <span id="sleep-badge" class="sleep-badge" style="display:none"></span>
+        </button>
+        <div id="sleep-popover" class="sleep-popover" style="display:none"></div>
+      </div>
       <button id="btn-queue" class="icon-btn subtle" title="Hàng đợi (Q)">
         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="15" y2="12"/><line x1="3" y1="18" x2="12" y2="18"/><polygon points="17 14 22 17 17 20 17 14"/></svg>
       </button>
@@ -229,6 +255,113 @@
     </div>
   </footer>
 
+  <!-- Fullscreen Apple-Music-Style Focus Lyrics Overlay -->
+  <div id="focus-lyrics-overlay" class="focus-overlay" style="display:none">
+    <div id="focus-bg-blur" class="focus-bg-blur"></div>
+    <div class="focus-bg-scrim"></div>
+    <div class="focus-top-bar">
+      <div class="focus-brand-pill">
+        <span class="dot"></span>
+        <span>Focus Lyrics</span>
+      </div>
+      <div class="focus-top-tools">
+        <div class="bilingual-wrap">
+          <button id="focus-btn-bilingual" class="chip-btn" title="Dịch lời / Phiên âm song ngữ">🌐 Song ngữ</button>
+          <div id="focus-bilingual-pop" class="bilingual-pop" style="display:none"></div>
+        </div>
+        <button id="focus-btn-close" class="icon-btn focus-close-btn" title="Thoát chế độ Focus (F / Esc)">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="focus-stage">
+      <div class="focus-left">
+        <div class="focus-cover-box" id="focus-cover-box">
+          <img id="focus-cover-img" src="" alt="" />
+        </div>
+        <div id="focus-title" class="focus-title"></div>
+        <div id="focus-artist" class="focus-artist"></div>
+        <div class="focus-scrubber-row">
+          <span id="focus-time-cur" class="time-mono">00:00</span>
+          <div id="focus-progress-track" class="progress-track">
+            <div id="focus-progress-fill" class="progress-fill"></div>
+          </div>
+          <span id="focus-time-tot" class="time-mono">00:00</span>
+        </div>
+        <div class="focus-transport">
+          <button id="focus-btn-prev" class="icon-btn" title="Bài trước">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
+          </button>
+          <button id="focus-btn-play" class="play-btn" title="Phát / Tạm dừng">
+            <svg id="focus-icon-play" width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+            <svg id="focus-icon-pause" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" style="display:none"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
+          </button>
+          <button id="focus-btn-next" class="icon-btn" title="Bài tiếp theo">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z"/></svg>
+          </button>
+        </div>
+      </div>
+      <div id="focus-lyrics-box" class="focus-lyrics-col"></div>
+    </div>
+    <canvas id="focus-viz-canvas" class="focus-viz-canvas" width="900" height="44"></canvas>
+  </div>
+
+  <!-- Compact Always-on-Top Mini-Player Shell -->
+  <div id="mini-player-shell" class="mini-player-shell" style="display:none">
+    <div id="mini-shell-bg" class="mini-shell-bg"></div>
+    <div class="mini-shell-body">
+      <div class="mini-shell-art-wrap" id="mini-shell-art-wrap" title="Mở rộng toàn cửa sổ">
+        <img id="mini-shell-art" src="" alt="" />
+      </div>
+      <div class="mini-shell-info">
+        <div class="mini-shell-top">
+          <div class="mini-shell-meta">
+            <div id="mini-shell-title" class="mini-shell-title">Chưa phát bài nào</div>
+            <div id="mini-shell-artist" class="mini-shell-artist">Spotube Vibe</div>
+          </div>
+          <div class="mini-shell-winbtns">
+            <button id="mini-btn-tray" class="icon-btn subtle" title="Thu xuống khay hệ thống">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            </button>
+            <button id="mini-btn-expand" class="icon-btn subtle" title="Quay lại giao diện đầy đủ (Ctrl+M)">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+            </button>
+          </div>
+        </div>
+        <div id="mini-shell-lyric" class="mini-shell-lyric">♪ Đang sẵn sàng phát nhạc...</div>
+        <div class="mini-shell-controls">
+          <button id="mini-btn-prev" class="icon-btn subtle" title="Bài trước">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
+          </button>
+          <button id="mini-btn-play" class="play-btn mini-play-btn" title="Phát / Tạm dừng">
+            <svg id="mini-icon-play" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+            <svg id="mini-icon-pause" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" style="display:none"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
+          </button>
+          <button id="mini-btn-next" class="icon-btn subtle" title="Bài tiếp theo">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z"/></svg>
+          </button>
+          <span id="mini-shell-time" class="time-mono mini-shell-time">00:00 / 00:00</span>
+        </div>
+      </div>
+    </div>
+    <div id="mini-shell-progress" class="mini-shell-progress">
+      <div id="mini-shell-fill" class="mini-shell-fill"></div>
+    </div>
+  </div>
+
+  <!-- Audio Pro Studio Modal (10-Band EQ, Crossfade, Auto-Normalize, Speed, Reverb, Visualizer) -->
+  <div id="dsp-modal-backdrop" class="modal-backdrop" style="display:none">
+    <div id="dsp-modal" class="modal-card dsp-modal-card"></div>
+  </div>
+
+  <!-- Generic App Modal (Create/Edit Playlist, Add to Playlist) -->
+  <div id="app-modal-backdrop" class="modal-backdrop" style="display:none">
+    <div id="app-modal" class="modal-card"></div>
+  </div>
+
+  <!-- Global Right-Click Context Menu -->
+  <div id="ctx-menu" class="ctx-menu" style="display:none"></div>
+
   <!-- Toast notification stack -->
   <div id="toast-root" class="toast-root"></div>
 
@@ -236,6 +369,8 @@
   <audio id="deck-a" preload="auto" crossorigin="anonymous"></audio>
   <audio id="deck-b" preload="auto" crossorigin="anonymous"></audio>
 
+  <script src="/static/dsp.js?v=17"></script>
   <script src="/static/app.js?v=17"></script>
+  <script src="/static/features.js?v=17"></script>
 </body>
 </html>

@@ -11,14 +11,16 @@ from typing import Any
 import requests
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .app_state import AppState
+from .app_state import AppState, extract_local_cover
 from .audio_engine import MIME_MAP, AudioEngine
+from .discord_rpc import DiscordRPCService
 from .lyrics_service import LyricsService
 from .spotube_sync import clear_ytmusic_cookies, save_ytmusic_cookies
+from .stats_service import StatsService
 from .updater import apply_update, check_for_updates, get_local_info
 from .ytm_service import YTMService
 
@@ -38,11 +40,32 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.middleware("http")
+async def _no_stale_static_cache(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache, must-revalidate"
+    return response
+
+
 state_store = AppState(DATA_DIR)
 ytm_service = YTMService()
 ytm_service.prewarm_async()
 audio_engine = AudioEngine(CACHE_DIR, DOWNLOADS_DIR)
 lyrics_service = LyricsService(data_dir=DATA_DIR, ytm_service=ytm_service)
+stats_service = StatsService(DATA_DIR)
+_desk_boot = (state_store.get().get("desktop") or {})
+discord_rpc = DiscordRPCService(
+    enabled=bool(_desk_boot.get("discordRpc", True)),
+    client_id=str(_desk_boot.get("discordClientId") or ""),
+)
+# Seed offline cache metadata index from persisted queue & recent tracks
+try:
+    _st_boot = state_store.get()
+    audio_engine.register_track_meta((_st_boot.get("queue") or []) + (_st_boot.get("recentTracks") or []))
+except Exception:
+    pass
 
 
 class PrefetchBody(BaseModel):
@@ -58,11 +81,71 @@ class DownloadBody(BaseModel):
     id: str
     title: str
     artist: str
+    album: str = ""
+    thumbnail: str = ""
+
+
+class BatchDownloadBody(BaseModel):
+    name: str
+    tracks: list[dict[str, Any]]
 
 
 class RateBody(BaseModel):
     id: str
     liked: bool
+
+
+class LyricsTranslateBody(BaseModel):
+    trackId: str = ""
+    lines: list[str]
+    mode: str = "vi"  # vi | en | roman
+
+
+class PlaylistCreateBody(BaseModel):
+    title: str
+    description: str = ""
+    syncYtm: bool = False
+    privacy: str = "PRIVATE"
+
+
+class PlaylistEditBody(BaseModel):
+    title: str | None = None
+    description: str | None = None
+
+
+class PlaylistTrackBody(BaseModel):
+    track: dict[str, Any]
+
+
+class PlaylistRemoveTrackBody(BaseModel):
+    trackId: str
+    setVideoId: str = ""
+
+
+class StatsRecordBody(BaseModel):
+    track: dict[str, Any]
+    listenedSec: float = 0.0
+    completed: bool = False
+
+
+class DiscordPresenceBody(BaseModel):
+    title: str = ""
+    artist: str = ""
+    album: str = ""
+    thumbnail: str = ""
+    trackId: str = ""
+    duration: float = 0.0
+    position: float = 0.0
+    playing: bool = False
+
+
+class DiscordConfigBody(BaseModel):
+    enabled: bool | None = None
+    clientId: str | None = None
+
+
+class CacheMetaBody(BaseModel):
+    tracks: list[dict[str, Any]]
 
 
 @app.get("/api/health")
@@ -132,7 +215,23 @@ def get_state() -> dict[str, Any]:
 @app.post("/api/state")
 async def update_state(req: Request) -> dict[str, Any]:
     body = await req.json()
-    return state_store.update(body)
+    res = state_store.update(body)
+    if isinstance(body, dict):
+        if isinstance(body.get("desktop"), dict):
+            d = body["desktop"]
+            if "discordRpc" in d or "discordClientId" in d:
+                discord_rpc.configure(
+                    enabled=d.get("discordRpc"),
+                    client_id=d.get("discordClientId"),
+                )
+        tracks_to_idx: list[dict[str, Any]] = []
+        if isinstance(body.get("queue"), list):
+            tracks_to_idx.extend(body["queue"][:60])
+        if isinstance(body.get("recentTracks"), list):
+            tracks_to_idx.extend(body["recentTracks"][:30])
+        if tracks_to_idx:
+            audio_engine.register_track_meta(tracks_to_idx)
+    return res
 
 
 @app.post("/api/sync-spotube")
@@ -188,10 +287,25 @@ def api_search(q: str = Query(""), filter: str = Query("songs")) -> dict[str, An
 
 @app.get("/api/library/playlists")
 def api_lib_playlists() -> dict[str, Any]:
+    local_pls = state_store.list_local_playlists()
     try:
-        return {"items": ytm_service.get_library_playlists(), "authenticated": ytm_service.is_authenticated}
+        ytm_pls = ytm_service.get_library_playlists()
+        for p in ytm_pls:
+            p.setdefault("isLocal", False)
+        return {
+            "items": local_pls + ytm_pls,
+            "localItems": local_pls,
+            "ytmItems": ytm_pls,
+            "authenticated": ytm_service.is_authenticated,
+        }
     except Exception as exc:
-        return {"items": [], "authenticated": ytm_service.is_authenticated, "error": str(exc)}
+        return {
+            "items": local_pls,
+            "localItems": local_pls,
+            "ytmItems": [],
+            "authenticated": ytm_service.is_authenticated,
+            "error": str(exc),
+        }
 
 
 @app.get("/api/library/liked")
@@ -220,7 +334,58 @@ def api_lib_artists() -> dict[str, Any]:
 
 @app.get("/api/playlist/{playlist_id}")
 def api_playlist(playlist_id: str) -> dict[str, Any]:
+    if playlist_id.startswith("localpl_"):
+        pl = state_store.get_local_playlist(playlist_id)
+        if pl is None:
+            raise HTTPException(status_code=404, detail="Local playlist not found")
+        return pl
     return ytm_service.get_playlist(playlist_id)
+
+
+@app.post("/api/playlists/create")
+def api_playlist_create(body: PlaylistCreateBody) -> dict[str, Any]:
+    title = body.title.strip()
+    if not title:
+        raise HTTPException(status_code=400, detail="Tên playlist không được để trống")
+    if body.syncYtm:
+        return ytm_service.create_playlist(title, body.description, body.privacy)
+    pl = state_store.create_local_playlist(title, body.description)
+    return {"ok": True, "id": pl["id"], "title": pl["title"], "isLocal": True, "playlist": pl}
+
+
+@app.patch("/api/playlists/{playlist_id}")
+def api_playlist_edit(playlist_id: str, body: PlaylistEditBody) -> dict[str, Any]:
+    if playlist_id.startswith("localpl_"):
+        updated = state_store.edit_local_playlist(playlist_id, body.title, body.description)
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Local playlist not found")
+        return {"ok": True, "playlist": updated}
+    return ytm_service.edit_playlist(playlist_id, body.title, body.description)
+
+
+@app.delete("/api/playlists/{playlist_id}")
+def api_playlist_delete(playlist_id: str) -> dict[str, Any]:
+    if playlist_id.startswith("localpl_"):
+        ok = state_store.delete_local_playlist(playlist_id)
+        return {"ok": ok}
+    return ytm_service.delete_playlist(playlist_id)
+
+
+@app.post("/api/playlists/{playlist_id}/tracks")
+def api_playlist_add_track(playlist_id: str, body: PlaylistTrackBody) -> dict[str, Any]:
+    if playlist_id.startswith("localpl_"):
+        ok = state_store.add_track_to_local_playlist(playlist_id, body.track)
+        return {"ok": ok}
+    vid = str(body.track.get("id") or "")
+    return ytm_service.add_playlist_items(playlist_id, [vid])
+
+
+@app.post("/api/playlists/{playlist_id}/tracks/remove")
+def api_playlist_remove_track(playlist_id: str, body: PlaylistRemoveTrackBody) -> dict[str, Any]:
+    if playlist_id.startswith("localpl_"):
+        ok = state_store.remove_track_from_local_playlist(playlist_id, body.trackId)
+        return {"ok": ok}
+    return ytm_service.remove_playlist_items(playlist_id, body.trackId, body.setVideoId)
 
 
 @app.get("/api/album/{browse_id}")
@@ -319,6 +484,11 @@ def api_lyrics_override(body: LyricsOverrideBody) -> dict[str, Any]:
 def api_lyrics_override_delete(track_id: str) -> dict[str, Any]:
     removed = lyrics_service.clear_override(track_id)
     return {"ok": True, "removed": removed}
+
+
+@app.post("/api/lyrics/translate")
+def api_lyrics_translate(body: LyricsTranslateBody) -> dict[str, Any]:
+    return lyrics_service.translate_lines(body.trackId, body.lines, mode=body.mode)
 
 
 @app.post("/api/prefetch")
@@ -435,16 +605,123 @@ def api_local_tracks() -> dict[str, Any]:
 
 @app.get("/api/downloads")
 def api_downloads() -> dict[str, Any]:
-    return {"tracks": audio_engine.list_downloads(), "folder": str(DOWNLOADS_DIR)}
+    return {
+        "tracks": audio_engine.list_downloads(),
+        "jobs": audio_engine.get_download_jobs(),
+        "folder": str(DOWNLOADS_DIR),
+    }
 
 
 @app.post("/api/download")
 def api_download(body: DownloadBody) -> dict[str, Any]:
     try:
-        dest = audio_engine.download_track(body.id, body.title, body.artist)
+        dest = audio_engine.download_track(
+            body.id,
+            body.title,
+            body.artist,
+            album=body.album,
+            thumbnail=body.thumbnail,
+        )
         return {"ok": True, "path": str(dest), "filename": dest.name}
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/download/batch")
+def api_download_batch(body: BatchDownloadBody) -> dict[str, Any]:
+    job = audio_engine.start_batch_download(body.name, body.tracks)
+    return {"ok": True, "job": job}
+
+
+@app.get("/api/download/jobs")
+def api_download_jobs() -> dict[str, Any]:
+    return {"jobs": audio_engine.get_download_jobs()}
+
+
+@app.post("/api/download/jobs/{job_id}/cancel")
+def api_download_job_cancel(job_id: str) -> dict[str, Any]:
+    return {"ok": audio_engine.cancel_download_job(job_id)}
+
+
+@app.get("/api/local-cover")
+def api_local_cover(path: str = Query(...)):
+    p = Path(path)
+    if not p.exists() or not p.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+    res = extract_local_cover(p)
+    if res is None:
+        raise HTTPException(status_code=404, detail="No embedded cover")
+    raw, mime = res
+    return Response(content=raw, media_type=mime, headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.get("/api/offline/tracks")
+def api_offline_tracks() -> dict[str, Any]:
+    st = state_store.get()
+    fallback = list(st.get("queue") or []) + list(st.get("recentTracks") or [])
+    for pl in st.get("localPlaylists") or []:
+        fallback.extend(pl.get("tracks") or [])
+    cached_tracks = audio_engine.list_offline_cached(fallback_tracks=fallback)
+    return {"tracks": cached_tracks, "cache": audio_engine.cache_stats()}
+
+
+@app.post("/api/cache/register-meta")
+def api_cache_register_meta(body: CacheMetaBody) -> dict[str, Any]:
+    audio_engine.register_track_meta(body.tracks)
+    return {"ok": True}
+
+
+@app.post("/api/stats/record")
+def api_stats_record(body: StatsRecordBody) -> dict[str, Any]:
+    return stats_service.record(body.track, body.listenedSec, completed=body.completed)
+
+
+@app.get("/api/stats/summary")
+def api_stats_summary(period: str = Query("week")) -> dict[str, Any]:
+    clean_p = period if period in ("week", "month", "all") else "week"
+    return stats_service.get_summary(clean_p)
+
+
+@app.post("/api/stats/clear")
+def api_stats_clear() -> dict[str, Any]:
+    stats_service.clear()
+    return {"ok": True}
+
+
+@app.post("/api/discord/presence")
+def api_discord_presence(body: DiscordPresenceBody) -> dict[str, Any]:
+    if not body.title:
+        discord_rpc.clear_presence()
+    else:
+        discord_rpc.update_presence(
+            title=body.title,
+            artist=body.artist,
+            album=body.album,
+            thumbnail=body.thumbnail,
+            track_id=body.trackId,
+            duration=body.duration,
+            position=body.position,
+            playing=body.playing,
+        )
+    return {"ok": True, "status": discord_rpc.status()}
+
+
+@app.get("/api/discord/status")
+def api_discord_status() -> dict[str, Any]:
+    return discord_rpc.status()
+
+
+@app.post("/api/discord/config")
+def api_discord_config(body: DiscordConfigBody) -> dict[str, Any]:
+    st = discord_rpc.configure(enabled=body.enabled, client_id=body.clientId)
+    patch_desk: dict[str, Any] = {}
+    if body.enabled is not None:
+        patch_desk["discordRpc"] = bool(body.enabled)
+    if body.clientId is not None:
+        patch_desk["discordClientId"] = body.clientId.strip()
+    if patch_desk:
+        state_store.update({"desktop": patch_desk})
+    return {"ok": True, "status": st}
 
 
 @app.post("/api/cache/clear")
@@ -537,6 +814,14 @@ def api_custom_wallpaper(path: str = Query(...)):
 
 # Serve frontend assets
 app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
+
+
+@app.get("/favicon.ico")
+def serve_favicon():
+    ico = ASSETS_DIR / "spotube_vibe.ico"
+    if ico.exists():
+        return FileResponse(str(ico), media_type="image/x-icon")
+    raise HTTPException(status_code=404)
 
 
 @app.get("/")

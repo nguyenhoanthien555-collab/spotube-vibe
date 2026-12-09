@@ -107,8 +107,34 @@ const appState = {
   lyricsMode: "synced", // synced | plain | search
   lyricsTrackId: null,
   lyricsData: { synced: [], plain: "", source: "", offset: 0 },
+  lyricsBilingual: "off", // off | vi | roman | en
+  lyricsSubLines: [],
+  lyricsSubLoading: false,
   lyricsSearchResults: [],
   activeLyricIdx: -1,
+  focusLyricsOpen: false,
+  miniPlayerOpen: false,
+
+  audioDsp: {
+    crossfadeSec: 0,
+    normalize: false,
+    eqPreset: "flat",
+    eqBands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    speed: 1.0,
+    preservePitch: true,
+    reverb: 0,
+    visualizer: "both",
+  },
+  desktop: {
+    closeToTray: true,
+    discordRpc: true,
+    discordClientId: "",
+    offlineMode: false,
+  },
+  recentTracks: [],
+  downloadsTab: "downloads", // downloads | offline
+  statsPeriod: "week",
+  discordStatus: { enabled: true, connected: false, error: "" },
 
   searchQuery: "",
   searchFilter: "songs",
@@ -665,6 +691,10 @@ function scheduleSaveState() {
         prefetchCount: appState.prefetchCount,
         theme: appState.theme,
         themeCustom: appState.themeCustom,
+        audioDsp: appState.audioDsp,
+        desktop: appState.desktop,
+        lyricsBilingual: appState.lyricsBilingual,
+        recentTracks: appState.recentTracks.slice(0, 50),
         likedIds: Array.from(appState.likedIds),
       }),
     }).catch(() => {});
@@ -677,6 +707,7 @@ function scheduleSaveState() {
 class DualDeckEngine {
   constructor() {
     this.decks = [$("#deck-a"), $("#deck-b")];
+    this.dsp = new window.SpotubeAudioDSP(this.decks);
     this.activeIdx = 0;
     this.standbyTrackId = null;
     this.isPlayingIntent = false;
@@ -686,6 +717,7 @@ class DualDeckEngine {
     this.lastTimeCheck = 0;
     this.stallTicks = 0;
     this.advancingForToken = -1;
+    this.crossfadeInFlightForToken = -1;
 
     this.decks.forEach((d, idx) => {
       d.addEventListener("ended", () => {
@@ -739,8 +771,13 @@ class DualDeckEngine {
   get standby() { return this.decks[1 - this.activeIdx]; }
 
   applyVolume() {
-    const v = appState.muted ? 0 : appState.volume;
-    this.decks.forEach((d) => { d.volume = Math.max(0, Math.min(1, v)); });
+    this.dsp.setMasterVolume(appState.volume, appState.muted);
+  }
+
+  applyDspConfig(patch = {}) {
+    appState.audioDsp = { ...appState.audioDsp, ...patch };
+    this.dsp.applyConfig(appState.audioDsp);
+    window.__updateDspIndicator?.();
   }
 
   getNextIndex(manual = false) {
@@ -759,8 +796,9 @@ class DualDeckEngine {
     return -1;
   }
 
-  async loadAndPlay(index, { autoplay = true, refresh = false } = {}) {
+  async loadAndPlay(index, { autoplay = true, refresh = false, crossfadeSec = 0 } = {}) {
     if (index < 0 || index >= appState.queue.length) return;
+    window.__flushListeningStats?.(false);
     const track = appState.queue[index];
     appState.currentIndex = index;
     this.playToken++;
@@ -768,9 +806,16 @@ class DualDeckEngine {
     this.retryCount = 0;
     this.stallTicks = 0;
     this.advancingForToken = -1;
+    this.crossfadeInFlightForToken = -1;
     this.isPlayingIntent = autoplay;
 
-    // Check if Standby Deck ALREADY preloaded this exact track! -> INSTANT (<20ms) SWAP!
+    if (autoplay) {
+      this.dsp.ensureInit();
+      this.dsp.resetSleepFade();
+      this.dsp.applyConfig(appState.audioDsp);
+    }
+
+    // Check if Standby Deck ALREADY preloaded this exact track! -> INSTANT (<20ms) SWAP or SMOOTH CROSSFADE!
     const canInstantSwap =
       !refresh &&
       this.standbyTrackId === track.id &&
@@ -778,18 +823,36 @@ class DualDeckEngine {
       this.standby.readyState >= 2;
 
     if (canInstantSwap) {
-      const oldDeck = this.active;
-      oldDeck.pause();
-      oldDeck.currentTime = 0;
-      this.activeIdx = 1 - this.activeIdx;
+      const oldIdx = this.activeIdx;
+      const newIdx = 1 - this.activeIdx;
+      const oldDeck = this.decks[oldIdx];
+      const newDeck = this.decks[newIdx];
+      const doXfade = autoplay && crossfadeSec > 0.4 && !oldDeck.paused;
+
+      this.activeIdx = newIdx;
       this.standbyTrackId = null;
-      this.applyVolume();
-      this.active.currentTime = 0;
+      newDeck.currentTime = 0;
       this.isLoading = false;
+
+      if (doXfade) {
+        this.dsp.startCrossfade(oldIdx, newIdx, crossfadeSec, () => {
+          try {
+            oldDeck.pause();
+            oldDeck.currentTime = 0;
+          } catch {}
+        });
+      } else {
+        this.dsp.setActiveDeckImmediate(newIdx);
+        oldDeck.pause();
+        oldDeck.currentTime = 0;
+      }
+
+      this.applyVolume();
+      this.dsp.applyConfig(appState.audioDsp);
       onTrackChanged(track);
       if (autoplay) {
         try {
-          await this.active.play();
+          await newDeck.play();
         } catch {
           this.isPlayingIntent = false;
         }
@@ -801,6 +864,8 @@ class DualDeckEngine {
     }
 
     // Standard fast load on active deck
+    this.dsp.setActiveDeckImmediate(this.activeIdx);
+    this.standby.pause();
     this.isLoading = autoplay;
     onTrackChanged(track);
     updateTransportUI();
@@ -809,6 +874,7 @@ class DualDeckEngine {
     deck.pause();
     deck.src = streamUrlFor(track, refresh);
     this.applyVolume();
+    this.dsp.applyConfig(appState.audioDsp);
     deck.load();
 
     if (autoplay) {
@@ -839,6 +905,9 @@ class DualDeckEngine {
       return;
     }
     if (deck.paused) {
+      this.dsp.ensureInit();
+      this.dsp.resetSleepFade();
+      this.dsp.applyConfig(appState.audioDsp);
       this.isPlayingIntent = true;
       deck.play().catch(() => {
         this.loadAndPlay(appState.currentIndex, { autoplay: true, refresh: true });
@@ -846,6 +915,7 @@ class DualDeckEngine {
     } else {
       this.isPlayingIntent = false;
       deck.pause();
+      window.__flushListeningStats?.(false);
     }
     updateTransportUI();
   }
@@ -893,12 +963,43 @@ class DualDeckEngine {
   onTrackFinished(reason) {
     if (this.advancingForToken === this.playToken) return;
     this.advancingForToken = this.playToken;
+    window.__flushListeningStats?.(true);
+    if (window.__consumeSleepEndOfTrack?.()) {
+      this.isPlayingIntent = false;
+      this.active.pause();
+      updateTransportUI();
+      return;
+    }
     this.next(false);
   }
 
   watchdogTick() {
     const d = this.active;
     if (!this.isPlayingIntent || !d.src) return;
+
+    // 0. Smooth Crossfade trigger (when crossfadeSec > 0 and standby deck is ready)
+    const xfade = Number(appState.audioDsp?.crossfadeSec || 0);
+    if (
+      xfade >= 1 &&
+      !d.paused &&
+      isFinite(d.duration) &&
+      d.duration > xfade + 5 &&
+      this.crossfadeInFlightForToken !== this.playToken &&
+      !window.__isSleepEndOfTrackArmed?.()
+    ) {
+      const rem = d.duration - d.currentTime;
+      if (rem <= xfade && rem > 0.35) {
+        const nextIdx = this.getNextIndex(false);
+        const nxt = nextIdx !== -1 ? appState.queue[nextIdx] : null;
+        if (nxt && this.standbyTrackId === nxt.id && this.standby.readyState >= 2) {
+          this.crossfadeInFlightForToken = this.playToken;
+          this.advancingForToken = this.playToken;
+          window.__flushListeningStats?.(true);
+          this.loadAndPlay(nextIdx, { autoplay: true, crossfadeSec: Math.min(xfade, Math.max(0.8, rem - 0.1)) });
+          return;
+        }
+      }
+    }
 
     // 1. End-of-track precision guard (catches WebM/Opus streams that hang at EOF!)
     if (isFinite(d.duration) && d.duration > 3 && d.currentTime >= d.duration - 0.18) {
@@ -925,6 +1026,12 @@ class DualDeckEngine {
     if (!this.isPlayingIntent) return;
     const track = appState.queue[appState.currentIndex];
     if (!track) return;
+
+    if (appState.desktop?.offlineMode && track.source !== "local" && appState.prefetchStatuses[track.id] !== "ready") {
+      toast(`Offline: Bỏ qua "${track.title}" (chưa cache)`);
+      this.onTrackFinished("offline_skip");
+      return;
+    }
 
     if (this.retryCount < 1 && track.source !== "local") {
       this.retryCount++;
@@ -1124,9 +1231,11 @@ async function fetchLyricsFor(track) {
   if (appState.lyricsTrackId === track.id) return;
   appState.lyricsTrackId = track.id;
   appState.lyricsData = { synced: [], plain: "", source: "", offset: 0, loading: true };
+  appState.lyricsSubLines = [];
   appState.activeLyricIdx = -1;
   if (appState.lyricsMode === "search") appState.lyricsMode = "synced";
   if (appState.view === "nowplaying") renderNowPlayingView();
+  window.__syncFocusLyricsView?.();
 
   try {
     const q = new URLSearchParams({
@@ -1144,11 +1253,16 @@ async function fetchLyricsFor(track) {
       offset: Number(data.offset || 0),
       loading: false,
     };
+    if (appState.lyricsBilingual && appState.lyricsBilingual !== "off") {
+      window.__loadBilingualLyrics?.(track.id);
+    }
     if (appState.view === "nowplaying") renderNowPlayingView();
+    window.__syncFocusLyricsView?.();
   } catch {
     if (appState.lyricsTrackId === track.id) {
       appState.lyricsData = { synced: [], plain: "", source: "", offset: 0, loading: false };
       if (appState.view === "nowplaying") renderNowPlayingView();
+      window.__syncFocusLyricsView?.();
     }
   }
 }
@@ -1189,6 +1303,7 @@ function onTrackChanged(track) {
   updateLikeButton();
   updateMediaSession(track);
   fetchLyricsFor(track);
+  window.__onTrackStartedHook?.(track);
   renderQueueIfOpen();
   if (appState.view === "nowplaying") renderNowPlayingView();
   highlightPlayingRows();
@@ -1205,27 +1320,41 @@ function onPlaybackTick(cur, dur) {
     $("#progress-thumb").style.left = `${pct}%`;
   }
 
-  // Sync lyrics highlight (with per-track user timing offset support)
-  if (appState.view === "nowplaying" && appState.lyricsMode === "synced" && appState.lyricsData.synced.length) {
-    const lines = appState.lyricsData.synced;
+  // Sync lyrics highlight (with per-track user timing offset support) for Now Playing, Focus Lyrics & Mini-Player
+  const lines = appState.lyricsData.synced || [];
+  let idx = appState.activeLyricIdx;
+  if (lines.length) {
     const adjCur = cur + (appState.lyricsData.offset || 0);
-    let idx = -1;
+    idx = -1;
     for (let i = 0; i < lines.length; i++) {
       if (adjCur >= lines[i].time - 0.15) idx = i;
       else break;
     }
     if (idx !== appState.activeLyricIdx) {
       appState.activeLyricIdx = idx;
-      const nodes = $$("#np-lyrics-box .lyric-line");
-      nodes.forEach((el, i) => {
-        el.classList.toggle("active", i === idx);
-        el.classList.toggle("past", i < idx);
-      });
-      if (idx >= 0 && nodes[idx]) {
-        nodes[idx].scrollIntoView({ behavior: "smooth", block: "center" });
+      if (appState.view === "nowplaying" && appState.lyricsMode === "synced") {
+        const nodes = $$("#np-lyrics-box .lyric-line");
+        nodes.forEach((el, i) => {
+          el.classList.toggle("active", i === idx);
+          el.classList.toggle("past", i < idx);
+        });
+        if (idx >= 0 && nodes[idx]) {
+          nodes[idx].scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+      }
+      if (appState.focusLyricsOpen) {
+        const fnodes = $$("#focus-lyrics-box .lyric-line");
+        fnodes.forEach((el, i) => {
+          el.classList.toggle("active", i === idx);
+          el.classList.toggle("past", i < idx);
+        });
+        if (idx >= 0 && fnodes[idx]) {
+          fnodes[idx].scrollIntoView({ behavior: "smooth", block: "center" });
+        }
       }
     }
   }
+  window.__onPlaybackTickHook?.(cur, total, idx);
 }
 
 function updateBufferBar(deck) {
@@ -1255,6 +1384,7 @@ function updateTransportUI() {
   if ("mediaSession" in navigator) {
     navigator.mediaSession.playbackState = isPlaying ? "playing" : "paused";
   }
+  window.__onTransportStateChanged?.(isPlaying);
 }
 
 function updatePrefetchPill(state, text) {
@@ -1358,9 +1488,11 @@ function renderCurrentView() {
     case "liked": renderCollectionView("liked", "LM"); break;
     case "albums": renderLibraryGrid("albums", "Albums"); break;
     case "artists": renderLibraryGrid("artists", "Artists"); break;
+    case "recent": window.__renderRecentView ? window.__renderRecentView() : renderHomeView(); break;
     case "collection": renderCollectionView(appState.viewParam.kind, appState.viewParam.id); break;
     case "local": renderLocalTracksView(); break;
-    case "downloads": renderDownloadsView(); break;
+    case "downloads": window.__renderDownloadsEnhancedView ? window.__renderDownloadsEnhancedView() : renderDownloadsView(); break;
+    case "stats": window.__renderStatsView ? window.__renderStatsView() : renderHomeView(); break;
     case "settings": renderSettingsView(); break;
     default: renderNowPlayingView();
   }
@@ -1405,14 +1537,24 @@ function renderNowPlayingView() {
               <span id="lyric-offset-val" title="Bấm để đặt về 0.0s">${off >= 0 ? "+" : ""}${off.toFixed(1)}s</span>
               <button id="btn-off-plus">+</button>
             </div>` : ""}
+          <div class="bilingual-wrap">
+            <button class="chip-btn ${appState.lyricsBilingual !== "off" ? "active" : ""}" id="btn-lyric-bilingual" title="Dịch lời / Phiên âm song ngữ (Romaji / Pinyin / Tiếng Việt)">
+              🌐 ${appState.lyricsBilingual === "vi" ? "Tiếng Việt" : appState.lyricsBilingual === "roman" ? "Phiên âm" : appState.lyricsBilingual === "en" ? "English" : "Song ngữ"}
+            </button>
+            <div id="np-bilingual-pop" class="bilingual-pop" style="display:none"></div>
+          </div>
           <button class="chip-btn" id="btn-lyric-refresh" title="Xóa cache/ghi đè cũ & tìm lại lời tự động">↻ Tìm lại</button>
           <button class="chip-btn" id="btn-lyric-search-open" title="Tìm & chọn lời Synced thủ công từ LRCLib / NetEase">🔍 Tìm lời</button>
+          <button class="chip-btn" id="btn-focus-lyrics" title="Chế độ Focus toàn màn hình kiểu Apple Music (Phím F)">⤢ Focus</button>
         </div>
       </div>
       <div class="np-grid">
         <div class="np-art-col">
-          <div class="np-cover-box">
+          <div class="np-cover-box" id="np-cover-box">
             ${(tr.thumbnail || ytFallbackThumb(tr)) ? `<img id="np-cover-img" alt="" />` : `<svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" opacity="0.35"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>`}
+          </div>
+          <div class="np-viz-wrap" id="np-viz-wrap" style="${(appState.audioDsp?.visualizer === "off" || appState.audioDsp?.visualizer === "glow") ? "display:none" : ""}">
+            <canvas id="np-viz-canvas" class="np-viz-canvas" width="320" height="34"></canvas>
           </div>
           <div class="np-title">${esc(tr.title)}</div>
           <div class="np-artist">${esc(tr.artist)}</div>
@@ -1424,6 +1566,14 @@ function renderNowPlayingView() {
 
   const npImg = $("#np-cover-img");
   if (npImg) setImgWithFallback(npImg, tr);
+  $("#np-cover-box")?.addEventListener("contextmenu", (e) => {
+    window.__openTrackContextMenu?.(e, tr, { inNowPlaying: true });
+  });
+  $("#btn-focus-lyrics")?.addEventListener("click", () => window.__toggleFocusLyrics?.(true));
+  $("#btn-lyric-bilingual")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    window.__toggleBilingualMenu?.("#np-bilingual-pop");
+  });
 
   $$(".seg-btn[data-lmode]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -1616,8 +1766,17 @@ function renderLyricsPanel() {
       });
       return;
     }
-    box.innerHTML = ld.synced
-      .map((ln, i) => `<div class="lyric-line ${i === appState.activeLyricIdx ? "active" : i < appState.activeLyricIdx ? "past" : ""}" data-t="${ln.time}">${esc(ln.text || "♪")}</div>`)
+    const subs = appState.lyricsBilingual !== "off" ? (appState.lyricsSubLines || []) : [];
+    const loadingBanner = appState.lyricsBilingual !== "off" && appState.lyricsSubLoading
+      ? `<div class="plain-fallback-note">🌐 Đang dịch / phiên âm lời bài hát...</div>`
+      : "";
+    box.innerHTML = loadingBanner + ld.synced
+      .map((ln, i) => {
+        const sub = subs[i] && subs[i].trim() && subs[i].trim().toLowerCase() !== (ln.text || "").trim().toLowerCase()
+          ? `<span class="lyric-sub">${esc(subs[i])}</span>`
+          : "";
+        return `<div class="lyric-line ${i === appState.activeLyricIdx ? "active" : i < appState.activeLyricIdx ? "past" : ""}" data-t="${ln.time}">${esc(ln.text || "♪")}${sub}</div>`;
+      })
       .join("");
     $$("#np-lyrics-box .lyric-line").forEach((el) => {
       el.addEventListener("click", () => {
@@ -1680,7 +1839,15 @@ async function renderHomeView(forceRefresh = false) {
   }
   if (appState.view !== "home") return;
 
-  const sections = appState.homeSections || [];
+  const sections = [];
+  if (appState.recentTracks && appState.recentTracks.length > 0) {
+    sections.push({
+      title: "Nghe gần đây",
+      isRecent: true,
+      items: appState.recentTracks.slice(0, 20).map((t) => ({ kind: "track", ...t })),
+    });
+  }
+  sections.push(...(appState.homeSections || []));
   if (!sections.length) {
     stage.innerHTML = `<div class="empty-state"><h3>Không tải được trang Home</h3><button class="primary-btn" onclick="appState.homeSections=null;renderHomeView()">Thử lại</button></div>`;
     return;
@@ -1745,6 +1912,9 @@ async function renderHomeView(forceRefresh = false) {
     if (item?.kind === "track") {
       if (homeTrackIds.length < 4) homeTrackIds.push(item.id);
       attachHoverPrewarm(el, item.id);
+      el.addEventListener("contextmenu", (e) => {
+        window.__openTrackContextMenu?.(e, item, {});
+      });
     }
     el.addEventListener("click", () => {
       if (item.kind === "track") {
@@ -1865,12 +2035,24 @@ async function renderLibraryGrid(kind, title) {
     const data = await api(`/api/library/${kind}`);
     if (appState.view !== kind) return;
     const items = data.items || [];
+    const createBtnHtml = kind === "playlists"
+      ? `<button class="primary-btn" id="btn-create-playlist">+ Tạo Playlist</button>`
+      : "";
     if (!items.length) {
-      stage.innerHTML = `<div class="empty-state"><h3>Chưa có ${title} nào</h3><p>${data.authenticated ? "Thư viện hiện đang trống." : "Chưa tìm thấy phiên đăng nhập YouTube Music từ Spotube."}</p></div>`;
+      stage.innerHTML = `
+        <div class="view-header">
+          <div><h1 class="view-title">${title}</h1><p class="view-subtitle">${data.authenticated ? "Thư viện hiện đang trống." : "Chưa tìm thấy phiên đăng nhập YouTube Music."}</p></div>
+          ${createBtnHtml}
+        </div>
+        <div class="empty-state"><h3>Chưa có ${title} nào</h3><p>${kind === "playlists" ? "Bấm + Tạo Playlist để tạo danh sách phát mới (cục bộ hoặc đồng bộ YouTube Music)." : "Thư viện hiện đang trống."}</p></div>`;
+      $("#btn-create-playlist")?.addEventListener("click", () => window.__openCreatePlaylistModal?.());
       return;
     }
     stage.innerHTML = `
-      <div class="view-header"><div><h1 class="view-title">${title}</h1><p class="view-subtitle">${items.length} mục từ YouTube Music</p></div></div>
+      <div class="view-header">
+        <div><h1 class="view-title">${title}</h1><p class="view-subtitle">${items.length} mục${kind === "playlists" ? " (Local & YouTube Music)" : " từ YouTube Music"}</p></div>
+        ${createBtnHtml}
+      </div>
       <div class="media-shelf">${items.map((it, idx) => `
         <div class="media-tile" data-lidx="${idx}">
           <div class="tile-cover ${it.kind === "artist" ? "round" : ""}">
@@ -1878,8 +2060,9 @@ async function renderLibraryGrid(kind, title) {
             <button class="tile-play-fab"><svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg></button>
           </div>
           <div class="tile-title">${esc(it.title)}</div>
-          <div class="tile-sub">${esc(it.subtitle || "")}</div>
+          <div class="tile-sub">${kind === "playlists" ? `<span class="pl-badge ${it.isLocal ? "local" : "ytm"}" style="margin-right:5px">${it.isLocal ? "Local" : "YTM"}</span>` : ""}${esc(it.subtitle || "")}</div>
         </div>`).join("")}</div>`;
+    $("#btn-create-playlist")?.addEventListener("click", () => window.__openCreatePlaylistModal?.());
     $$(".media-tile").forEach((el) => {
       el.addEventListener("click", () => {
         const it = items[Number(el.dataset.lidx)];
@@ -1903,16 +2086,19 @@ async function renderCollectionView(kind, id) {
   try {
     const col = await api(endpoint);
     const tracks = col.tracks || [];
+    const isEditablePl = (kind === "playlist") && (col.isLocal || col.editable);
     stage.innerHTML = `
       <div class="collection-hero">
         ${col.thumbnail ? `<img class="collection-cover" src="${esc(col.thumbnail)}" alt="" />` : `<div class="collection-cover"></div>`}
         <div class="collection-info">
-          <div class="nav-section-label" style="padding:0 0 6px">${esc(kind.toUpperCase())}</div>
+          <div class="nav-section-label" style="padding:0 0 6px">${esc(col.isLocal ? "LOCAL PLAYLIST" : kind.toUpperCase())}</div>
           <h1>${esc(col.title)}</h1>
           <div class="view-subtitle">${esc(col.subtitle || `${tracks.length} tracks`)}</div>
-          <div class="collection-actions">
+          <div class="collection-actions" style="flex-wrap:wrap">
             <button class="primary-btn" id="btn-col-play">▶ Phát tất cả</button>
             <button class="secondary-btn" id="btn-col-shuffle">Trộn bài</button>
+            ${tracks.some((t) => t.source !== "local") ? `<button class="secondary-btn" id="btn-col-dl-all" title="Tải toàn bộ bài hát kèm tag tên/ca sĩ & bìa album">⬇ Tải cả danh sách</button>` : ""}
+            ${isEditablePl ? `<button class="secondary-btn" id="btn-col-edit">✎ Sửa</button><button class="danger-btn" id="btn-col-del">Xóa Playlist</button>` : ""}
           </div>
         </div>
       </div>
@@ -1925,7 +2111,24 @@ async function renderCollectionView(kind, id) {
       appState.shuffle = true;
       playTracksList(tracks, Math.floor(Math.random() * Math.max(1, tracks.length)));
     });
-    renderTrackTable($("#col-tracks"), tracks);
+    $("#btn-col-dl-all")?.addEventListener("click", () => {
+      window.__startBatchDownload?.(col.title || "Playlist", tracks);
+    });
+    $("#btn-col-edit")?.addEventListener("click", () => {
+      window.__openEditPlaylistModal?.(col);
+    });
+    $("#btn-col-del")?.addEventListener("click", async () => {
+      try {
+        await api(`/api/playlists/${encodeURIComponent(col.id)}`, { method: "DELETE" });
+        toast(`Đã xóa playlist "${col.title}"`);
+        navigate("playlists");
+      } catch {
+        toast("Không xóa được playlist");
+      }
+    });
+    renderTrackTable($("#col-tracks"), tracks, {
+      playlistId: isEditablePl ? col.id : null,
+    });
   } catch {
     stage.innerHTML = `<div class="empty-state">Không tải được danh sách bài hát.</div>`;
   }
@@ -2205,7 +2408,25 @@ function renderSettingsView() {
       </div>
 
       <div class="setting-panel">
-        <h3>Playback & Instant Auto-Next</h3>
+        <h3>Audio Pro, Crossfade &amp; Visualizer</h3>
+        <div class="setting-row">
+          <div>
+            <div><strong>Audio Studio (10-Band EQ, Crossfade, Reverb)</strong></div>
+            <div class="setting-desc">Crossfade ${appState.audioDsp.crossfadeSec || 0}s • Preset ${esc((window.EQ_PRESETS?.[appState.audioDsp.eqPreset]?.name) || "Flat")} • Normalize ${appState.audioDsp.normalize ? "Bật" : "Tắt"} • ${Number(appState.audioDsp.speed || 1).toFixed(2)}x</div>
+          </div>
+          <button class="primary-btn" id="btn-open-dsp-settings">Mở Audio Studio</button>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div><strong>Audio Visualizer theo nhịp bass</strong></div>
+            <div class="setting-desc">Quầng sáng &amp; thanh sóng mảnh ở Now Playing / Focus Lyrics</div>
+          </div>
+          <div class="segmented">
+            ${[["both", "Cả hai"], ["glow", "Quầng sáng"], ["bars", "Sóng"], ["off", "Tắt"]].map(([k, lbl]) =>
+              `<button class="seg-btn ${appState.audioDsp.visualizer === k ? "active" : ""}" data-viz="${k}">${lbl}</button>`
+            ).join("")}
+          </div>
+        </div>
         <div class="setting-row">
           <div>
             <div><strong>Endless Playback (Auto-Radio)</strong></div>
@@ -2216,12 +2437,44 @@ function renderSettingsView() {
         <div class="setting-row">
           <div>
             <div><strong>Số bài tải trước (Prefetch Ahead)</strong></div>
-            <div class="setting-desc">Tải sẵn vào ổ đĩa & nạp trước Deck 2 để chuyển bài 0 giây</div>
+            <div class="setting-desc">Tải sẵn vào ổ đĩa &amp; nạp trước Deck 2 để chuyển bài 0 giây</div>
           </div>
           <div class="segmented">
             ${[1, 2, 3].map((n) => `<button class="seg-btn ${appState.prefetchCount === n ? "active" : ""}" data-pf="${n}">${n} bài</button>`).join("")}
           </div>
         </div>
+      </div>
+
+      <div class="setting-panel">
+        <h3>Desktop Windows, Offline &amp; Discord RPC</h3>
+        <div class="setting-row">
+          <div>
+            <div><strong>Thu xuống khay hệ thống (System Tray) khi bấm X</strong></div>
+            <div class="setting-desc">Giữ nhạc chạy ngầm ở góc taskbar thay vì tắt hẳn ứng dụng</div>
+          </div>
+          <label class="switch"><input id="set-close-tray" type="checkbox" ${appState.desktop.closeToTray !== false ? "checked" : ""} /><span class="switch-slider"></span></label>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div><strong>Chế độ Offline thông minh</strong></div>
+            <div class="setting-desc">Ưu tiên phát nhạc đã cache / đã tải, tự bỏ qua bài cần mạng</div>
+          </div>
+          <label class="switch"><input id="set-offline-mode" type="checkbox" ${appState.desktop.offlineMode ? "checked" : ""} /><span class="switch-slider"></span></label>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div><strong>Discord Rich Presence</strong> <span class="badge-mini ${appState.discordStatus?.connected ? "ready" : "idle"}" id="discord-status-badge">${appState.discordStatus?.connected ? "Đã kết nối" : "Chưa kết nối"}</span></div>
+            <div class="setting-desc">Hiển thị bài đang nghe + thanh thời gian trực tiếp trên Discord Desktop (IPC thuần)</div>
+          </div>
+          <label class="switch"><input id="set-discord-rpc" type="checkbox" ${appState.desktop.discordRpc !== false ? "checked" : ""} /><span class="switch-slider"></span></label>
+        </div>
+        <details style="margin-top:2px">
+          <summary class="setting-desc" style="cursor:pointer">Tùy chỉnh Discord Application ID (không bắt buộc)</summary>
+          <div style="display:flex;gap:8px;margin-top:8px">
+            <input id="inp-discord-appid" class="modal-input" style="flex:1;height:34px" value="${esc(appState.desktop.discordClientId || "")}" placeholder="Mặc định Spotube (để trống nếu không đổi)" />
+            <button class="secondary-btn" id="btn-save-discord-id" style="padding:6px 12px">Lưu</button>
+          </div>
+        </details>
       </div>
 
       <div class="setting-panel">
@@ -2259,7 +2512,9 @@ function renderSettingsView() {
           <span>Ctrl + ← : Bài trước</span>
           <span>← / → : Tua ±5s</span>
           <span>L : Now Playing / Lyrics</span>
+          <span>F : Focus Lyrics</span>
           <span>Q : Mở Hàng đợi</span>
+          <span>Ctrl + M : Mini-Player</span>
           <span>Ctrl + K : Tìm kiếm</span>
           <span>F11 : Toàn màn hình</span>
         </div>
@@ -2342,6 +2597,63 @@ function renderSettingsView() {
       toast("Lưu Cookie thất bại");
     }
   });
+
+  $("#btn-open-dsp-settings")?.addEventListener("click", () => window.__openDspModal?.());
+  $$(".seg-btn[data-viz]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      player.applyDspConfig({ visualizer: btn.dataset.viz });
+      $$(".seg-btn[data-viz]").forEach((b) => b.classList.toggle("active", b === btn));
+      scheduleSaveState();
+    });
+  });
+  $("#set-close-tray")?.addEventListener("change", (e) => {
+    appState.desktop.closeToTray = e.target.checked;
+    scheduleSaveState();
+    toast(e.target.checked ? "Bấm X sẽ thu gọn xuống khay hệ thống" : "Bấm X sẽ thoát hẳn ứng dụng");
+  });
+  $("#set-offline-mode")?.addEventListener("change", (e) => {
+    window.__setOfflineMode?.(e.target.checked);
+  });
+  $("#set-discord-rpc")?.addEventListener("change", async (e) => {
+    appState.desktop.discordRpc = e.target.checked;
+    scheduleSaveState();
+    try {
+      const r = await api("/api/discord/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: e.target.checked }),
+      });
+      appState.discordStatus = r.status || appState.discordStatus;
+      const bd = $("#discord-status-badge");
+      if (bd) {
+        bd.textContent = appState.discordStatus.connected ? "Đã kết nối" : "Chưa kết nối";
+        bd.className = `badge-mini ${appState.discordStatus.connected ? "ready" : "idle"}`;
+      }
+      if (e.target.checked) window.__syncDiscordPresence?.();
+    } catch {}
+  });
+  $("#btn-save-discord-id")?.addEventListener("click", async () => {
+    const cid = ($("#inp-discord-appid")?.value || "").trim();
+    appState.desktop.discordClientId = cid;
+    scheduleSaveState();
+    try {
+      const r = await api("/api/discord/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ clientId: cid }),
+      });
+      appState.discordStatus = r.status || appState.discordStatus;
+      toast("Đã cập nhật Discord Application ID");
+    } catch {}
+  });
+  api("/api/discord/status").then((st) => {
+    appState.discordStatus = st;
+    const bd = $("#discord-status-badge");
+    if (bd) {
+      bd.textContent = st.connected ? "Đã kết nối" : (st.enabled ? "Discord chưa mở" : "Đang tắt");
+      bd.className = `badge-mini ${st.connected ? "ready" : "idle"}`;
+    }
+  }).catch(() => {});
 
   $("#set-endless").addEventListener("change", (e) => {
     appState.endlessPlayback = e.target.checked;
@@ -2499,6 +2811,9 @@ function renderTrackTable(container, tracks, opts = {}) {
     const idx = Number(row.dataset.tidx);
     const tr = tracks[idx];
     attachHoverPrewarm(row, tr.id);
+    row.addEventListener("contextmenu", (e) => {
+      window.__openTrackContextMenu?.(e, tr, { playlistId: opts.playlistId || null });
+    });
     row.addEventListener("click", (e) => {
       if (e.target.closest(".btn-tr-next")) {
         e.stopPropagation();
@@ -2554,7 +2869,7 @@ function renderQueueIfOpen() {
   }
 
   if (upNext.length) {
-    html += `<div class="queue-label">Up Next (${appState.queue.length - appState.currentIndex - 1})</div>`;
+    html += `<div class="queue-label">Up Next (${appState.queue.length - appState.currentIndex - 1}) • Kéo thả để sắp xếp</div>`;
     html += upNext.map((tr, off) => {
       const realIdx = appState.currentIndex + 1 + off;
       const st = tr.source === "local" ? "ready" : (appState.prefetchStatuses[tr.id] || "idle");
@@ -2562,7 +2877,8 @@ function renderQueueIfOpen() {
         ? `<span class="badge-mini ${st === "ready" ? "ready" : st === "caching" || st === "queued" ? "caching" : "idle"}">${st === "ready" ? "0ms" : st === "caching" || st === "queued" ? "..." : ""}</span>`
         : "";
       return `
-        <div class="q-item" data-qidx="${realIdx}">
+        <div class="q-item" draggable="true" data-qidx="${realIdx}">
+          <span class="q-drag-handle" title="Kéo thả để đổi thứ tự">⋮⋮</span>
           <img src="${esc(tr.thumbnail || "")}" loading="lazy" alt="" />
           <div class="q-info">
             <div class="q-title">${esc(tr.title)}</div>
@@ -2574,19 +2890,65 @@ function renderQueueIfOpen() {
   }
 
   list.innerHTML = html;
+  let dragFromIdx = -1;
   list.querySelectorAll(".q-item").forEach((el) => {
+    const qIdx = Number(el.dataset.qidx);
+    const tr = appState.queue[qIdx];
+    el.addEventListener("contextmenu", (e) => {
+      if (tr) window.__openTrackContextMenu?.(e, tr, { queueIndex: qIdx });
+    });
+    if (el.getAttribute("draggable") === "true") {
+      el.addEventListener("dragstart", (e) => {
+        dragFromIdx = qIdx;
+        el.classList.add("dragging");
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", String(qIdx));
+      });
+      el.addEventListener("dragend", () => {
+        el.classList.remove("dragging");
+        list.querySelectorAll(".q-item").forEach((x) => x.classList.remove("drag-over-top", "drag-over-bottom"));
+        dragFromIdx = -1;
+      });
+      el.addEventListener("dragover", (e) => {
+        if (dragFromIdx === -1 || dragFromIdx === qIdx) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "move";
+        const rect = el.getBoundingClientRect();
+        const isTop = e.clientY < rect.top + rect.height / 2;
+        el.classList.toggle("drag-over-top", isTop);
+        el.classList.toggle("drag-over-bottom", !isTop);
+      });
+      el.addEventListener("dragleave", () => {
+        el.classList.remove("drag-over-top", "drag-over-bottom");
+      });
+      el.addEventListener("drop", (e) => {
+        e.preventDefault();
+        if (dragFromIdx === -1 || dragFromIdx === qIdx) return;
+        const rect = el.getBoundingClientRect();
+        const isTop = e.clientY < rect.top + rect.height / 2;
+        const [moved] = appState.queue.splice(dragFromIdx, 1);
+        let insertAt = qIdx > dragFromIdx ? qIdx - 1 : qIdx;
+        if (!isTop) insertAt += 1;
+        insertAt = Math.max(appState.currentIndex + 1, Math.min(appState.queue.length, insertAt));
+        appState.queue.splice(insertAt, 0, moved);
+        player.standbyTrackId = null;
+        scheduleSaveState();
+        renderQueueIfOpen();
+        player.triggerUpcomingPrefetch();
+      });
+    }
     el.addEventListener("click", (e) => {
       const rmBtn = e.target.closest(".q-rm");
       if (rmBtn) {
         e.stopPropagation();
         const rIdx = Number(rmBtn.dataset.rm);
         appState.queue.splice(rIdx, 1);
+        player.standbyTrackId = null;
         scheduleSaveState();
         renderQueueIfOpen();
         player.triggerUpcomingPrefetch();
         return;
       }
-      const qIdx = Number(el.dataset.qidx);
       player.loadAndPlay(qIdx, { autoplay: true });
     });
   });
@@ -2594,14 +2956,20 @@ function renderQueueIfOpen() {
 
 async function triggerDownload(track) {
   if (!track || track.source === "local") return;
-  toast(`Đang tải về: ${track.title}...`);
+  toast(`Đang tải về (kèm tag & bìa): ${track.title}...`);
   try {
     const res = await api("/api/download", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: track.id, title: track.title, artist: track.artist }),
+      body: JSON.stringify({
+        id: track.id,
+        title: track.title,
+        artist: track.artist,
+        album: track.album || "",
+        thumbnail: track.thumbnail || "",
+      }),
     });
-    toast(`Đã lưu: ${res.filename}`);
+    toast(`Đã lưu kèm tag/cover: ${res.filename}`);
   } catch {
     toast(`Tải thất bại: ${track.title}`);
   }
@@ -2748,11 +3116,22 @@ function bindEvents() {
       return;
     }
     if (tag === "INPUT" || tag === "TEXTAREA") return;
+    if (e.key === "Escape") {
+      if (appState.focusLyricsOpen) { window.__toggleFocusLyrics?.(false); return; }
+      window.__closeAllPopups?.();
+      return;
+    }
+    if (e.ctrlKey && e.key.toLowerCase() === "m") {
+      e.preventDefault();
+      window.__toggleMiniPlayer?.();
+      return;
+    }
     if (e.code === "Space") { e.preventDefault(); player.togglePlay(); }
     else if (e.ctrlKey && e.key === "ArrowRight") { e.preventDefault(); player.next(true); }
     else if (e.ctrlKey && e.key === "ArrowLeft") { e.preventDefault(); player.prev(); }
     else if (e.key === "ArrowRight") { e.preventDefault(); player.seekTo((player.active.currentTime || 0) + 5); }
     else if (e.key === "ArrowLeft") { e.preventDefault(); player.seekTo((player.active.currentTime || 0) - 5); }
+    else if (e.key.toLowerCase() === "f") { window.__toggleFocusLyrics?.(); }
     else if (e.key.toLowerCase() === "m") { $("#btn-mute").click(); }
     else if (e.key.toLowerCase() === "q") { $("#btn-queue").click(); }
     else if (e.key.toLowerCase() === "l") { $("#btn-lyrics-view").click(); }
@@ -2777,6 +3156,14 @@ async function boot() {
     if (st.themeCustom && typeof st.themeCustom === "object") {
       appState.themeCustom = { ...appState.themeCustom, ...st.themeCustom };
     }
+    if (st.audioDsp && typeof st.audioDsp === "object") {
+      appState.audioDsp = { ...appState.audioDsp, ...st.audioDsp };
+    }
+    if (st.desktop && typeof st.desktop === "object") {
+      appState.desktop = { ...appState.desktop, ...st.desktop };
+    }
+    appState.lyricsBilingual = st.lyricsBilingual || "off";
+    appState.recentTracks = Array.isArray(st.recentTracks) ? st.recentTracks : [];
     applyTheme(st.theme || "obsidian", false);
     if ((st.theme || "").startsWith("anime:")) {
       loadAnimeThemesManifest().catch(() => {});
@@ -2787,6 +3174,8 @@ async function boot() {
 
     $("#volume-slider").value = appState.muted ? 0 : Math.round(appState.volume * 100);
     player.applyVolume();
+    player.applyDspConfig(appState.audioDsp);
+    window.__setOfflineMode?.(!!appState.desktop.offlineMode, false);
     updateTransportUI();
     updateAccountUI();
 

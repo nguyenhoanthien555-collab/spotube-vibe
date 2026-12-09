@@ -73,8 +73,9 @@ sys.path.insert(0, str(ROOT_DIR))
 try:
     import uvicorn  # noqa: E402
     import webview  # noqa: E402
-    from backend.server import DOWNLOADS_DIR, app as fastapi_app, state_store, ytm_service  # noqa: E402
+    from backend.server import DOWNLOADS_DIR, app as fastapi_app, discord_rpc, state_store, ytm_service  # noqa: E402
     from backend.spotube_sync import clear_ytmusic_cookies, save_ytmusic_cookies  # noqa: E402
+    from backend.tray_service import TrayService  # noqa: E402
     _log("BOOT: imports complete")
 except Exception:
     _log("BOOT IMPORT CRASH:\n" + traceback.format_exc())
@@ -229,10 +230,16 @@ class DesktopBridge:
 
     def __init__(self) -> None:
         self._window: webview.Window | None = None
+        self._tray: TrayService | None = None
         self._maximized = False
+        self._mini_mode = False
+        self._saved_geom: tuple[int, int, int, int] | None = None
+        self._force_quit = False
+        self._tray_notified = False
 
-    def bind(self, window: webview.Window) -> None:
+    def bind(self, window: webview.Window, tray: TrayService | None = None) -> None:
         self._window = window
+        self._tray = tray
 
     def minimize(self) -> None:
         if self._window:
@@ -257,8 +264,166 @@ class DesktopBridge:
         if self._window:
             self._window.destroy()
 
+    def quit_app(self) -> None:
+        self._force_quit = True
+        try:
+            discord_rpc.shutdown()
+        except Exception:
+            pass
+        try:
+            if self._tray:
+                self._tray.stop()
+        except Exception:
+            pass
+        if self._window:
+            try:
+                self._window.destroy()
+            except Exception:
+                pass
+
+    def hide_to_tray(self) -> dict:
+        if not self._window:
+            return {"ok": False}
+        try:
+            self._window.hide()
+            if self._tray and not self._tray_notified:
+                self._tray_notified = True
+                self._tray.show_balloon("Spotube Vibe", "Ứng dụng đang chạy ngầm ở khay hệ thống. Nhấn icon để mở lại.")
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def restore_from_tray(self) -> dict:
+        if not self._window:
+            return {"ok": False}
+        try:
+            self._window.show()
+            try:
+                self._window.restore()
+            except Exception:
+                pass
+            if sys.platform == "win32":
+                hwnd = _find_own_window("Spotube")
+                if hwnd:
+                    ctypes.windll.user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                    ctypes.windll.user32.SetForegroundWindow(hwnd)
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def update_tray_track(self, title: str = "", artist: str = "", playing: bool = False) -> None:
+        if self._tray:
+            self._tray.update_state(title=title, artist=artist, playing=playing, mini=self._mini_mode)
+
+    def set_mini_player(self, enabled: bool) -> dict:
+        """Toggle compact Always-on-Top Mini-Player mode using WinForms / PyWebView natively."""
+        if not self._window:
+            return {"ok": False, "mini": False}
+        target = bool(enabled)
+        if target == self._mini_mode:
+            return {"ok": True, "mini": self._mini_mode}
+
+        try:
+            if target:
+                try:
+                    self._saved_geom = (
+                        int(self._window.x),
+                        int(self._window.y),
+                        max(960, int(self._window.width)),
+                        max(620, int(self._window.height)),
+                    )
+                except Exception:
+                    self._saved_geom = (120, 80, 1340, 840)
+
+                mini_w, mini_h = 430, 168
+                self._apply_winforms_geom(mini_w, mini_h, min_w=340, min_h=130, on_top=True, dock_bottom_right=True)
+                self._mini_mode = True
+            else:
+                x, y, w, h = self._saved_geom or (120, 80, 1340, 840)
+                self._apply_winforms_geom(w, h, min_w=960, min_h=620, on_top=False, pos=(x, y))
+                self._mini_mode = False
+
+            if self._tray:
+                self._tray.update_state(mini=self._mini_mode)
+            return {"ok": True, "mini": self._mini_mode}
+        except Exception as exc:
+            _log(f"MINI_PLAYER ERROR: {exc}")
+            return {"ok": False, "mini": self._mini_mode, "error": str(exc)}
+
+    def _apply_winforms_geom(
+        self,
+        width: int,
+        height: int,
+        min_w: int,
+        min_h: int,
+        on_top: bool,
+        pos: tuple[int, int] | None = None,
+        dock_bottom_right: bool = False,
+    ) -> None:
+        if not self._window:
+            return
+        if sys.platform == "win32":
+            try:
+                import webview.platforms.winforms as wf
+
+                form = wf.BrowserView.instances.get(self._window.uid)
+                if form is not None:
+                    def _update_form():
+                        try:
+                            if form.WindowState != wf.WinForms.FormWindowState.Normal:
+                                form.WindowState = wf.WinForms.FormWindowState.Normal
+                            scale = getattr(form, "_scale", 1.0) or 1.0
+                            form.MinimumSize = wf.Size(int(min_w * scale), int(min_h * scale))
+                            form.TopMost = bool(on_top)
+                            pw, ph = int(width * scale), int(height * scale)
+                            if dock_bottom_right:
+                                wa = wf.WinForms.Screen.FromControl(form).WorkingArea
+                                nx = max(wa.Left + 12, wa.Right - pw - 20)
+                                ny = max(wa.Top + 12, wa.Bottom - ph - 20)
+                            elif pos is not None:
+                                nx, ny = int(pos[0]), int(pos[1])
+                            else:
+                                nx, ny = form.Location.X, form.Location.Y
+                            form.Size = wf.Size(pw, ph)
+                            form.Location = wf.Point(nx, ny)
+                        except Exception as inner_exc:
+                            _log(f"WINFORMS GEOM INNER ERR: {inner_exc}")
+                        return wf.Type
+
+                    form.Invoke(wf.Func[wf.Type](_update_form))
+                    return
+            except Exception as exc:
+                _log(f"WINFORMS GEOM FALLBACK: {exc}")
+
+        # Portable fallback via public pywebview methods
+        try:
+            self._window.on_top = bool(on_top)
+        except Exception:
+            pass
+        try:
+            self._window.resize(width, height)
+            if pos is not None:
+                self._window.move(pos[0], pos[1])
+        except Exception:
+            pass
+
+    def open_external_url(self, url: str) -> dict:
+        if not url or not str(url).startswith(("http://", "https://")):
+            return {"ok": False}
+        try:
+            if sys.platform == "win32":
+                os.startfile(str(url))
+            else:
+                import webbrowser
+
+                webbrowser.open(str(url))
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
     def restart_app(self) -> None:
         """Spawn a fresh Spotube instance after a 1s delay and exit current process."""
+        self._force_quit = True
         exe_path = ROOT_DIR / "Spotube.exe"
         if sys.platform == "win32":
             if exe_path.exists():
@@ -266,8 +431,7 @@ class DesktopBridge:
             else:
                 cmd = f'ping -n 2 127.0.0.1 >nul && start "" "{sys.executable}" "{ROOT_DIR / "main.py"}"'
             subprocess.Popen(["cmd", "/c", cmd], creationflags=0x08000000)
-        if self._window:
-            self._window.destroy()
+        self.quit_app()
 
     def open_downloads_folder(self) -> None:
         DOWNLOADS_DIR.mkdir(parents=True, exist_ok=True)
@@ -422,8 +586,6 @@ def _bring_existing_to_front(window_title: str) -> bool:
         @ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
         def _cb(hwnd, _lparam):
             nonlocal target_hwnd
-            if not user32.IsWindowVisible(hwnd):
-                return 1
             n = user32.GetWindowTextLengthW(hwnd)
             if n <= 0:
                 return 1
@@ -442,6 +604,7 @@ def _bring_existing_to_front(window_title: str) -> bool:
 
         user32.EnumWindows(_cb, 0)
         if target_hwnd:
+            user32.ShowWindow(target_hwnd, 5)  # SW_SHOW (restores if hidden in System Tray!)
             user32.ShowWindow(target_hwnd, 9)  # SW_RESTORE
             user32.SetForegroundWindow(target_hwnd)
             return True
@@ -503,25 +666,63 @@ def main() -> None:
             background_color="#0B0B0D",
             js_api=bridge,
         )
-        bridge.bind(window)
-        window.events.shown += lambda: _log("BOOT: window SHOWN on screen")
-        window.events.loaded += lambda: _log("BOOT: UI loaded")
-
         ico_path = ROOT_DIR / "assets" / "spotube_vibe.ico"
         if not ico_path.exists():
             ico_path = ROOT_DIR / "assets" / "spotube.ico"
+
+        def _dispatch_tray_js(action: str) -> None:
+            try:
+                window.evaluate_js(f"window.__spotubeTrayAction && window.__spotubeTrayAction({action!r});")
+            except Exception:
+                pass
+
+        tray = TrayService(
+            ico_path=ico_path,
+            on_restore=lambda: bridge.restore_from_tray(),
+            on_play_pause=lambda: _dispatch_tray_js("toggle_play"),
+            on_next=lambda: _dispatch_tray_js("next"),
+            on_prev=lambda: _dispatch_tray_js("prev"),
+            on_toggle_mini=lambda: (bridge.restore_from_tray(), _dispatch_tray_js("toggle_mini")),
+            on_quit=lambda: bridge.quit_app(),
+        )
+        bridge.bind(window, tray=tray)
+
+        def _on_window_closing():
+            if bridge._force_quit:
+                return True
+            desk = (state_store.get().get("desktop") or {})
+            if desk.get("closeToTray", True):
+                bridge.hide_to_tray()
+                return False
+            return True
+
+        window.events.closing += _on_window_closing
+        window.events.shown += lambda: _log("BOOT: window SHOWN on screen")
+        window.events.loaded += lambda: _log("BOOT: UI loaded")
+
+        tray.start()
         threading.Thread(target=style_windows_native_chrome, args=("Spotube", ico_path), daemon=True).start()
 
         wv_storage = ROOT_DIR / "data" / "webview_profile"
         wv_storage.mkdir(parents=True, exist_ok=True)
         _log("BOOT: calling webview.start(gui='edgechromium')")
-        webview.start(
-            gui="edgechromium",
-            private_mode=False,
-            storage_path=str(wv_storage),
-            icon=str(ico_path) if ico_path.exists() else None,
-            debug=False,
-        )
+        try:
+            webview.start(
+                gui="edgechromium",
+                private_mode=False,
+                storage_path=str(wv_storage),
+                icon=str(ico_path) if ico_path.exists() else None,
+                debug=False,
+            )
+        finally:
+            try:
+                tray.stop()
+            except Exception:
+                pass
+            try:
+                discord_rpc.shutdown()
+            except Exception:
+                pass
         _log("BOOT: webview.start exited normally")
     except Exception:
         tb = traceback.format_exc()

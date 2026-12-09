@@ -78,7 +78,7 @@ def normalize_track(item: dict[str, Any], fallback_thumb: str = "", fallback_alb
     thumb = _pick_thumb(item.get("thumbnails") or item.get("thumbnail")) or fallback_thumb
     if not thumb and vid:
         thumb = f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
-    return {
+    out = {
         "id": vid,
         "title": item.get("title", "Unknown Track"),
         "artist": ", ".join(artists) if artists else "Unknown Artist",
@@ -87,6 +87,9 @@ def normalize_track(item: dict[str, Any], fallback_thumb: str = "", fallback_alb
         "thumbnail": thumb,
         "source": "ytm",
     }
+    if item.get("setVideoId"):
+        out["setVideoId"] = str(item["setVideoId"])
+    return out
 
 
 _NOISE_TAIL_RE = re.compile(
@@ -662,9 +665,12 @@ class YTMService:
             return {
                 "id": pid,
                 "title": (data or {}).get("title", "Playlist"),
+                "description": (data or {}).get("description") or "",
                 "subtitle": " • ".join(filter(None, [author_name, f"{len(tracks)} tracks"])),
                 "thumbnail": thumb,
                 "tracks": tracks,
+                "editable": bool((data or {}).get("owned")),
+                "isLocal": False,
             }
 
         return self._cached(f"pl:{pid}", 180, _fetch)
@@ -867,3 +873,82 @@ class YTMService:
             return True
         except Exception:
             return False
+
+    def create_playlist(self, title: str, description: str = "", privacy: str = "PRIVATE") -> dict[str, Any]:
+        if not self._authenticated or not self._ytm_auth:
+            return {"ok": False, "error": "Chưa đăng nhập YouTube Music"}
+        try:
+            priv = privacy if privacy in ("PRIVATE", "PUBLIC", "UNLISTED") else "PRIVATE"
+            res = self._ytm_auth.create_playlist(title.strip(), description.strip(), privacy_status=priv)
+            pid = res if isinstance(res, str) else str((res or {}).get("playlistId") or "")
+            if not pid:
+                return {"ok": False, "error": "Không tạo được playlist trên YouTube Music"}
+            with self._lock:
+                self._cache.pop("lib_playlists", None)
+            return {"ok": True, "id": pid, "title": title.strip(), "isLocal": False}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def edit_playlist(self, playlist_id: str, title: str | None = None, description: str | None = None) -> dict[str, Any]:
+        if not self._authenticated or not self._ytm_auth:
+            return {"ok": False, "error": "Chưa đăng nhập YouTube Music"}
+        try:
+            pid = re.sub(r"^VL", "", playlist_id)
+            self._ytm_auth.edit_playlist(pid, title=title, description=description)
+            with self._lock:
+                self._cache.pop("lib_playlists", None)
+                self._cache.pop(f"pl:{pid}", None)
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def delete_playlist(self, playlist_id: str) -> dict[str, Any]:
+        if not self._authenticated or not self._ytm_auth:
+            return {"ok": False, "error": "Chưa đăng nhập YouTube Music"}
+        try:
+            pid = re.sub(r"^VL", "", playlist_id)
+            self._ytm_auth.delete_playlist(pid)
+            with self._lock:
+                self._cache.pop("lib_playlists", None)
+                self._cache.pop(f"pl:{pid}", None)
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def add_playlist_items(self, playlist_id: str, video_ids: list[str]) -> dict[str, Any]:
+        if not self._authenticated or not self._ytm_auth:
+            return {"ok": False, "error": "Chưa đăng nhập YouTube Music"}
+        try:
+            pid = re.sub(r"^VL", "", playlist_id)
+            clean_ids = [v for v in video_ids if v and not v.startswith("local::")]
+            if not clean_ids:
+                return {"ok": False, "error": "Bài nhạc cục bộ không thể đồng bộ lên YouTube Music"}
+            res = self._ytm_auth.add_playlist_items(pid, clean_ids, duplicates=False)
+            with self._lock:
+                self._cache.pop("lib_playlists", None)
+                self._cache.pop(f"pl:{pid}", None)
+            return {"ok": True, "result": res if isinstance(res, dict) else {"status": str(res)}}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def remove_playlist_items(self, playlist_id: str, video_id: str, set_video_id: str = "") -> dict[str, Any]:
+        if not self._authenticated or not self._ytm_auth:
+            return {"ok": False, "error": "Chưa đăng nhập YouTube Music"}
+        try:
+            pid = re.sub(r"^VL", "", playlist_id)
+            svid = set_video_id
+            if not svid:
+                pl = self._ytm_auth.get_playlist(pid, limit=200)
+                for it in (pl or {}).get("tracks") or []:
+                    if it.get("videoId") == video_id and it.get("setVideoId"):
+                        svid = str(it["setVideoId"])
+                        break
+            if not svid:
+                return {"ok": False, "error": "Không tìm thấy bài trong playlist YouTube Music"}
+            self._ytm_auth.remove_playlist_items(pid, [{"videoId": video_id, "setVideoId": svid}])
+            with self._lock:
+                self._cache.pop("lib_playlists", None)
+                self._cache.pop(f"pl:{pid}", None)
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
