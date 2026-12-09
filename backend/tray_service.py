@@ -139,7 +139,7 @@ class TrayService:
         self._on_quit = on_quit
         self._hwnd: int = 0
         self._hicon: int = 0
-        self._tooltip = "Spotube Vibe"
+        self._tooltip = "Sora"
         self._playing = False
         self._mini = False
         self._started = False
@@ -150,7 +150,7 @@ class TrayService:
         if sys.platform != "win32" or self._started:
             return
         self._started = True
-        self._thread = threading.Thread(target=self._run_loop, daemon=True, name="spotube-tray")
+        self._thread = threading.Thread(target=self._run_loop, daemon=True, name="sora-tray")
         self._thread.start()
 
     def update_state(self, title: str = "", artist: str = "", playing: bool = False, mini: bool | None = None) -> None:
@@ -159,9 +159,9 @@ class TrayService:
             self._mini = bool(mini)
         if title:
             tip = f"{title} — {artist}" if artist else title
-            self._tooltip = f"Spotube • {tip}"[:126]
+            self._tooltip = f"Sora • {tip}"[:126]
         else:
-            self._tooltip = "Spotube Vibe"
+            self._tooltip = "Sora"
         if sys.platform == "win32" and self._hwnd:
             try:
                 nid = NOTIFYICONDATAW()
@@ -215,7 +215,7 @@ class TrayService:
         try:
             play_label = "Tạm dừng" if self._playing else "Phát nhạc"
             mini_label = "Thoát Mini-Player" if self._mini else "Bật Mini-Player nổi"
-            user32.AppendMenuW(hmenu, MF_STRING, ID_RESTORE, "Mở Spotube")
+            user32.AppendMenuW(hmenu, MF_STRING, ID_RESTORE, "Mở Sora")
             user32.AppendMenuW(hmenu, MF_SEPARATOR, 0, None)
             user32.AppendMenuW(hmenu, MF_STRING, ID_PLAY_PAUSE, play_label)
             user32.AppendMenuW(hmenu, MF_STRING, ID_NEXT, "Bài tiếp theo")
@@ -223,7 +223,7 @@ class TrayService:
             user32.AppendMenuW(hmenu, MF_SEPARATOR, 0, None)
             user32.AppendMenuW(hmenu, MF_STRING, ID_MINI, mini_label)
             user32.AppendMenuW(hmenu, MF_SEPARATOR, 0, None)
-            user32.AppendMenuW(hmenu, MF_STRING, ID_QUIT, "Thoát hẳn Spotube")
+            user32.AppendMenuW(hmenu, MF_STRING, ID_QUIT, "Thoát hẳn Sora")
 
             pt = wintypes.POINT()
             user32.GetCursorPos(ctypes.byref(pt))
@@ -235,7 +235,7 @@ class TrayService:
 
     def _run_loop(self) -> None:
         hinst = kernel32.GetModuleHandleW(None)
-        class_name = f"SpotubeTrayWnd_{threading.get_ident()}"
+        class_name = f"SoraTrayWnd_{threading.get_ident()}"
 
         def _wndproc(hwnd, msg, wparam, lparam):
             if msg == WM_TRAYICON:
@@ -273,7 +273,7 @@ class TrayService:
         wc.lpszClassName = class_name
         user32.RegisterClassW(ctypes.byref(wc))
 
-        hwnd = user32.CreateWindowExW(0, class_name, "SpotubeTray", 0, 0, 0, 0, 0, None, None, hinst, None)
+        hwnd = user32.CreateWindowExW(0, class_name, "SoraTray", 0, 0, 0, 0, 0, None, None, hinst, None)
         if not hwnd:
             return
         self._hwnd = int(hwnd)

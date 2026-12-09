@@ -57,7 +57,7 @@ static class SpotubeSetup {
             } catch {}
         }
         string fullTarget = Path.GetFullPath(targetDir).TrimEnd('\\') + "\\";
-        string[] names = new[] { "Spotube", "pythonw", "python" };
+        string[] names = new[] { "Sora", "Spotube", "pythonw", "python" };
         foreach (string n in names) {
             try {
                 foreach (Process proc in Process.GetProcessesByName(n)) {
@@ -95,14 +95,14 @@ static class SpotubeSetup {
     static string GetStartMenuDir() {
         return Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.Programs),
-            "Spotube Vibe"
+            "Sora"
         );
     }
 
     static string GetDesktopShortcutPath() {
         return Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
-            "Spotube.lnk"
+            "Sora.lnk"
         );
     }
 
@@ -114,13 +114,14 @@ static class SpotubeSetup {
                 !string.Equals(Path.GetFullPath(selfExe), Path.GetFullPath(uninstExe), StringComparison.OrdinalIgnoreCase)) {
                 File.Copy(selfExe, uninstExe, true);
             }
-            string spotubeExe = Path.Combine(targetDir, "Spotube.exe");
-            using (RegistryKey key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\SpotubeVibe")) {
+            string soraExe = Path.Combine(targetDir, "Sora.exe");
+            if (!File.Exists(soraExe)) soraExe = Path.Combine(targetDir, "Spotube.exe");
+            using (RegistryKey key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\Sora")) {
                 if (key == null) return;
-                key.SetValue("DisplayName", "Spotube Vibe", RegistryValueKind.String);
+                key.SetValue("DisplayName", "Sora", RegistryValueKind.String);
                 key.SetValue("DisplayVersion", version, RegistryValueKind.String);
-                key.SetValue("Publisher", "Spotube Vibe", RegistryValueKind.String);
-                key.SetValue("DisplayIcon", spotubeExe + ",0", RegistryValueKind.String);
+                key.SetValue("Publisher", "Sora", RegistryValueKind.String);
+                key.SetValue("DisplayIcon", soraExe + ",0", RegistryValueKind.String);
                 key.SetValue("InstallLocation", targetDir, RegistryValueKind.String);
                 key.SetValue("UninstallString", "\"" + uninstExe + "\" --uninstall --dir=\"" + targetDir + "\"", RegistryValueKind.String);
                 key.SetValue("EstimatedSize", (int)Math.Max(1024, totalBytes / 1024), RegistryValueKind.DWord);
@@ -137,7 +138,7 @@ static class SpotubeSetup {
         int waitPid,
         Action<int, string> onProgress
     ) {
-        if (onProgress != null) onProgress(4, "Đang kiểm tra tiến trình Spotube cũ...");
+        if (onProgress != null) onProgress(4, "Đang kiểm tra tiến trình Sora cũ...");
         KillTargetProcesses(targetDir, waitPid);
         Directory.CreateDirectory(targetDir);
         Directory.CreateDirectory(Path.Combine(targetDir, "data"));
@@ -185,15 +186,16 @@ static class SpotubeSetup {
         }
 
         if (onProgress != null) onProgress(93, "Đang tạo Shortcut & đăng ký ứng dụng...");
-        string spotubeExe = Path.Combine(targetDir, "Spotube.exe");
+        string soraExe = Path.Combine(targetDir, "Sora.exe");
+        if (!File.Exists(soraExe)) soraExe = Path.Combine(targetDir, "Spotube.exe");
         if (makeDesktop) {
-            CreateShortcut(GetDesktopShortcutPath(), spotubeExe, targetDir, "Spotube Vibe - Music Player");
+            CreateShortcut(GetDesktopShortcutPath(), soraExe, targetDir, "Sora - Music Player");
         }
         if (makeStartMenu) {
             string smDir = GetStartMenuDir();
-            CreateShortcut(Path.Combine(smDir, "Spotube Vibe.lnk"), spotubeExe, targetDir, "Spotube Vibe - Music Player");
+            CreateShortcut(Path.Combine(smDir, "Sora.lnk"), soraExe, targetDir, "Sora - Music Player");
             string uninstExe = Path.Combine(targetDir, "Uninstall.exe");
-            CreateShortcut(Path.Combine(smDir, "Uninstall Spotube Vibe.lnk"), uninstExe, targetDir, "Gỡ cài đặt Spotube Vibe");
+            CreateShortcut(Path.Combine(smDir, "Uninstall Sora.lnk"), uninstExe, targetDir, "Gỡ cài đặt Sora");
         }
         RegisterUninstall(targetDir, GetEmbeddedVersion(), Math.Max(extractedBytes, 60L * 1024 * 1024));
         if (onProgress != null) onProgress(100, "Cài đặt hoàn tất!");
@@ -202,8 +204,8 @@ static class SpotubeSetup {
     static void PerformUninstall(string targetDir, bool silent) {
         if (!silent) {
             DialogResult res = MessageBox.Show(
-                "Bạn có chắc chắn muốn gỡ cài đặt Spotube Vibe khỏi:\n" + targetDir + " ?",
-                "Gỡ cài đặt Spotube Vibe",
+                "Bạn có chắc chắn muốn gỡ cài đặt Sora khỏi:\n" + targetDir + " ?",
+                "Gỡ cài đặt Sora",
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Question
             );
@@ -219,6 +221,7 @@ static class SpotubeSetup {
             if (Directory.Exists(smDir)) Directory.Delete(smDir, true);
         } catch {}
         try {
+            Registry.CurrentUser.DeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\Sora", false);
             Registry.CurrentUser.DeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\SpotubeVibe", false);
         } catch {}
         if (!string.IsNullOrEmpty(targetDir) && Directory.Exists(targetDir)) {
@@ -232,15 +235,16 @@ static class SpotubeSetup {
             });
         }
         if (!silent) {
-            MessageBox.Show("Đã gỡ cài đặt Spotube Vibe sạch sẽ.", "Spotube Vibe", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show("Đã gỡ cài đặt Sora sạch sẽ.", "Sora", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
     }
 
     static void LaunchInstalledApp(string targetDir) {
-        string spotubeExe = Path.Combine(targetDir, "Spotube.exe");
-        if (File.Exists(spotubeExe)) {
+        string soraExe = Path.Combine(targetDir, "Sora.exe");
+        if (!File.Exists(soraExe)) soraExe = Path.Combine(targetDir, "Spotube.exe");
+        if (File.Exists(soraExe)) {
             Process.Start(new ProcessStartInfo {
-                FileName = spotubeExe,
+                FileName = soraExe,
                 WorkingDirectory = targetDir,
                 UseShellExecute = true
             });
@@ -260,7 +264,7 @@ static class SpotubeSetup {
         int _progressPct = 0;
 
         public InstallerForm(string defaultDir, string version) {
-            Text = "Cài đặt Spotube Vibe v" + version;
+            Text = "Cài đặt Sora v" + version;
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
@@ -287,7 +291,7 @@ static class SpotubeSetup {
             Controls.Add(pic);
 
             Label lblTitle = new Label {
-                Text = "Spotube Vibe  •  v" + version,
+                Text = "Sora  •  v" + version,
                 Location = new Point(106, 28),
                 AutoSize = true,
                 Font = new Font("Segoe UI", 16f, FontStyle.Bold),
@@ -346,8 +350,8 @@ static class SpotubeSetup {
                     fbd.SelectedPath = _dirBox.Text;
                     if (fbd.ShowDialog(this) == DialogResult.OK && !string.IsNullOrWhiteSpace(fbd.SelectedPath)) {
                         string sel = fbd.SelectedPath;
-                        if (!sel.EndsWith("Spotube", StringComparison.OrdinalIgnoreCase)) {
-                            sel = Path.Combine(sel, "Spotube");
+                        if (!sel.EndsWith("Sora", StringComparison.OrdinalIgnoreCase)) {
+                            sel = Path.Combine(sel, "Sora");
                         }
                         _dirBox.Text = sel;
                     }
@@ -375,7 +379,7 @@ static class SpotubeSetup {
             Controls.Add(_chkStartMenu);
 
             _chkLaunch = new CheckBox {
-                Text = "Mở Spotube Vibe ngay sau khi cài đặt xong",
+                Text = "Mở Sora ngay sau khi cài đặt xong",
                 Location = new Point(28, 252),
                 AutoSize = true,
                 Checked = true,
@@ -416,7 +420,7 @@ static class SpotubeSetup {
             Controls.Add(_barTrack);
 
             _btnInstall = new Button {
-                Text = "Cài đặt Spotube",
+                Text = "Cài đặt Sora",
                 Location = new Point(352, 342),
                 Size = new Size(160, 38),
                 FlatStyle = FlatStyle.Flat,
@@ -448,7 +452,7 @@ static class SpotubeSetup {
         void OnInstallClick(object sender, EventArgs e) {
             string target = (_dirBox.Text ?? "").Trim();
             if (string.IsNullOrEmpty(target)) {
-                MessageBox.Show("Vui lòng chọn thư mục cài đặt.", "Spotube Vibe", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show("Vui lòng chọn thư mục cài đặt.", "Sora", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
             bool mkDesktop = _chkDesktop.Checked;
@@ -470,13 +474,13 @@ static class SpotubeSetup {
                         if (launchNow) {
                             LaunchInstalledApp(target);
                         } else {
-                            MessageBox.Show("Đã cài đặt Spotube Vibe thành công!", "Spotube Vibe", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                            MessageBox.Show("Đã cài đặt Sora thành công!", "Sora", MessageBoxButtons.OK, MessageBoxIcon.Information);
                         }
                         Close();
                     }));
                 } catch (Exception ex) {
                     BeginInvoke((Action)(() => {
-                        MessageBox.Show("Lỗi khi cài đặt:\n" + ex.Message, "Spotube Vibe", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        MessageBox.Show("Lỗi khi cài đặt:\n" + ex.Message, "Sora", MessageBoxButtons.OK, MessageBoxIcon.Error);
                         _btnInstall.Enabled = true;
                         _btnBrowse.Enabled = true;
                         _dirBox.Enabled = true;
@@ -501,7 +505,7 @@ static class SpotubeSetup {
         int waitPid = 0;
         string defaultDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "Spotube"
+            "Sora"
         );
         string dirArg = "";
 

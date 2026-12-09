@@ -1,4 +1,4 @@
-"""FastAPI backend for Spotube Vibe standalone desktop app."""
+"""FastAPI backend for Sora standalone desktop app."""
 from __future__ import annotations
 
 import json
@@ -30,9 +30,9 @@ ASSETS_DIR = ROOT_DIR / "assets"
 DATA_DIR = ROOT_DIR / "data"
 WALLPAPER_CACHE_DIR = DATA_DIR / "theme_wallpapers"
 CACHE_DIR = DATA_DIR / "music_cache"
-DOWNLOADS_DIR = Path.home() / "Music" / "Spotube"
+DOWNLOADS_DIR = Path.home() / "Music" / "Sora"
 
-app = FastAPI(title="Spotube Vibe Backend")
+app = FastAPI(title="Sora Backend")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -527,7 +527,7 @@ def api_stream(video_id: str, request: Request, refresh: int = Query(0)):
             return FileResponse(
                 path=str(cached),
                 media_type=media_type,
-                headers={"X-Spotube-Cache": "HIT"},
+                headers={"X-Sora-Cache": "HIT"},
             )
 
     try:
@@ -567,9 +567,9 @@ def api_stream(video_id: str, request: Request, refresh: int = Query(0)):
 
     out_headers: dict[str, str] = {
         "Accept-Ranges": "bytes",
-        "X-Spotube-Cache": "HEAD-HIT" if (head is not None and start < len(head[0])) else "MISS",
-        "X-Spotube-Client": si.client_used,
-        "X-Spotube-Bitrate": str(int(si.abr)),
+        "X-Sora-Cache": "HEAD-HIT" if (head is not None and start < len(head[0])) else "MISS",
+        "X-Sora-Client": si.client_used,
+        "X-Sora-Bitrate": str(int(si.abr)),
     }
     status_code = 206 if is_partial else 200
     if total_len > 0 and end is not None:
@@ -818,9 +818,10 @@ app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
 
 @app.get("/favicon.ico")
 def serve_favicon():
-    ico = ASSETS_DIR / "spotube_vibe.ico"
-    if ico.exists():
-        return FileResponse(str(ico), media_type="image/x-icon")
+    for name in ("sora.ico", "spotube_vibe.ico"):
+        ico = ASSETS_DIR / name
+        if ico.exists():
+            return FileResponse(str(ico), media_type="image/x-icon")
     raise HTTPException(status_code=404)
 
 

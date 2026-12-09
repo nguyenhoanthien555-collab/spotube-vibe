@@ -84,7 +84,7 @@ class DiscordRPCService:
         playing: bool = False,
     ) -> None:
         title_s = (title or "").strip()[:128]
-        artist_s = (artist or "Spotube Vibe").strip()[:128]
+        artist_s = (artist or "Sora").strip()[:128]
         if not title_s:
             self.clear_presence()
             return
@@ -95,8 +95,8 @@ class DiscordRPCService:
             "details": title_s if len(title_s) >= 2 else f"{title_s} ",
             "state": f"by {artist_s}"[:128],
             "assets": {
-                "large_text": (album or "Spotube Vibe")[:128],
-                "small_text": "Đang phát • Spotube" if playing else "Tạm dừng • Spotube",
+                "large_text": (album or "Sora")[:128],
+                "small_text": "Đang phát • Sora" if playing else "Tạm dừng • Sora",
             },
         }
         if thumbnail and thumbnail.startswith("http"):

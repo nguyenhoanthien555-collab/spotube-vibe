@@ -818,11 +818,18 @@ class AudioEngine:
         from .app_state import extract_local_cover
 
         out = []
-        audio_files = [
-            p
-            for p in self.downloads_dir.rglob("*")
-            if p.is_file() and p.suffix.lower() in (".webm", ".m4a", ".mp3", ".opus", ".flac", ".ogg", ".wav")
-        ]
+        scan_roots = [self.downloads_dir]
+        legacy_dir = Path.home() / "Music" / "Spotube"
+        if legacy_dir.exists() and legacy_dir.resolve() != self.downloads_dir.resolve():
+            scan_roots.append(legacy_dir)
+        audio_files = []
+        for root in scan_roots:
+            if root.exists():
+                audio_files.extend(
+                    p
+                    for p in root.rglob("*")
+                    if p.is_file() and p.suffix.lower() in (".webm", ".m4a", ".mp3", ".opus", ".flac", ".ogg", ".wav")
+                )
         for p in sorted(audio_files, key=lambda x: x.stat().st_mtime, reverse=True):
             stem = p.stem
             if " - " in stem:

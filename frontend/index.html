@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="referrer" content="no-referrer" />
-  <title>Spotube</title>
+  <title>Sora</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Grand+Hotel&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
@@ -57,7 +57,7 @@
         <div id="theme-popover" class="theme-popover" style="display:none"></div>
       </div>
       <button id="update-pill" class="update-pill" style="display:none" title="Có bản cập nhật mới trên GitHub">
-        <span>↑ Update</span>
+        <span>Update</span>
       </button>
       <div id="prefetch-pill" class="engine-pill" title="Trạng thái tải trước bài kế tiếp">
         <span class="dot"></span>
@@ -71,8 +71,7 @@
     <!-- Left Sidebar -->
     <aside id="sidebar" class="sidebar">
       <div class="brand-row">
-        <span class="brand-wordmark">Spotube</span>
-        <span class="brand-tag">VIBE</span>
+        <span class="brand-wordmark">Sora</span>
       </div>
 
       <nav class="nav-scroll">
@@ -178,7 +177,7 @@
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
         </div>
       </div>
-      <div class="mini-meta">
+      <div class="mini-meta" id="mini-meta-trigger" title="Mở màn hình Now Playing &amp; Lyrics">
         <div id="mini-title" class="mini-title">Chưa phát bài nào</div>
         <div id="mini-artist" class="mini-artist">Chọn bài hát để bắt đầu</div>
       </div>
@@ -223,10 +222,6 @@
 
     <!-- Right: Tools & Volume -->
     <div class="player-right">
-      <button id="btn-dsp" class="icon-btn subtle dsp-trigger-btn" title="Audio Pro: Equalizer 10-band, Crossfade, Reverb &amp; Tốc độ">
-        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
-        <span class="dsp-dot"></span>
-      </button>
       <div class="sleep-wrap">
         <button id="btn-sleep" class="icon-btn subtle sleep-trigger-btn" title="Hẹn giờ tắt nhạc (Sleep Timer)">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
@@ -255,71 +250,18 @@
     </div>
   </footer>
 
-  <!-- Fullscreen Apple-Music-Style Focus Lyrics Overlay -->
-  <div id="focus-lyrics-overlay" class="focus-overlay" style="display:none">
-    <div id="focus-bg-blur" class="focus-bg-blur"></div>
-    <div class="focus-bg-scrim"></div>
-    <div class="focus-top-bar">
-      <div class="focus-brand-pill">
-        <span class="dot"></span>
-        <span>Focus Lyrics</span>
-      </div>
-      <div class="focus-top-tools">
-        <div class="bilingual-wrap">
-          <button id="focus-btn-bilingual" class="icon-btn focus-close-btn" title="Dịch lời / Phiên âm song ngữ">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a15.3 15.3 0 0 1 4 9 15.3 15.3 0 0 1-4 9 15.3 15.3 0 0 1-4-9 15.3 15.3 0 0 1 4-9z"/></svg>
-          </button>
-          <div id="focus-bilingual-pop" class="bilingual-pop" style="display:none"></div>
-        </div>
-        <button id="focus-btn-close" class="icon-btn focus-close-btn" title="Thoát chế độ Focus (F / Esc)">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-        </button>
-      </div>
-    </div>
-    <div class="focus-stage">
-      <div class="focus-left">
-        <div class="focus-cover-box" id="focus-cover-box">
-          <img id="focus-cover-img" src="" alt="" />
-        </div>
-        <div id="focus-title" class="focus-title"></div>
-        <div id="focus-artist" class="focus-artist"></div>
-        <div class="focus-scrubber-row">
-          <span id="focus-time-cur" class="time-mono">00:00</span>
-          <div id="focus-progress-track" class="progress-track">
-            <div id="focus-progress-fill" class="progress-fill"></div>
-          </div>
-          <span id="focus-time-tot" class="time-mono">00:00</span>
-        </div>
-        <div class="focus-transport">
-          <button id="focus-btn-prev" class="icon-btn" title="Bài trước">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
-          </button>
-          <button id="focus-btn-play" class="play-btn" title="Phát / Tạm dừng">
-            <svg id="focus-icon-play" width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
-            <svg id="focus-icon-pause" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" style="display:none"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
-          </button>
-          <button id="focus-btn-next" class="icon-btn" title="Bài tiếp theo">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z"/></svg>
-          </button>
-        </div>
-      </div>
-      <div id="focus-lyrics-box" class="focus-lyrics-col"></div>
-    </div>
-    <canvas id="focus-viz-canvas" class="focus-viz-canvas" width="900" height="44"></canvas>
-  </div>
-
-  <!-- Compact Always-on-Top Mini-Player Shell -->
+  <!-- Compact Frameless Always-on-Top Mini-Player Shell -->
   <div id="mini-player-shell" class="mini-player-shell" style="display:none">
     <div id="mini-shell-bg" class="mini-shell-bg"></div>
-    <div class="mini-shell-body">
-      <div class="mini-shell-art-wrap" id="mini-shell-art-wrap" title="Mở rộng toàn cửa sổ">
+    <div id="mini-shell-body" class="mini-shell-body">
+      <div class="mini-shell-art-wrap" id="mini-shell-art-wrap" title="Quay lại cửa sổ đầy đủ">
         <img id="mini-shell-art" src="" alt="" />
       </div>
       <div class="mini-shell-info">
         <div class="mini-shell-top">
           <div class="mini-shell-meta">
             <div id="mini-shell-title" class="mini-shell-title">Chưa phát bài nào</div>
-            <div id="mini-shell-artist" class="mini-shell-artist">Spotube Vibe</div>
+            <div id="mini-shell-artist" class="mini-shell-artist">Sora</div>
           </div>
           <div class="mini-shell-winbtns">
             <button id="mini-btn-tray" class="icon-btn subtle" title="Thu xuống khay hệ thống">
@@ -330,7 +272,7 @@
             </button>
           </div>
         </div>
-        <div id="mini-shell-lyric" class="mini-shell-lyric">♪ Đang sẵn sàng phát nhạc...</div>
+        <div id="mini-shell-lyric" class="mini-shell-lyric">Đang sẵn sàng phát nhạc...</div>
         <div class="mini-shell-controls">
           <button id="mini-btn-prev" class="icon-btn subtle" title="Bài trước">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>

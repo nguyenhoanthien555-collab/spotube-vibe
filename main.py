@@ -1,4 +1,4 @@
-"""Standalone native Windows Desktop launcher for Spotube Vibe."""
+"""Standalone native Windows Desktop launcher for Sora."""
 from __future__ import annotations
 
 import ctypes
@@ -14,7 +14,7 @@ from pathlib import Path
 ROOT_DIR = Path(__file__).resolve().parent
 _LOG_DIR = ROOT_DIR / "data"
 _LOG_DIR.mkdir(parents=True, exist_ok=True)
-_LOG_PATH = _LOG_DIR / "spotube_vibe.log"
+_LOG_PATH = _LOG_DIR / "sora.log"
 
 
 def _log(msg: str) -> None:
@@ -126,16 +126,18 @@ def _bind_taskbar_app_properties(hwnd: int, ico_path: Path) -> None:
         Commit = ctypes.WINFUNCTYPE(HRESULT, c_void_p)(vtbl[7])
         Release = ctypes.WINFUNCTYPE(c_ulong, c_void_p)(vtbl[2])
 
-        exe_path = ROOT_DIR / "Spotube.exe"
+        exe_path = ROOT_DIR / "Sora.exe"
+        if not exe_path.exists():
+            exe_path = ROOT_DIR / "Spotube.exe"
         relaunch_cmd = str(exe_path) if exe_path.exists() else f'"{sys.executable}" "{ROOT_DIR / "main.py"}"'
         relaunch_icon = f"{exe_path},0" if exe_path.exists() else f"{ico_path},0"
 
         VT_LPWSTR = 31
         props = [
-            (5, "SpotubeVibe.Desktop.App.1"),  # PKEY_AppUserModel_ID
+            (5, "Sora.Desktop.App.1"),         # PKEY_AppUserModel_ID
             (2, relaunch_cmd),                 # PKEY_AppUserModel_RelaunchCommand
             (3, relaunch_icon),                # PKEY_AppUserModel_RelaunchIconResource
-            (4, "Spotube"),                    # PKEY_AppUserModel_RelaunchDisplayNameResource
+            (4, "Sora"),                       # PKEY_AppUserModel_RelaunchDisplayNameResource
         ]
         for pid, text in props:
             pk = PROPERTYKEY(FMTID_AppUserModel, pid)
@@ -288,7 +290,7 @@ class DesktopBridge:
             self._window.hide()
             if self._tray and not self._tray_notified:
                 self._tray_notified = True
-                self._tray.show_balloon("Spotube Vibe", "Ứng dụng đang chạy ngầm ở khay hệ thống. Nhấn icon để mở lại.")
+                self._tray.show_balloon("Sora", "Ứng dụng đang chạy ngầm ở khay hệ thống. Nhấn biểu tượng để mở lại.")
             return {"ok": True}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
@@ -303,7 +305,7 @@ class DesktopBridge:
             except Exception:
                 pass
             if sys.platform == "win32":
-                hwnd = _find_own_window("Spotube")
+                hwnd = _find_own_window("Sora")
                 if hwnd:
                     ctypes.windll.user32.ShowWindow(hwnd, 9)  # SW_RESTORE
                     ctypes.windll.user32.SetForegroundWindow(hwnd)
@@ -315,8 +317,34 @@ class DesktopBridge:
         if self._tray:
             self._tray.update_state(title=title, artist=artist, playing=playing, mini=self._mini_mode)
 
+    def start_window_drag(self) -> None:
+        """Initiate native OS window drag for frameless Mini-Player."""
+        if sys.platform != "win32" or not self._window:
+            return
+        try:
+            import webview.platforms.winforms as wf
+
+            form = wf.BrowserView.instances.get(self._window.uid)
+            if form is None:
+                return
+
+            def _drag():
+                try:
+                    hwnd = int(form.Handle.ToInt64())
+                    user32 = ctypes.windll.user32
+                    user32.ReleaseCapture()
+                    user32.SendMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_void_p]
+                    user32.SendMessageW(hwnd, 0x00A1, 2, 0)  # WM_NCLBUTTONDOWN, HTCAPTION
+                except Exception:
+                    pass
+                return wf.Type
+
+            form.BeginInvoke(wf.Func[wf.Type](_drag))
+        except Exception:
+            pass
+
     def set_mini_player(self, enabled: bool) -> dict:
-        """Toggle compact Always-on-Top Mini-Player mode using WinForms / PyWebView natively."""
+        """Toggle compact Frameless Always-on-Top Mini-Player mode (no Windows titlebar/min/max/close)."""
         if not self._window:
             return {"ok": False, "mini": False}
         target = bool(enabled)
@@ -335,12 +363,16 @@ class DesktopBridge:
                 except Exception:
                     self._saved_geom = (120, 80, 1340, 840)
 
-                mini_w, mini_h = 430, 168
-                self._apply_winforms_geom(mini_w, mini_h, min_w=340, min_h=130, on_top=True, dock_bottom_right=True)
+                mini_w, mini_h = 460, 156
+                self._apply_winforms_geom(
+                    mini_w, mini_h, min_w=340, min_h=120, on_top=True, frameless=True, dock_bottom_right=True
+                )
                 self._mini_mode = True
             else:
                 x, y, w, h = self._saved_geom or (120, 80, 1340, 840)
-                self._apply_winforms_geom(w, h, min_w=960, min_h=620, on_top=False, pos=(x, y))
+                self._apply_winforms_geom(
+                    w, h, min_w=960, min_h=620, on_top=False, frameless=False, pos=(x, y)
+                )
                 self._mini_mode = False
 
             if self._tray:
@@ -357,6 +389,7 @@ class DesktopBridge:
         min_w: int,
         min_h: int,
         on_top: bool,
+        frameless: bool = False,
         pos: tuple[int, int] | None = None,
         dock_bottom_right: bool = False,
     ) -> None:
@@ -374,6 +407,12 @@ class DesktopBridge:
                                 form.WindowState = wf.WinForms.FormWindowState.Normal
                             scale = getattr(form, "_scale", 1.0) or 1.0
                             form.MinimumSize = wf.Size(int(min_w * scale), int(min_h * scale))
+                            if frameless:
+                                form.ControlBox = False
+                                form.FormBorderStyle = getattr(wf.WinForms.FormBorderStyle, "None")
+                            else:
+                                form.FormBorderStyle = wf.WinForms.FormBorderStyle.Sizable
+                                form.ControlBox = True
                             form.TopMost = bool(on_top)
                             pw, ph = int(width * scale), int(height * scale)
                             if dock_bottom_right:
@@ -386,6 +425,18 @@ class DesktopBridge:
                                 nx, ny = form.Location.X, form.Location.Y
                             form.Size = wf.Size(pw, ph)
                             form.Location = wf.Point(nx, ny)
+                            # Apply Windows 11 native rounded corners + dark titlebar cleanly after style switch
+                            hwnd = int(form.Handle.ToInt64())
+                            dwmapi = ctypes.windll.dwmapi
+                            corner = ctypes.c_int(2)  # DWMWCP_ROUND
+                            dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(corner), ctypes.sizeof(corner))
+                            if not frameless:
+                                dark = ctypes.c_int(1)
+                                dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), ctypes.sizeof(dark))
+                                caption_bgr = ctypes.c_int(0x00090707)
+                                dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(caption_bgr), ctypes.sizeof(caption_bgr))
+                                text_bgr = ctypes.c_int(0x00F5F5F7)
+                                dwmapi.DwmSetWindowAttribute(hwnd, 36, ctypes.byref(text_bgr), ctypes.sizeof(text_bgr))
                         except Exception as inner_exc:
                             _log(f"WINFORMS GEOM INNER ERR: {inner_exc}")
                         return wf.Type
@@ -395,7 +446,6 @@ class DesktopBridge:
             except Exception as exc:
                 _log(f"WINFORMS GEOM FALLBACK: {exc}")
 
-        # Portable fallback via public pywebview methods
         try:
             self._window.on_top = bool(on_top)
         except Exception:
@@ -422,9 +472,11 @@ class DesktopBridge:
             return {"ok": False, "error": str(exc)}
 
     def restart_app(self) -> None:
-        """Spawn a fresh Spotube instance after a 1s delay and exit current process."""
+        """Spawn a fresh Sora instance after a 1s delay and exit current process."""
         self._force_quit = True
-        exe_path = ROOT_DIR / "Spotube.exe"
+        exe_path = ROOT_DIR / "Sora.exe"
+        if not exe_path.exists():
+            exe_path = ROOT_DIR / "Spotube.exe"
         if sys.platform == "win32":
             if exe_path.exists():
                 cmd = f'ping -n 2 127.0.0.1 >nul && start "" "{exe_path}"'
@@ -448,7 +500,9 @@ class DesktopBridge:
         else:
             login_url = "https://accounts.google.com/ServiceLogin?service=youtube&continue=https://music.youtube.com/"
 
-        ico_path = ROOT_DIR / "assets" / "spotube_vibe.ico"
+        ico_path = ROOT_DIR / "assets" / "sora.ico"
+        if not ico_path.exists():
+            ico_path = ROOT_DIR / "assets" / "spotube_vibe.ico"
         try:
             login_win = webview.create_window(
                 title=login_title,
@@ -615,8 +669,8 @@ def _bring_existing_to_front(window_title: str) -> bool:
 
 def main() -> None:
     try:
-        if _bring_existing_to_front("Spotube"):
-            _log("BOOT: Existing Spotube window brought to front; exiting duplicate.")
+        if _bring_existing_to_front("Sora"):
+            _log("BOOT: Existing Sora window brought to front; exiting duplicate.")
             return
 
         try:
@@ -628,7 +682,7 @@ def main() -> None:
 
         if sys.platform == "win32":
             try:
-                ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("SpotubeVibe.Desktop.App.1")
+                ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Sora.Desktop.App.1")
             except Exception:
                 pass
 
@@ -656,7 +710,7 @@ def main() -> None:
         height = max(700, int(win_cfg.get("height") or 850))
 
         window = webview.create_window(
-            title="Spotube",
+            title="Sora",
             url=f"http://127.0.0.1:{port}/?v=17",
             width=width,
             height=height,
@@ -666,13 +720,15 @@ def main() -> None:
             background_color="#0B0B0D",
             js_api=bridge,
         )
-        ico_path = ROOT_DIR / "assets" / "spotube_vibe.ico"
+        ico_path = ROOT_DIR / "assets" / "sora.ico"
+        if not ico_path.exists():
+            ico_path = ROOT_DIR / "assets" / "spotube_vibe.ico"
         if not ico_path.exists():
             ico_path = ROOT_DIR / "assets" / "spotube.ico"
 
         def _dispatch_tray_js(action: str) -> None:
             try:
-                window.evaluate_js(f"window.__spotubeTrayAction && window.__spotubeTrayAction({action!r});")
+                window.evaluate_js(f"window.__soraTrayAction && window.__soraTrayAction({action!r});")
             except Exception:
                 pass
 
@@ -701,7 +757,7 @@ def main() -> None:
         window.events.loaded += lambda: _log("BOOT: UI loaded")
 
         tray.start()
-        threading.Thread(target=style_windows_native_chrome, args=("Spotube", ico_path), daemon=True).start()
+        threading.Thread(target=style_windows_native_chrome, args=("Sora", ico_path), daemon=True).start()
 
         wv_storage = ROOT_DIR / "data" / "webview_profile"
         wv_storage.mkdir(parents=True, exist_ok=True)
@@ -727,7 +783,7 @@ def main() -> None:
     except Exception:
         tb = traceback.format_exc()
         _log("MAIN CRASH:\n" + tb)
-        _show_error_box("Spotube Vibe - Startup Error", f"Không thể mở Spotube Vibe:\n\n{tb[-900:]}")
+        _show_error_box("Sora - Startup Error", f"Không thể mở Sora:\n\n{tb[-900:]}")
         raise
 
 

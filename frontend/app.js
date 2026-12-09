@@ -1,4 +1,4 @@
-/* Spotube Vibe — Dual-Deck Gapless Audio Engine & Standalone Desktop UI */
+/* Sora — Dual-Deck Gapless Audio Engine & Standalone Desktop UI */
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
@@ -112,7 +112,6 @@ const appState = {
   lyricsSubLoading: false,
   lyricsSearchResults: [],
   activeLyricIdx: -1,
-  focusLyricsOpen: false,
   miniPlayerOpen: false,
 
   audioDsp: {
@@ -169,7 +168,7 @@ const THEME_CATEGORIES = [
   { id: "dark", label: "Dark & Hi-Fi" },
   { id: "3d", label: "3D & Nghệ thuật" },
   { id: "light", label: "Sáng & Editorial" },
-  { id: "anime", label: "🌸 Anime / Japanese" },
+  { id: "anime", label: "Anime / Japanese" },
 ];
 
 const THEMES = [
@@ -496,7 +495,7 @@ async function loadAnimeThemesManifest(force = false) {
       const hit = (appState.animeThemesData.items || []).find((x) => x.id === fid);
       if (hit) {
         const lbl = $("#theme-quick-label");
-        if (lbl) lbl.textContent = `🌸 ${hit.name.slice(0, 12)}`;
+        if (lbl) lbl.textContent = hit.name.slice(0, 14);
       }
     }
     return appState.animeThemesData;
@@ -530,17 +529,17 @@ function applyTheme(themeId, persist = true, extraPalette = null) {
     document.documentElement.setAttribute("data-has-wallpaper", "1");
 
     let wpUrl = "";
-    let shortText = "🌸 Anime";
+    let shortText = "Anime";
     if (raw === "anime:custom") {
       const p = appState.themeCustom?.customPath || "";
       wpUrl = p ? `/api/themes/custom-wallpaper?path=${encodeURIComponent(p)}&t=${Date.now()}` : "";
-      shortText = "🖼️ Custom";
+      shortText = "Custom";
     } else {
       const fileId = raw.slice(6);
       wpUrl = `/api/themes/wallpaper/${encodeURIComponent(fileId)}?sz=1600`;
       const hit = (appState.animeThemesData?.items || []).find((x) => x.id === fileId);
       if (hit) {
-        shortText = `🌸 ${hit.name.slice(0, 12)}`;
+        shortText = hit.name.slice(0, 14);
         appState.themeCustom = {
           ...appState.themeCustom,
           accent: hit.accent,
@@ -601,7 +600,7 @@ async function pickRandomTheme(preferAnime = false) {
       bgTint: chosen.bgTint,
       glow: chosen.glow,
     });
-    toast(`🌸 Anime: ${chosen.name} (${chosen.colName})`);
+    toast(`Anime: ${chosen.name} (${chosen.colName})`);
     return;
   }
   const corePool = getThemesForCategory(appState.themeCategory);
@@ -629,7 +628,7 @@ function renderThemePopover() {
     <div class="theme-pop-header">
       <span>Themes (${THEMES.length} + ${animeTotal} Anime)</span>
       <div style="display:flex;gap:4px">
-        <button class="chip-btn" id="pop-btn-random-anime" style="padding:2px 8px;font-size:11px">🌸 Random</button>
+        <button class="chip-btn" id="pop-btn-random-anime" style="padding:2px 8px;font-size:11px">Random</button>
         <button class="chip-btn" id="pop-btn-open-studio" style="padding:2px 8px;font-size:11px">Studio</button>
       </div>
     </div>
@@ -637,7 +636,7 @@ function renderThemePopover() {
       <button class="theme-pop-item active" data-theme-id="${esc(appState.theme)}">
         <span class="theme-swatch" style="background:linear-gradient(135deg, ${appState.themeCustom?.bgTint || "#0b1120"} 0%, ${appState.themeCustom?.accent || "#38bdf8"} 100%)"></span>
         <span class="theme-pop-meta">
-          <div class="theme-pop-name">🌸 Đang dùng Anime Theme</div>
+          <div class="theme-pop-name">Đang dùng Anime Theme</div>
           <div class="theme-pop-sub">${esc(appState.theme === "anime:custom" ? "Ảnh tùy chọn từ máy" : "Màu tự động theo artwork")}</div>
         </span>
       </button>
@@ -702,12 +701,12 @@ function scheduleSaveState() {
 }
 
 /* ==========================================================================
-   DUAL-DECK GAPLESS AUDIO ENGINE (Fixes Spotube Stuck/Slow Auto-Advance!)
+   DUAL-DECK GAPLESS AUDIO ENGINE (Zero-Delay Auto-Advance)
    ========================================================================== */
 class DualDeckEngine {
   constructor() {
     this.decks = [$("#deck-a"), $("#deck-b")];
-    this.dsp = new window.SpotubeAudioDSP(this.decks);
+    this.dsp = new window.SoraAudioDSP(this.decks);
     this.activeIdx = 0;
     this.standbyTrackId = null;
     this.isPlayingIntent = false;
@@ -1210,7 +1209,7 @@ function updateMediaSession(track) {
   navigator.mediaSession.metadata = new MediaMetadata({
     title: track.title,
     artist: track.artist,
-    album: track.album || "Spotube",
+    album: track.album || "Sora",
     artwork: track.thumbnail ? [{ src: track.thumbnail, sizes: "512x512", type: "image/jpeg" }] : [],
   });
   navigator.mediaSession.setActionHandler("play", () => player.togglePlay());
@@ -1235,7 +1234,7 @@ async function fetchLyricsFor(track) {
   appState.activeLyricIdx = -1;
   if (appState.lyricsMode === "search") appState.lyricsMode = "synced";
   if (appState.view === "nowplaying") renderNowPlayingView();
-  window.__syncFocusLyricsView?.();
+  window.__syncMiniPlayerInfo?.();
 
   try {
     const q = new URLSearchParams({
@@ -1257,12 +1256,12 @@ async function fetchLyricsFor(track) {
       window.__loadBilingualLyrics?.(track.id);
     }
     if (appState.view === "nowplaying") renderNowPlayingView();
-    window.__syncFocusLyricsView?.();
+    window.__syncMiniPlayerInfo?.();
   } catch {
     if (appState.lyricsTrackId === track.id) {
       appState.lyricsData = { synced: [], plain: "", source: "", offset: 0, loading: false };
       if (appState.view === "nowplaying") renderNowPlayingView();
-      window.__syncFocusLyricsView?.();
+      window.__syncMiniPlayerInfo?.();
     }
   }
 }
@@ -1320,7 +1319,7 @@ function onPlaybackTick(cur, dur) {
     $("#progress-thumb").style.left = `${pct}%`;
   }
 
-  // Sync lyrics highlight (with per-track user timing offset support) for Now Playing, Focus Lyrics & Mini-Player
+  // Sync lyrics highlight (with per-track user timing offset support) for Now Playing & Mini-Player
   const lines = appState.lyricsData.synced || [];
   let idx = appState.activeLyricIdx;
   if (lines.length) {
@@ -1340,16 +1339,6 @@ function onPlaybackTick(cur, dur) {
         });
         if (idx >= 0 && nodes[idx]) {
           nodes[idx].scrollIntoView({ behavior: "smooth", block: "center" });
-        }
-      }
-      if (appState.focusLyricsOpen) {
-        const fnodes = $$("#focus-lyrics-box .lyric-line");
-        fnodes.forEach((el, i) => {
-          el.classList.toggle("active", i === idx);
-          el.classList.toggle("past", i < idx);
-        });
-        if (idx >= 0 && fnodes[idx]) {
-          fnodes[idx].scrollIntoView({ behavior: "smooth", block: "center" });
         }
       }
     }
@@ -1518,7 +1507,6 @@ function renderNowPlayingView() {
   const ld = appState.lyricsData;
   const hasSynced = !!(ld.synced && ld.synced.length);
   const off = Number(ld.offset || 0);
-  const hasActiveOpt = (appState.lyricsBilingual && appState.lyricsBilingual !== "off") || Math.abs(off) >= 0.05;
 
   stage.innerHTML = `
     <div class="np-stage">
@@ -1529,9 +1517,8 @@ function renderNowPlayingView() {
         </div>
         <div class="np-corner-tools">
           <div class="lyrics-menu-wrap">
-            <button class="icon-btn subtle np-tool-btn ${hasActiveOpt ? "has-active" : ""}" id="btn-lyrics-menu" title="Tùy chọn lời bài hát (Song ngữ, lệch nhịp, tìm lời)">
+            <button class="icon-btn subtle np-tool-btn" id="btn-lyrics-menu" title="Tùy chọn lời bài hát (Song ngữ, lệch nhịp, tìm lời)">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="5" cy="12" r="1.5" fill="currentColor"/><circle cx="19" cy="12" r="1.5" fill="currentColor"/></svg>
-              <span class="np-tool-dot"></span>
             </button>
             <div id="np-lyrics-menu-pop" class="lyrics-menu-pop" style="display:none">
               <div class="lmp-head">
@@ -1566,9 +1553,6 @@ function renderNowPlayingView() {
               </button>
             </div>
           </div>
-          <button class="icon-btn subtle np-tool-btn" id="btn-focus-lyrics" title="Focus toàn màn hình (Phím F)">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
-          </button>
         </div>
       </div>
       <div class="np-grid">
@@ -1592,7 +1576,6 @@ function renderNowPlayingView() {
   $("#np-cover-box")?.addEventListener("contextmenu", (e) => {
     window.__openTrackContextMenu?.(e, tr, { inNowPlaying: true });
   });
-  $("#btn-focus-lyrics")?.addEventListener("click", () => window.__toggleFocusLyrics?.(true));
 
   const menuPop = $("#np-lyrics-menu-pop");
   $("#btn-lyrics-menu")?.addEventListener("click", (e) => {
@@ -1610,7 +1593,6 @@ function renderNowPlayingView() {
       if (nextMode !== "off") window.__loadBilingualLyrics?.(appState.lyricsTrackId);
       menuPop.style.display = "none";
       renderNowPlayingView();
-      window.__syncFocusLyricsView?.();
     });
   });
 
@@ -1787,7 +1769,7 @@ function renderLyricsPanel() {
         box.innerHTML = `
           <div class="plain-fallback-note">
             <span>Chưa có lời đồng bộ — đang tự hiện lời thường</span>
-            <button class="chip-btn" id="btn-find-synced-inline">🔍 Tìm lời Synced</button>
+            <button class="chip-btn" id="btn-find-synced-inline">Tìm lời Synced</button>
           </div>
           <div class="lyrics-plain">${esc(ld.plain)}</div>`;
         $("#btn-find-synced-inline")?.addEventListener("click", () => {
@@ -1799,7 +1781,7 @@ function renderLyricsPanel() {
       box.innerHTML = `
         <div class="lyrics-empty">
           <span>Chưa tìm thấy lời đồng bộ cho bài này</span>
-          <button class="chip-btn" id="btn-find-synced-empty">🔍 Tìm lời thủ công (LRCLib + NetEase)</button>
+          <button class="chip-btn" id="btn-find-synced-empty">Tìm lời thủ công (LRCLib + NetEase)</button>
         </div>`;
       $("#btn-find-synced-empty")?.addEventListener("click", () => {
         appState.lyricsMode = "search";
@@ -1809,14 +1791,14 @@ function renderLyricsPanel() {
     }
     const subs = appState.lyricsBilingual !== "off" ? (appState.lyricsSubLines || []) : [];
     const loadingBanner = appState.lyricsBilingual !== "off" && appState.lyricsSubLoading
-      ? `<div class="plain-fallback-note">🌐 Đang dịch / phiên âm lời bài hát...</div>`
+      ? `<div class="plain-fallback-note">Đang dịch / phiên âm lời bài hát...</div>`
       : "";
     box.innerHTML = loadingBanner + ld.synced
       .map((ln, i) => {
         const sub = subs[i] && subs[i].trim() && subs[i].trim().toLowerCase() !== (ln.text || "").trim().toLowerCase()
           ? `<span class="lyric-sub">${esc(subs[i])}</span>`
           : "";
-        return `<div class="lyric-line ${i === appState.activeLyricIdx ? "active" : i < appState.activeLyricIdx ? "past" : ""}" data-t="${ln.time}">${esc(ln.text || "♪")}${sub}</div>`;
+        return `<div class="lyric-line ${i === appState.activeLyricIdx ? "active" : i < appState.activeLyricIdx ? "past" : ""}" data-t="${ln.time}">${esc(ln.text || "...")}${sub}</div>`;
       })
       .join("");
     $$("#np-lyrics-box .lyric-line").forEach((el) => {
@@ -1830,7 +1812,7 @@ function renderLyricsPanel() {
       box.innerHTML = `
         <div class="lyrics-empty">
           <span>Chưa có lời cho bài hát này</span>
-          <button class="chip-btn" id="btn-find-plain-empty">🔍 Tìm lời thủ công</button>
+          <button class="chip-btn" id="btn-find-plain-empty">Tìm lời thủ công</button>
         </div>`;
       $("#btn-find-plain-empty")?.addEventListener("click", () => {
         appState.lyricsMode = "search";
@@ -2136,10 +2118,10 @@ async function renderCollectionView(kind, id) {
           <h1>${esc(col.title)}</h1>
           <div class="view-subtitle">${esc(col.subtitle || `${tracks.length} tracks`)}</div>
           <div class="collection-actions" style="flex-wrap:wrap">
-            <button class="primary-btn" id="btn-col-play">▶ Phát tất cả</button>
+            <button class="primary-btn" id="btn-col-play">Phát tất cả</button>
             <button class="secondary-btn" id="btn-col-shuffle">Trộn bài</button>
-            ${tracks.some((t) => t.source !== "local") ? `<button class="secondary-btn" id="btn-col-dl-all" title="Tải toàn bộ bài hát kèm tag tên/ca sĩ & bìa album">⬇ Tải cả danh sách</button>` : ""}
-            ${isEditablePl ? `<button class="secondary-btn" id="btn-col-edit">✎ Sửa</button><button class="danger-btn" id="btn-col-del">Xóa Playlist</button>` : ""}
+            ${tracks.some((t) => t.source !== "local") ? `<button class="secondary-btn" id="btn-col-dl-all" title="Tải toàn bộ bài hát kèm tag tên/ca sĩ & bìa album">Tải cả danh sách</button>` : ""}
+            ${isEditablePl ? `<button class="secondary-btn" id="btn-col-edit">Sửa</button><button class="danger-btn" id="btn-col-del">Xóa Playlist</button>` : ""}
           </div>
         </div>
       </div>
@@ -2302,7 +2284,7 @@ function renderThemeStudioContent() {
                 <span class="anime-swatch-dot" style="background:${appState.themeCustom.bgTint}"></span>
               </div>
             </div>
-            <div class="theme-card-title">🖼️ Ảnh của bạn</div>
+            <div class="theme-card-title">Ảnh của bạn</div>
             <div class="theme-card-desc">Ảnh nền riêng &amp; phối màu tự trích xuất</div>
           </button>
         ` : ""}
@@ -2365,7 +2347,7 @@ function renderThemeStudioContent() {
         if (tid === "anime:custom") toast("Đã bật ảnh nền riêng với màu thích ứng");
         else {
           const hit = (appState.animeThemesData?.items || []).find((x) => `anime:${x.id}` === tid);
-          if (hit) toast(`🌸 Anime: ${hit.name} (${hit.colName})`);
+          if (hit) toast(`Anime: ${hit.name} (${hit.colName})`);
         }
       });
     });
@@ -2414,13 +2396,13 @@ function renderSettingsView() {
             <div class="setting-desc">Chọn phong cách dịu mắt hoặc Anime/Japanese tự đổi màu theo ảnh nền (Mặc định: Obsidian Dark)</div>
           </div>
           <div class="theme-studio-actions">
-            <button class="secondary-btn" id="btn-theme-random">🎲 Ngẫu nhiên</button>
-            <button class="secondary-btn" id="btn-pick-custom-wp">🖼️ Ảnh từ máy</button>
+            <button class="secondary-btn" id="btn-theme-random">Ngẫu nhiên</button>
+            <button class="secondary-btn" id="btn-pick-custom-wp">Ảnh từ máy</button>
           </div>
         </div>
         <div class="theme-cat-tabs">
           ${THEME_CATEGORIES.map((c) => {
-            const label = c.id === "anime" && animeCount ? `🌸 Anime / Japanese (${animeCount})` : c.label;
+            const label = c.id === "anime" && animeCount ? `Anime / Japanese (${animeCount})` : c.label;
             return `<button class="theme-cat-btn ${appState.themeCategory === c.id ? "active" : ""}" data-theme-cat="${c.id}">${label}</button>`;
           }).join("")}
         </div>
@@ -2431,7 +2413,7 @@ function renderSettingsView() {
         <h3>Tài khoản YouTube Music</h3>
         <div class="setting-row">
           <div>
-            <div><strong>${appState.authenticated ? "● Đã đăng nhập YouTube Music" : "○ Chưa đăng nhập"}</strong></div>
+            <div><strong>${appState.authenticated ? "Đã đăng nhập YouTube Music" : "Chưa đăng nhập"}</strong></div>
             <div class="setting-desc">${appState.authenticated ? "Đang đồng bộ Home, Playlists, Liked Songs & Albums của bạn" : "Đăng nhập để đồng bộ Playlist, Liked Songs và gợi ý cá nhân"}</div>
           </div>
         </div>
@@ -2460,7 +2442,7 @@ function renderSettingsView() {
         <div class="setting-row">
           <div>
             <div><strong>Audio Visualizer theo nhịp bass</strong></div>
-            <div class="setting-desc">Quầng sáng &amp; thanh sóng mảnh ở Now Playing / Focus Lyrics</div>
+            <div class="setting-desc">Quầng sáng &amp; thanh sóng mảnh theo nhịp nhạc ở màn hình Now Playing</div>
           </div>
           <div class="segmented">
             ${[["both", "Cả hai"], ["glow", "Quầng sáng"], ["bars", "Sóng"], ["off", "Tắt"]].map(([k, lbl]) =>
@@ -2512,7 +2494,7 @@ function renderSettingsView() {
         <details style="margin-top:2px">
           <summary class="setting-desc" style="cursor:pointer">Tùy chỉnh Discord Application ID (không bắt buộc)</summary>
           <div style="display:flex;gap:8px;margin-top:8px">
-            <input id="inp-discord-appid" class="modal-input" style="flex:1;height:34px" value="${esc(appState.desktop.discordClientId || "")}" placeholder="Mặc định Spotube (để trống nếu không đổi)" />
+            <input id="inp-discord-appid" class="modal-input" style="flex:1;height:34px" value="${esc(appState.desktop.discordClientId || "")}" placeholder="Mặc định Sora (để trống nếu không đổi)" />
             <button class="secondary-btn" id="btn-save-discord-id" style="padding:6px 12px">Lưu</button>
           </div>
         </details>
@@ -2553,7 +2535,6 @@ function renderSettingsView() {
           <span>Ctrl + ← : Bài trước</span>
           <span>← / → : Tua ±5s</span>
           <span>L : Now Playing / Lyrics</span>
-          <span>F : Focus Lyrics</span>
           <span>Q : Mở Hàng đợi</span>
           <span>Ctrl + M : Mini-Player</span>
           <span>Ctrl + K : Tìm kiếm</span>
@@ -2567,7 +2548,7 @@ function renderSettingsView() {
     loadAnimeThemesManifest().then((loaded) => {
       if (loaded && appState.view === "settings") {
         const animeTab = $('.theme-cat-btn[data-theme-cat="anime"]');
-        if (animeTab) animeTab.textContent = `🌸 Anime / Japanese (${loaded.items?.length || 0})`;
+        if (animeTab) animeTab.textContent = `Anime / Japanese (${loaded.items?.length || 0})`;
       }
     });
   }
@@ -2758,16 +2739,16 @@ async function applySeamlessUpdate() {
   const pill = $("#update-pill");
   const pillSpan = pill?.querySelector("span");
   const btn = $("#btn-apply-update");
-  if (pillSpan) pillSpan.textContent = "↓ Đang cập nhật...";
+  if (pillSpan) pillSpan.textContent = "Đang cập nhật...";
   if (btn) { btn.disabled = true; btn.textContent = "Đang tải..."; }
   toast("Đang cập nhật ngầm — nhạc vẫn phát bình thường...");
 
   try {
     const res = await api("/api/update/apply", { method: "POST" });
     if (res.ok && res.restarting) {
-      if (pillSpan) pillSpan.textContent = "↻ Đang cài đặt lại...";
+      if (pillSpan) pillSpan.textContent = "Đang cài đặt lại...";
       if (btn) btn.textContent = "Đang cài đặt...";
-      toast(`✓ Đã tải v${res.updatedTo || ""} — Spotube đang cài đặt và tự mở lại (~3 giây)...`, 5000);
+      toast(`Đã tải v${res.updatedTo || ""} — Sora đang cài đặt và tự mở lại (~3 giây)...`, 5000);
     } else if (res.ok) {
       appState.appVersion = res.updatedTo || appState.appVersion;
       appState.updateInfo = {
@@ -2779,7 +2760,7 @@ async function applySeamlessUpdate() {
       hotReloadStylesheet();
       updateUpdatePill();
       if (appState.view === "settings") renderSettingsView();
-      toast(`✓ Đã cập nhật lên v${appState.appVersion} (không gián đoạn trải nghiệm!)`, 3600);
+      toast(`Đã cập nhật lên v${appState.appVersion} (không gián đoạn trải nghiệm!)`, 3600);
     } else {
       toast(`Cập nhật lỗi: ${res.error || "Unknown"}`);
       updateUpdatePill();
@@ -2807,7 +2788,7 @@ async function checkUpdatesSilently(force = false) {
     appState.updateInfo = u;
     updateUpdatePill();
     if (u.hasUpdate && (!prevHadUpdate || prevRemote !== u.remoteVersion)) {
-      toast(`Có bản cập nhật mới v${u.remoteVersion} — bấm ↑ góc trên để cập nhật không gián đoạn`, 4000);
+      toast(`Có bản cập nhật mới v${u.remoteVersion} — bấm nút Cập nhật góc trên để cài đặt`, 4000);
     }
     if (appState.view === "settings") renderSettingsView();
   } catch {}
@@ -2818,7 +2799,7 @@ function updateUpdatePill() {
   if (!pill) return;
   if (appState.updateInfo?.hasUpdate) {
     pill.style.display = "inline-flex";
-    pill.querySelector("span").textContent = `↑ Cập nhật v${appState.updateInfo.remoteVersion}`;
+    pill.querySelector("span").textContent = `Cập nhật v${appState.updateInfo.remoteVersion}`;
     pill.title = `Bấm để cập nhật ngay lên v${appState.updateInfo.remoteVersion} (không dừng nhạc, không reset app)`;
   } else {
     pill.style.display = "none";
@@ -2925,7 +2906,7 @@ function renderQueueIfOpen() {
             <div class="q-title">${esc(tr.title)}</div>
             <div class="q-sub">${badge}<span class="name">${esc(tr.artist)}</span></div>
           </div>
-          <button class="q-rm" data-rm="${realIdx}" title="Xóa khỏi hàng đợi">✕</button>
+          <button class="q-rm" data-rm="${realIdx}" title="Xóa khỏi hàng đợi"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
         </div>`;
     }).join("");
   }
@@ -3102,6 +3083,7 @@ function bindEvents() {
   $("#btn-download").addEventListener("click", () => triggerDownload(appState.queue[appState.currentIndex]));
   $("#btn-lyrics-view").addEventListener("click", () => navigate(appState.view === "nowplaying" ? "home" : "nowplaying"));
   $("#mini-cover-wrap").addEventListener("click", () => navigate("nowplaying"));
+  $("#mini-meta-trigger")?.addEventListener("click", () => navigate("nowplaying"));
 
   $("#btn-queue").addEventListener("click", () => {
     const d = $("#queue-drawer");
@@ -3158,7 +3140,6 @@ function bindEvents() {
     }
     if (tag === "INPUT" || tag === "TEXTAREA") return;
     if (e.key === "Escape") {
-      if (appState.focusLyricsOpen) { window.__toggleFocusLyrics?.(false); return; }
       window.__closeAllPopups?.();
       return;
     }
@@ -3172,7 +3153,6 @@ function bindEvents() {
     else if (e.ctrlKey && e.key === "ArrowLeft") { e.preventDefault(); player.prev(); }
     else if (e.key === "ArrowRight") { e.preventDefault(); player.seekTo((player.active.currentTime || 0) + 5); }
     else if (e.key === "ArrowLeft") { e.preventDefault(); player.seekTo((player.active.currentTime || 0) - 5); }
-    else if (e.key.toLowerCase() === "f") { window.__toggleFocusLyrics?.(); }
     else if (e.key.toLowerCase() === "m") { $("#btn-mute").click(); }
     else if (e.key.toLowerCase() === "q") { $("#btn-queue").click(); }
     else if (e.key.toLowerCase() === "l") { $("#btn-lyrics-view").click(); }

@@ -1,4 +1,4 @@
-/* Spotube Vibe — Web Audio DSP Engine (Crossfade, 10-Band EQ, Normalize, Reverb, Speed, Visualizer) */
+/* Sora — Web Audio DSP Engine (Crossfade, 10-Band EQ, Normalize, Reverb, Speed, Visualizer) */
 
 window.EQ_FREQS = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
 window.EQ_LABELS = ["32", "64", "125", "250", "500", "1K", "2K", "4K", "8K", "16K"];
@@ -13,7 +13,7 @@ window.EQ_PRESETS = {
   custom: { name: "Custom", bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
 };
 
-class SpotubeAudioDSP {
+class SoraAudioDSP {
   constructor(decks) {
     this.decks = decks;
     this.ctx = null;
@@ -344,4 +344,4 @@ class SpotubeAudioDSP {
   }
 }
 
-window.SpotubeAudioDSP = SpotubeAudioDSP;
+window.SoraAudioDSP = SoraAudioDSP;

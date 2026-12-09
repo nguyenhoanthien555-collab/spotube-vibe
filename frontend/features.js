@@ -1,8 +1,8 @@
-/* Spotube Vibe — Pro Features Controller
+/* Sora — Pro Features Controller
  * Audio Studio (10-Band EQ, Crossfade, Auto-Normalize, Speed/Reverb, Visualizer),
- * Focus Lyrics, Bilingual Lyrics, Sleep Timer, Context Menu, Playlists CRUD,
+ * Bilingual Lyrics, Sleep Timer, Context Menu, Playlists CRUD,
  * Recently Played, Smart Offline & Batch Downloads, Mini Wrapped Stats,
- * Mini-Player Always-on-Top, System Tray actions & Discord Rich Presence.
+ * Frameless Mini-Player Always-on-Top, System Tray actions & Discord Rich Presence.
  */
 
 (function () {
@@ -119,7 +119,7 @@
           </div>
 
           <button class="slowed-btn ${isSlowed ? "active" : ""}" id="dsp-slowed-btn">
-            ✨ ${isSlowed ? "Đang bật: Slowed + Reverb (Bấm để tắt)" : "Bật nhanh: Slowed + Reverb (0.85x)"}
+            ${isSlowed ? "Đang bật: Slowed + Reverb (Bấm để tắt)" : "Bật nhanh: Slowed + Reverb (0.85x)"}
           </button>
         </div>
       </div>
@@ -227,7 +227,7 @@
         toast("Đã tắt chế độ Slowed + Reverb");
       } else {
         player.applyDspConfig({ speed: 0.85, reverb: 40, preservePitch: false });
-        toast("✨ Đã bật Slowed + Reverb (0.85x)");
+        toast("Đã bật Slowed + Reverb (0.85x)");
       }
       scheduleSaveState();
       renderDspModalContent(card);
@@ -281,8 +281,6 @@
           document.documentElement.style.setProperty("--viz-bass", "0");
           const npC = $("#np-viz-canvas");
           if (npC) npC.getContext("2d")?.clearRect(0, 0, npC.width, npC.height);
-          const fC = $("#focus-viz-canvas");
-          if (fC) fC.getContext("2d")?.clearRect(0, 0, fC.width, fC.height);
           vizRaf = null;
           return;
         }
@@ -295,10 +293,7 @@
           document.documentElement.style.setProperty("--viz-bass", "0");
         }
         if (mode === "bars" || mode === "both") {
-          if (appState.focusLyricsOpen) {
-            const fCanvas = $("#focus-viz-canvas");
-            if (fCanvas) drawVizCanvas(fCanvas, player.dsp.getFrequencyBars(64), 0.72);
-          } else if (appState.view === "nowplaying" && !appState.miniPlayerOpen) {
+          if (appState.view === "nowplaying" && !appState.miniPlayerOpen) {
             const npCanvas = $("#np-viz-canvas");
             if (npCanvas) drawVizCanvas(npCanvas, player.dsp.getFrequencyBars(34), 0.9);
           }
@@ -322,7 +317,7 @@
   window.__consumeSleepEndOfTrack = () => {
     if (sleepState.mode !== "end_of_track") return false;
     cancelSleepTimer(false);
-    toast("🌙 Hẹn giờ tắt nhạc: Đã dừng sau khi hết bài");
+    toast("Hẹn giờ tắt nhạc: Đã dừng sau khi hết bài");
     return true;
   };
 
@@ -364,7 +359,7 @@
     sleepState.mode = "timed";
     sleepState.endAt = Date.now() + m * 60 * 1000;
     updateSleepBadge();
-    toast(`🌙 Đã hẹn giờ tắt nhạc sau ${m} phút`);
+    toast(`Đã hẹn giờ tắt nhạc sau ${m} phút`);
 
     sleepState.interval = setInterval(() => {
       const remSec = (sleepState.endAt - Date.now()) / 1000;
@@ -383,7 +378,7 @@
         setTimeout(() => player.dsp.resetSleepFade(), 250);
         updateTransportUI();
         updateSleepBadge();
-        toast("🌙 Hẹn giờ tắt nhạc đã êm ái dừng phát");
+        toast("Hẹn giờ tắt nhạc đã êm ái dừng phát");
         return;
       }
       updateSleepBadge();
@@ -394,7 +389,7 @@
     cancelSleepTimer(false);
     sleepState.mode = "end_of_track";
     updateSleepBadge();
-    toast("🌙 Nhạc sẽ tự dừng sau khi hết bài hiện tại");
+    toast("Nhạc sẽ tự dừng sau khi hết bài hiện tại");
   }
 
   function renderSleepPopover() {
@@ -402,7 +397,7 @@
     if (!pop) return;
     pop.innerHTML = `
       <div class="sleep-pop-title">
-        <span>🌙 Hẹn giờ tắt nhạc</span>
+        <span>Hẹn giờ tắt nhạc</span>
         ${sleepState.mode !== "off" ? `<button class="chip-btn danger-subtle" id="sleep-cancel-btn">Hủy</button>` : ""}
       </div>
       <div class="sleep-grid">
@@ -456,7 +451,6 @@
     const myTrack = trackId || appState.lyricsTrackId;
     appState.lyricsSubLoading = true;
     if (appState.view === "nowplaying") renderLyricsPanel();
-    syncFocusLyricsView();
 
     try {
       const res = await api("/api/lyrics/translate", {
@@ -472,129 +466,17 @@
       appState.lyricsSubLines = res.items || [];
       appState.lyricsSubLoading = false;
       if (appState.view === "nowplaying") renderLyricsPanel();
-      syncFocusLyricsView();
     } catch {
       appState.lyricsSubLoading = false;
       if (appState.view === "nowplaying") renderLyricsPanel();
-      syncFocusLyricsView();
     }
   }
   window.__loadBilingualLyrics = loadBilingualLyrics;
 
-  function toggleBilingualMenu(popSelector) {
-    const pop = $(popSelector);
-    if (!pop) return;
-    const isOpen = pop.style.display !== "none";
-    $$(".bilingual-pop").forEach((p) => { p.style.display = "none"; });
-    if (isOpen) return;
-
-    const cur = appState.lyricsBilingual || "off";
-    const opts = [
-      ["off", "Tắt song ngữ"],
-      ["vi", "Dịch Tiếng Việt"],
-      ["roman", "Phiên âm (Romaji / Pinyin / Hàn)"],
-      ["en", "Translate English"],
-    ];
-    pop.innerHTML = opts.map(([k, lbl]) => `
-      <button class="bi-opt ${cur === k ? "active" : ""}" data-bi="${k}">
-        <span>${lbl}</span>${cur === k ? "<span>✓</span>" : ""}
-      </button>`).join("");
-    pop.style.display = "flex";
-
-    pop.querySelectorAll(".bi-opt").forEach((b) => {
-      b.addEventListener("click", (e) => {
-        e.stopPropagation();
-        const nextMode = b.dataset.bi;
-        appState.lyricsBilingual = nextMode;
-        appState.lyricsSubLines = [];
-        pop.style.display = "none";
-        scheduleSaveState();
-        if (nextMode !== "off") {
-          loadBilingualLyrics(appState.lyricsTrackId);
-        }
-        if (appState.view === "nowplaying") renderNowPlayingView();
-        syncFocusLyricsView();
-      });
-    });
-  }
-  window.__toggleBilingualMenu = toggleBilingualMenu;
-
   /* ========================================================================
-     5. FULLSCREEN FOCUS LYRICS (APPLE MUSIC STYLE)
+     5. COMPACT FRAMELESS ALWAYS-ON-TOP MINI-PLAYER & SYSTEM TRAY
      ======================================================================== */
-  function syncFocusLyricsView() {
-    const ov = $("#focus-lyrics-overlay");
-    if (!ov || !appState.focusLyricsOpen) return;
-    const tr = appState.queue[appState.currentIndex];
-    if (!tr) return;
-
-    const imgUrl = tr.thumbnail || ytFallbackThumb(tr);
-    const bg = $("#focus-bg-blur");
-    if (bg) bg.style.backgroundImage = imgUrl ? `url("${imgUrl}")` : "none";
-    const img = $("#focus-cover-img");
-    if (img) setImgWithFallback(img, tr);
-    $("#focus-title").textContent = tr.title || "Unknown";
-    $("#focus-artist").textContent = tr.artist || "Unknown";
-
-    const biBtn = $("#focus-btn-bilingual");
-    if (biBtn) {
-      const m = appState.lyricsBilingual;
-      biBtn.classList.toggle("active", !!(m && m !== "off"));
-      biBtn.title = `Song ngữ: ${m === "vi" ? "Tiếng Việt" : m === "roman" ? "Phiên âm" : m === "en" ? "English" : "Tắt"}`;
-    }
-
-    const box = $("#focus-lyrics-box");
-    const ld = appState.lyricsData;
-    const subs = appState.lyricsBilingual !== "off" ? (appState.lyricsSubLines || []) : [];
-    if (ld.loading) {
-      box.innerHTML = `<div class="lyrics-empty" style="color:rgba(255,255,255,0.65)">Đang tải lời bài hát...</div>`;
-    } else if (ld.synced && ld.synced.length) {
-      box.innerHTML = ld.synced.map((ln, i) => {
-        const sub = subs[i] && subs[i].trim() && subs[i].trim().toLowerCase() !== (ln.text || "").trim().toLowerCase()
-          ? `<span class="lyric-sub">${esc(subs[i])}</span>` : "";
-        return `<div class="lyric-line ${i === appState.activeLyricIdx ? "active" : i < appState.activeLyricIdx ? "past" : ""}" data-t="${ln.time}">${esc(ln.text || "♪")}${sub}</div>`;
-      }).join("");
-      box.querySelectorAll(".lyric-line").forEach((el) => {
-        el.addEventListener("click", () => {
-          const target = Math.max(0, parseFloat(el.dataset.t) - (appState.lyricsData.offset || 0));
-          player.seekTo(target);
-        });
-      });
-      if (appState.activeLyricIdx >= 0) {
-        const activeEl = box.querySelectorAll(".lyric-line")[appState.activeLyricIdx];
-        if (activeEl) activeEl.scrollIntoView({ behavior: "smooth", block: "center" });
-      }
-    } else if (ld.plain) {
-      box.innerHTML = `<div class="lyrics-plain" style="font-size:21px;color:rgba(255,255,255,0.88);max-width:680px">${esc(ld.plain)}</div>`;
-    } else {
-      box.innerHTML = `<div class="lyrics-empty" style="color:rgba(255,255,255,0.55)">Chưa có lời đồng bộ cho bài hát này</div>`;
-    }
-  }
-  window.__syncFocusLyricsView = syncFocusLyricsView;
-
-  function toggleFocusLyrics(force) {
-    const ov = $("#focus-lyrics-overlay");
-    if (!ov) return;
-    const next = typeof force === "boolean" ? force : !appState.focusLyricsOpen;
-    if (next && !appState.queue[appState.currentIndex]) {
-      toast("Hãy chọn một bài hát trước khi mở Focus Lyrics");
-      return;
-    }
-    appState.focusLyricsOpen = next;
-    ov.style.display = next ? "flex" : "none";
-    if (next) {
-      syncFocusLyricsView();
-      syncFocusTransportUI(!player.active.paused && !player.active.ended);
-    }
-  }
-  window.__toggleFocusLyrics = toggleFocusLyrics;
-
-  function syncFocusTransportUI(isPlaying) {
-    const fp = $("#focus-icon-play"), fpa = $("#focus-icon-pause");
-    if (fp && fpa) {
-      fp.style.display = isPlaying ? "none" : "block";
-      fpa.style.display = isPlaying ? "block" : "none";
-    }
+  function syncMiniTransportUI(isPlaying) {
     const mp = $("#mini-icon-play"), mpa = $("#mini-icon-pause");
     if (mp && mpa) {
       mp.style.display = isPlaying ? "none" : "block";
@@ -602,19 +484,21 @@
     }
   }
 
-  /* ========================================================================
-     6. COMPACT ALWAYS-ON-TOP MINI-PLAYER & SYSTEM TRAY
-     ======================================================================== */
   async function toggleMiniPlayer(force) {
     const next = typeof force === "boolean" ? force : !appState.miniPlayerOpen;
     appState.miniPlayerOpen = next;
     document.body.classList.toggle("mini-player-mode", next);
     $("#btn-mini-toggle")?.classList.toggle("active", next);
     if (next) {
-      appState.focusLyricsOpen = false;
-      const ov = $("#focus-lyrics-overlay");
-      if (ov) ov.style.display = "none";
       syncMiniPlayerInfo();
+      syncMiniTransportUI(!player.active.paused && !player.active.ended);
+      const cur = player.active.currentTime || 0;
+      const tr = appState.queue[appState.currentIndex];
+      const dur = isFinite(player.active.duration) && player.active.duration > 0 ? player.active.duration : (tr?.duration || 0);
+      const pct = dur > 0 ? Math.max(0, Math.min(100, (cur / dur) * 100)) : 0;
+      const mf = $("#mini-shell-fill"), mt = $("#mini-shell-time");
+      if (mf) mf.style.width = `${pct}%`;
+      if (mt) mt.textContent = `${fmtTime(cur)} / ${fmtTime(dur)}`;
     }
     if (window.pywebview?.api?.set_mini_player) {
       try { await window.pywebview.api.set_mini_player(next); } catch {}
@@ -628,8 +512,8 @@
     if (!titleEl) return;
     if (!tr) {
       titleEl.textContent = "Chưa phát bài nào";
-      $("#mini-shell-artist").textContent = "Spotube Vibe";
-      $("#mini-shell-lyric").textContent = "♪ Chọn bài hát để bắt đầu";
+      $("#mini-shell-artist").textContent = "Sora";
+      $("#mini-shell-lyric").textContent = "Chọn bài hát để bắt đầu";
       return;
     }
     titleEl.textContent = tr.title || "Unknown";
@@ -641,22 +525,23 @@
     if (art) setImgWithFallback(art, tr);
     syncMiniPlayerLyric(appState.activeLyricIdx);
   }
+  window.__syncMiniPlayerInfo = syncMiniPlayerInfo;
 
   function syncMiniPlayerLyric(idx) {
     const el = $("#mini-shell-lyric");
     if (!el) return;
     const lines = appState.lyricsData?.synced || [];
-    if (lines.length && idx >= 0 && lines[idx]) {
-      el.textContent = `♪ ${lines[idx].text}`;
-    } else if (lines.length) {
-      el.textContent = `♪ ${lines[0].text}`;
+    if (lines.length && idx >= 0 && lines[idx] && lines[idx].text) {
+      el.textContent = lines[idx].text;
+    } else if (lines.length && lines[0] && lines[0].text) {
+      el.textContent = lines[0].text;
     } else {
       const tr = appState.queue[appState.currentIndex];
-      el.textContent = tr ? `♪ ${tr.artist || "Spotube Vibe"}` : "♪ Spotube Vibe";
+      el.textContent = tr ? (tr.artist || "Sora") : "Sora";
     }
   }
 
-  window.__spotubeTrayAction = (action) => {
+  window.__soraTrayAction = (action) => {
     if (action === "toggle_play") player.togglePlay();
     else if (action === "next") player.next(true);
     else if (action === "prev") player.prev();
@@ -683,22 +568,22 @@
     const ytUrl = !isLocal ? `https://music.youtube.com/watch?v=${encodeURIComponent(track.id)}` : "";
 
     const items = [
-      { id: "play_now", label: "▶  Phát ngay" },
-      { id: "play_next", label: "⏭  Phát kế tiếp" },
-      { id: "add_end", label: "➕  Thêm vào cuối hàng đợi" },
-      ...(!isLocal ? [{ id: "radio", label: "📻  Tạo Radio từ bài này" }] : []),
+      { id: "play_now", label: "Phát ngay" },
+      { id: "play_next", label: "Phát kế tiếp" },
+      { id: "add_end", label: "Thêm vào cuối hàng đợi" },
+      ...(!isLocal ? [{ id: "radio", label: "Tạo Radio từ bài này" }] : []),
       { sep: true },
-      { id: "add_pl", label: "📑  Thêm vào Playlist…" },
-      ...(!isLocal ? [{ id: "like", label: liked ? "💔  Bỏ thích bài hát" : "❤️  Thích bài hát" }] : []),
-      ...(!isLocal ? [{ id: "download", label: "⬇  Tải xuống (kèm Tag & Bìa)" }] : []),
+      { id: "add_pl", label: "Thêm vào Playlist..." },
+      ...(!isLocal ? [{ id: "like", label: liked ? "Bỏ thích bài hát" : "Thích bài hát" }] : []),
+      ...(!isLocal ? [{ id: "download", label: "Tải xuống (kèm Tag & Bìa)" }] : []),
       ...(!isLocal ? [
         { sep: true },
-        { id: "copy_yt", label: "🔗  Copy link YouTube" },
-        { id: "open_yt", label: "↗  Mở trên YouTube Music" },
+        { id: "copy_yt", label: "Copy link YouTube" },
+        { id: "open_yt", label: "Mở trên YouTube Music" },
       ] : []),
-      ...(ctx.playlistId ? [{ sep: true }, { id: "rm_pl", label: "🗑  Xóa khỏi Playlist này", danger: true }] : []),
+      ...(ctx.playlistId ? [{ sep: true }, { id: "rm_pl", label: "Xóa khỏi Playlist này", danger: true }] : []),
       ...(typeof ctx.queueIndex === "number" && ctx.queueIndex !== appState.currentIndex
-        ? [{ sep: true }, { id: "rm_q", label: "✕  Xóa khỏi hàng đợi", danger: true }]
+        ? [{ sep: true }, { id: "rm_q", label: "Xóa khỏi hàng đợi", danger: true }]
         : []),
     ];
 
@@ -798,7 +683,7 @@
     card.innerHTML = `
       <div class="modal-header">
         <h3>Tạo Playlist mới</h3>
-        <button class="icon-btn subtle" id="appm-close">✕</button>
+        <button class="icon-btn subtle" id="appm-close" title="Đóng"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
       </div>
       <div class="modal-field">
         <label>Tên Playlist</label>
@@ -868,7 +753,7 @@
     card.innerHTML = `
       <div class="modal-header">
         <h3>Chỉnh sửa Playlist</h3>
-        <button class="icon-btn subtle" id="appm-close">✕</button>
+        <button class="icon-btn subtle" id="appm-close" title="Đóng"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
       </div>
       <div class="modal-field">
         <label>Tên Playlist</label>
@@ -920,7 +805,7 @@
           <h3>Thêm vào Playlist</h3>
           <div class="setting-desc">${esc(track.title)} — ${esc(track.artist)}</div>
         </div>
-        <button class="icon-btn subtle" id="appm-close">✕</button>
+        <button class="icon-btn subtle" id="appm-close" title="Đóng"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
       </div>
       <div id="pl-pick-host" class="pl-pick-list"><div class="setting-desc">Đang tải danh sách playlist...</div></div>
       <div style="display:flex;justify-content:space-between;align-items:center">
@@ -1014,7 +899,7 @@
           <p class="view-subtitle">${tracks.length} bài hát bạn đã phát gần đây</p>
         </div>
         <div style="display:flex;gap:8px">
-          ${tracks.length ? `<button class="primary-btn" id="btn-recent-play-all">▶ Phát tất cả</button><button class="secondary-btn" id="btn-recent-clear">Xóa lịch sử</button>` : ""}
+          ${tracks.length ? `<button class="primary-btn" id="btn-recent-play-all">Phát tất cả</button><button class="secondary-btn" id="btn-recent-clear">Xóa lịch sử</button>` : ""}
         </div>
       </div>
       <div id="recent-tracks-list"></div>
@@ -1062,7 +947,7 @@
         body: JSON.stringify({ name, tracks: remote }),
       });
       if (res.ok) {
-        toast(`⬇ Bắt đầu tải ${remote.length} bài ("${name}") kèm tag & bìa album!`, 3600);
+        toast(`Bắt đầu tải ${remote.length} bài ("${name}") kèm tag & bìa album!`, 3600);
         appState.downloadsTab = "downloads";
         navigate("downloads");
       }
@@ -1123,7 +1008,7 @@
                   <span>Chế độ Offline</span>
                   <span class="switch"><input type="checkbox" id="dl-offline-toggle" ${appState.desktop.offlineMode ? "checked" : ""} /><span class="switch-slider"></span></span>
                 </label>
-                ${tracks.length ? `<button class="primary-btn" id="btn-play-all-offline">▶ Phát tất cả Offline</button>` : ""}
+                ${tracks.length ? `<button class="primary-btn" id="btn-play-all-offline">Phát tất cả Offline</button>` : ""}
               </div>
             </div>
           </div>
@@ -1149,7 +1034,7 @@
       const tracks = data.tracks || [];
       const body = $("#dl-tab-body");
       if (tracks.length) renderTrackTable(body, tracks);
-      else body.innerHTML = `<div class="empty-state">Chưa tải bài hát nào. Bấm nút ⬇ Tải về hoặc "⬇ Tải cả danh sách" trong bất kỳ Playlist nào!</div>`;
+      else body.innerHTML = `<div class="empty-state">Chưa tải bài hát nào. Bấm nút Tải về hoặc "Tải cả danh sách" trong bất kỳ Playlist nào!</div>`;
     } catch {
       $("#dl-tab-body").innerHTML = `<div class="empty-state">Không đọc được thư mục Downloads.</div>`;
     }
@@ -1170,11 +1055,11 @@
         ? `Đang tải (${j.done}/${j.total}): ${j.currentTitle || "..."}`
         : j.status === "cancelled"
         ? `Đã hủy (${j.done}/${j.total})`
-        : `✓ Hoàn tất ${j.done - j.failed}/${j.total} bài${j.failed ? ` (${j.failed} lỗi)` : ""}`;
+        : `Hoàn tất ${j.done - j.failed}/${j.total} bài${j.failed ? ` (${j.failed} lỗi)` : ""}`;
       return `
         <div class="dl-job-card">
           <div class="dl-job-head">
-            <div><strong>⬇ ${esc(j.name)}</strong> <span class="muted-mono" style="margin-left:8px">${pct}%</span></div>
+            <div><strong>${esc(j.name)}</strong> <span class="muted-mono" style="margin-left:8px">${pct}%</span></div>
             <div style="display:flex;gap:8px;align-items:center">
               <span class="setting-desc">${esc(statusTxt)}</span>
               ${j.status === "running" ? `<button class="chip-btn danger-subtle" data-cancel-job="${esc(j.id)}">Dừng</button>` : ""}
@@ -1308,7 +1193,7 @@
 
         <div class="stats-two-col">
           <div class="stats-panel">
-            <h3>🏆 Top Bài hát</h3>
+            <h3>Top Bài hát</h3>
             ${(s.topTracks || []).length
               ? (s.topTracks || []).map((t, i) => `
                   <div class="stat-rank-row" data-st-idx="${i}">
@@ -1325,7 +1210,7 @@
           </div>
 
           <div class="stats-panel">
-            <h3>🎤 Top Nghệ sĩ</h3>
+            <h3>Top Nghệ sĩ</h3>
             ${(s.topArtists || []).length
               ? (s.topArtists || []).map((a, i) => `
                   <div class="stat-rank-row">
@@ -1406,7 +1291,6 @@
     listenTracker.accumSec = 0;
     listenTracker.lastTickMs = Date.now();
     syncMiniPlayerInfo();
-    syncFocusLyricsView();
     syncDiscordPresence(true);
     if (window.pywebview?.api?.update_tray_track) {
       window.pywebview.api.update_tray_track(track.title || "", track.artist || "", !player.active.paused);
@@ -1419,7 +1303,7 @@
   };
 
   window.__onTransportStateChanged = (isPlaying) => {
-    syncFocusTransportUI(isPlaying);
+    syncMiniTransportUI(isPlaying);
     syncDiscordPresence(true);
     if (isPlaying) {
       listenTracker.lastTickMs = Date.now();
@@ -1445,13 +1329,6 @@
     }
 
     const pct = total > 0 ? Math.max(0, Math.min(100, (cur / total) * 100)) : 0;
-    // Update Focus Lyrics scrubber
-    if (appState.focusLyricsOpen) {
-      const fc = $("#focus-time-cur"), ft = $("#focus-time-tot"), ff = $("#focus-progress-fill");
-      if (fc) fc.textContent = fmtTime(cur);
-      if (ft) ft.textContent = fmtTime(total);
-      if (ff) ff.style.width = `${pct}%`;
-    }
     // Update Mini-Player progress & live synced lyric
     if (appState.miniPlayerOpen) {
       const mf = $("#mini-shell-fill"), mt = $("#mini-shell-time");
@@ -1476,7 +1353,6 @@
      13. BIND PRO CONTROLS ONCE DOM IS READY
      ======================================================================== */
   function bindProControls() {
-    $("#btn-dsp")?.addEventListener("click", () => openDspModal());
     $("#dsp-modal-backdrop")?.addEventListener("click", (e) => {
       if (e.target.id === "dsp-modal-backdrop") closeDspModal();
     });
@@ -1517,26 +1393,16 @@
       updateNowPlayingNextChip();
     });
 
-    // Focus Lyrics overlay controls
-    $("#focus-btn-close")?.addEventListener("click", () => toggleFocusLyrics(false));
-    $("#focus-btn-prev")?.addEventListener("click", () => player.prev());
-    $("#focus-btn-play")?.addEventListener("click", () => player.togglePlay());
-    $("#focus-btn-next")?.addEventListener("click", () => player.next(true));
-    $("#focus-btn-bilingual")?.addEventListener("click", (e) => {
-      e.stopPropagation();
-      toggleBilingualMenu("#focus-bilingual-pop");
-    });
-    $("#focus-progress-track")?.addEventListener("click", (e) => {
-      const rect = e.currentTarget.getBoundingClientRect();
-      const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-      const dur = player.active.duration;
-      if (isFinite(dur) && dur > 0) player.seekTo(ratio * dur);
-    });
-
-    // Mini-Player controls
+    // Frameless Mini-Player controls & native window dragging
     $("#btn-mini-toggle")?.addEventListener("click", () => toggleMiniPlayer());
     $("#mini-btn-expand")?.addEventListener("click", () => toggleMiniPlayer(false));
     $("#mini-shell-art-wrap")?.addEventListener("click", () => toggleMiniPlayer(false));
+    $("#mini-shell-body")?.addEventListener("mousedown", (e) => {
+      if (e.button !== 0) return;
+      if (e.target.closest("button, #mini-shell-art-wrap, #mini-shell-progress")) return;
+      e.preventDefault();
+      window.pywebview?.api?.start_window_drag?.();
+    });
     $("#mini-btn-tray")?.addEventListener("click", () => {
       if (window.pywebview?.api?.hide_to_tray) window.pywebview.api.hide_to_tray();
       else toast("Tính năng khay hệ thống hoạt động trên app Desktop");

@@ -16,7 +16,7 @@ VERSION_FILE = ROOT_DIR / "version.json"
 DATA_DIR = ROOT_DIR / "data"
 
 # Only these paths are overwritten during an update; data/, runtime/, .venv/, .git/ are NEVER touched.
-UPDATABLE_FILES = ("main.py", "version.json", "README.txt", "SpotubeLauncher.cs", "PROGRESS.md")
+UPDATABLE_FILES = ("main.py", "version.json", "README.txt", "SoraLauncher.c", "SpotubeLauncher.cs", "PROGRESS.md")
 UPDATABLE_DIRS = ("backend", "frontend", "assets")
 
 

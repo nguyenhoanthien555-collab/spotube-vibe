@@ -63,7 +63,7 @@ def build_payload_zip(out_zip: Path, runtime_dir: Path) -> None:
                     continue
                 zf.write(fp, rel.as_posix())
 
-        for fname in ("main.py", "Spotube.exe", "SpotubeLauncher.cs", "version.json"):
+        for fname in ("main.py", "Sora.exe", "SoraLauncher.c", "SoraLauncher.rc", "Spotube.exe", "SpotubeLauncher.cs", "version.json"):
             fp = ROOT / fname
             if fp.exists():
                 zf.write(fp, fname)
@@ -81,8 +81,12 @@ def build_payload_zip(out_zip: Path, runtime_dir: Path) -> None:
 def compile_setup_exe(payload_zip: Path, out_exe: Path) -> None:
     if not CSC.exists():
         raise FileNotFoundError(f"Missing C# compiler at {CSC}")
-    ico = ROOT / "assets" / "spotube_vibe.ico"
-    logo_png = ROOT / "assets" / "spotube.png"
+    ico = ROOT / "assets" / "sora.ico"
+    if not ico.exists():
+        ico = ROOT / "assets" / "spotube_vibe.ico"
+    logo_png = ROOT / "assets" / "sora.png"
+    if not logo_png.exists():
+        logo_png = ROOT / "assets" / "spotube.png"
     ver_json = ROOT / "version.json"
 
     cmd = [
@@ -111,14 +115,14 @@ def compile_setup_exe(payload_zip: Path, out_exe: Path) -> None:
 
 def write_release_docs(version: str, changelog: str) -> None:
     shutil.copy2(ROOT / "version.json", RELEASE_DIR / "version.json")
-    readme = f"""# Spotube Vibe — Cài đặt nhanh 1-Click (v{version})
+    readme = f"""# Sora — Cài đặt nhanh 1-Click (v{version})
 
-Trình phát nhạc YouTube Music desktop siêu nhẹ, lời bài hát đồng bộ đa nguồn (LRCLib / Musixmatch / NetEase), phát nối tiếp không khựng và **Multi-Theme Studio (22 chủ đề + 805+ giao diện Anime/Japanese tự phối màu theo ảnh nền)**.
+Trình phát nhạc YouTube Music desktop siêu nhẹ, lời bài hát đồng bộ đa nguồn (LRCLib / Musixmatch / NetEase), Audio Pro DSP, phát nối tiếp không khựng và **Multi-Theme Studio (22 chủ đề + 805+ giao diện Anime/Japanese tự phối màu theo ảnh nền)**.
 
 ## Cách cài đặt
 1. Tải về duy nhất tệp **[`Spotube_Setup.exe`](./Spotube_Setup.exe?raw=true)** (~24 MB).
-2. Mở tệp vừa tải và bấm **Cài đặt Spotube** (mặc định cài vào `%LocalAppData%\\Spotube`, **không cần quyền Administrator**).
-3. Mở **Spotube** từ màn hình Desktop hoặc Start Menu — có sẵn nút tự cập nhật trong app cho các phiên bản mới!
+2. Mở tệp vừa tải và bấm **Cài đặt Sora** (mặc định cài vào `%LocalAppData%\\Sora`, **không cần quyền Administrator**).
+3. Mở **Sora** từ màn hình Desktop hoặc Start Menu — có sẵn nút tự cập nhật trong app cho các phiên bản mới!
 
 ## Cập nhật mới nhất (`v{version}`)
 - {changelog}

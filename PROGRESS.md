@@ -1,6 +1,28 @@
-# Spotube Vibe — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
+# Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
-- **Thời gian hoàn thành**: `2026-12-10 02:58 (+07:00)`
+- **Thời gian hoàn thành**: `2026-12-10 03:37 (+07:00)`
+
+### Đổi Tên Toàn Diện Sang **Sora**, Native Host `Sora.exe` (Sửa Task Manager), Mini-Player Không Khung & Tinh Gọn UI (`dev trên nền v1.6.4 — chờ duyệt phát hành` - `2026-12-10 03:37`):
+> *Tuân thủ `RELEASE_RULES.md`: chưa nâng `"version"` trong `version.json` / `appVersion`, chưa tạo tag phát hành và chưa đụng `E:\Spotube_released` cho tới khi anh nghiệm thu & duyệt.*
+
+- **1. Đổi tên toàn diện sang `Sora` & bỏ chữ `VIBE` (`frontend/`, `main.py`, `backend/`, `SpotubeSetup.cs`, `scripts/build_release_exe.py`)**:
+  - Đổi brand wordmark thành **`Sora`** (bỏ hẳn badge `VIBE`), tiêu đề cửa sổ, System Tray (`SoraTray`), Discord Rich Presence, Media Session, thư mục tải mặc định `~/Music/Sora` (giữ tương thích quét lại thư mục `~/Music/Spotube` cũ), icon `assets/sora.ico` / `assets/sora.png`, và shortcut Desktop/Start Menu `Sora.lnk`. Giữ nguyên địa chỉ repo GitHub trong `version.json` để Self-Updater tiếp tục hoạt động.
+- **2. Sửa triệt để Task Manager hiện `Python` bằng Native Win32 Host `Sora.exe` (`SoraLauncher.c`, `SoraLauncher.rc`)**:
+  - Biên dịch `Sora.exe` (C thuần Win32 nhúng trực tiếp `python313.dll` qua `LoadLibraryExW` + `Py_Main`, không dùng MinGW DLL ngoài, nhúng icon Sakura Pulse & `VERSIONINFO` `FileDescription="Sora"` / `ProductName="Sora"`).
+  - Task Manager nay hiển thị trực tiếp tiến trình **`Sora` (`Sora.exe`)** và **0 tiến trình con `python.exe` / `pythonw.exe`**.
+- **3. Tinh gọn giao diện Now Playing, Thanh Player & Loại bỏ 100% Emoji/Icon văn bản (`frontend/index.html`, `frontend/styles.css`, `frontend/app.js`, `frontend/features.js`, `frontend/dsp.js`)**:
+  - Gỡ bỏ hoàn toàn tính năng **Focus Lyrics** (nút mở rộng, overlay, CSS/JS, phím tắt `F`).
+  - Bỏ dấu chấm thông báo trên nút **`⋯`** ở góc trên bên phải màn hình Now Playing.
+  - Gỡ **100% Unicode emoji & ký tự trang trí** trên toàn bộ văn bản giao diện (`🏆 🎤 🌙 ✨ 🌸 🎲 🖼️ 🔍 🌐 ❤️ 💔 📻 📑 🔗 🗑 ➕ ⏭ ⬇ ✎ ▶ ✓ ♪ ✕`), giữ duy nhất các icon điều khiển SVG đơn sắc chuẩn.
+  - Tinh gọn góc phải thanh phát nhạc dưới còn đúng **6 nút**: **Hẹn giờ (Sleep Timer)**, **Queue**, **Download**, **Endless Mode**, **Lyrics**, và **Âm lượng**; **Audio Pro Studio (EQ / Crossfade / Reverb)** mở gọn trong **Settings**.
+  - Cho phép bấm trực tiếp vào **Tên bài hát & Ca sĩ** (`#mini-meta-trigger`) ở góc dưới bên trái để quay lại màn hình **Now Playing** (giống bấm vào ảnh bìa), tách biệt với nút Thích.
+- **4. Mini-Player không khung (Frameless `460×156`) & Tự xuống 2 dòng cho lời dài (`main.py`, `frontend/index.html`, `frontend/styles.css`, `frontend/features.js`)**:
+  - Tắt hoàn toàn thanh tiêu đề Windows (`FormBorderStyle.None`, `ControlBox = False`), áp dụng bo góc Windows 11 (`DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND`), cho phép kéo di chuyển cửa sổ mượt bằng `DesktopBridge.start_window_drag()` (Win32 `ReleaseCapture` + `WM_NCLBUTTONDOWN`/`HTCAPTION`), chỉ giữ 2 nút mảnh bên trong (`—` thu xuống Tray, `⤢` mở lại đầy đủ) và khôi phục trọn vẹn thanh tiêu đề tối khi thoát Mini-Player.
+  - Áp dụng **Phương án A**: lời bài hát dài trong Mini-Player tự xuống dòng gọn tối đa **2 dòng** (`-webkit-line-clamp: 2; line-height: 1.34`), không bị cắt lửng mất câu.
+- **Kết quả kiểm chứng thực tế (`2026-12-10 03:36`)**:
+  - **Audit tự động & Backend/Parity**: `py_compile` 15 file Python PASS, **0 emoji / 0 dấu vết Spotube-VIBE-Focus-dot** trên toàn bộ `frontend/*`, `TestClient(backend.server.app)` (`version=1.6.4`) PASS cả chế độ Rust lẫn Python fallback (`FAST_ANYTHING_DISABLE=1`).
+  - **Playwright E2E (`0` lỗi JS/Console)**: Xác nhận đúng 6 nút góc phải thanh player, bấm `#mini-title` & `#mini-artist` đều quay về `nowplaying`, popover Sleep Timer/Settings/Stats/Context Menu/Audio Studio sạch 0 emoji, và lời dài trong Mini-Player `460×156` xuống chuẩn 2 dòng (`height=33.5px`).
+  - **Chạy thực tế `E:\Spotube\Sora.exe` trên `winsta0\default`**: Xác nhận cửa sổ `Sora` (`1340×840`) và `SoraTray` thuộc trực tiếp **`NAME=Sora.exe` (`DESC=Sora`, `PY_KIDS=0`)**, `Ctrl+M` chuyển mượt sang Mini-Player không khung **`460×156` (`has_caption=False`, `is_topmost=True`)**, và `Ctrl+M` khôi phục sạch về `1340×840` (`has_caption=True`, `is_topmost=False`).
 
 ### Bản Dev Nâng Cấp Toàn Diện Audio Pro, Focus/Bilingual Lyrics, Queue/Playlist, Desktop Tray/Mini-Player & Offline (`dev trên nền v1.6.4 — chờ duyệt phát hành` - `2026-12-10 02:58`):
 > *Tuân thủ `RELEASE_RULES.md`: chưa nâng `"version"` trong `version.json` / `appVersion`, chưa tạo tag phát hành và chưa đụng `E:\Spotube_released` cho tới khi anh nghiệm thu & duyệt.*
