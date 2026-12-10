@@ -1,0 +1,214 @@
+use std::{path::PathBuf, sync::mpsc};
+
+pub enum Media {
+    Online(String),
+    File(PathBuf),
+}
+
+pub enum Command {
+    Load(Media),
+    Toggle,
+}
+
+pub struct Events {
+    #[cfg(not(target_os = "ios"))]
+    states: mpsc::Receiver<Result<bool, String>>,
+    #[cfg(target_os = "ios")]
+    input: mpsc::Receiver<Command>,
+    #[cfg(target_os = "ios")]
+    player: Option<PlatformPlayer>,
+}
+
+impl Events {
+    pub fn drain(&mut self) -> Vec<Result<bool, String>> {
+        #[cfg(not(target_os = "ios"))]
+        return self.states.try_iter().collect();
+
+        #[cfg(target_os = "ios")]
+        self.input
+            .try_iter()
+            .map(|command| dispatch(&mut self.player, command))
+            .collect()
+    }
+}
+
+fn dispatch(player: &mut Option<PlatformPlayer>, command: Command) -> Result<bool, String> {
+    match command {
+        Command::Load(media) => {
+            player.take();
+            *player = Some(PlatformPlayer::open(media)?);
+            Ok(true)
+        }
+        Command::Toggle => player.as_mut().map_or(Ok(false), PlatformPlayer::toggle),
+    }
+}
+
+pub fn spawn() -> (mpsc::Sender<Command>, Events) {
+    let (commands, input) = mpsc::channel();
+
+    #[cfg(target_os = "ios")]
+    return (
+        commands,
+        Events {
+            input,
+            player: None,
+        },
+    );
+
+    #[cfg(not(target_os = "ios"))]
+    {
+        let (output, states) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut player = None;
+            for command in input {
+                if output.send(dispatch(&mut player, command)).is_err() {
+                    break;
+                }
+            }
+        });
+        (commands, Events { states })
+    }
+}
+
+#[cfg(target_os = "android")]
+struct PlatformPlayer {
+    vm: jni::JavaVM,
+    object: jni::objects::GlobalRef,
+}
+
+#[cfg(target_os = "android")]
+impl PlatformPlayer {
+    fn open(media: Media) -> Result<Self, String> {
+        let source = match media {
+            Media::Online(url) => url,
+            Media::File(path) => path.to_str().ok_or("Tên tệp không hợp lệ")?.to_owned(),
+        };
+        // android-activity owns the JVM for the lifetime of the process.
+        let vm = unsafe { jni::JavaVM::from_raw(ndk_context::android_context().vm().cast()) }
+            .map_err(|error| error.to_string())?;
+        let object = {
+            let mut env = vm
+                .attach_current_thread()
+                .map_err(|error| error.to_string())?;
+            let player = env
+                .new_object("android/media/MediaPlayer", "()V", &[])
+                .map_err(|error| error.to_string())?;
+            let configure = (|| -> jni::errors::Result<()> {
+                let source = env.new_string(source)?;
+                env.call_method(
+                    &player,
+                    "setDataSource",
+                    "(Ljava/lang/String;)V",
+                    &[(&source).into()],
+                )?;
+                env.call_method(&player, "prepare", "()V", &[])?;
+                env.call_method(&player, "start", "()V", &[])?;
+                Ok(())
+            })();
+            if let Err(error) = configure {
+                let _ = env.exception_clear();
+                let _ = env.call_method(&player, "release", "()V", &[]);
+                return Err(error.to_string());
+            }
+            env.new_global_ref(player)
+                .map_err(|error| error.to_string())?
+        };
+        Ok(Self { vm, object })
+    }
+
+    fn toggle(&mut self) -> Result<bool, String> {
+        let mut env = self
+            .vm
+            .attach_current_thread()
+            .map_err(|error| error.to_string())?;
+        let result = (|| -> jni::errors::Result<bool> {
+            let playing = env
+                .call_method(&self.object, "isPlaying", "()Z", &[])?
+                .z()?;
+            env.call_method(
+                &self.object,
+                if playing { "pause" } else { "start" },
+                "()V",
+                &[],
+            )?;
+            Ok(!playing)
+        })();
+        result.map_err(|error| {
+            let _ = env.exception_clear();
+            error.to_string()
+        })
+    }
+}
+
+#[cfg(target_os = "android")]
+impl Drop for PlatformPlayer {
+    fn drop(&mut self) {
+        if let Ok(mut env) = self.vm.attach_current_thread() {
+            let _ = env.call_method(&self.object, "release", "()V", &[]);
+        }
+    }
+}
+
+#[cfg(target_os = "ios")]
+struct PlatformPlayer(objc2::rc::Retained<objc2_av_foundation::AVPlayer>);
+
+#[cfg(target_os = "ios")]
+impl PlatformPlayer {
+    fn open(media: Media) -> Result<Self, String> {
+        use objc2_av_foundation::AVPlayer;
+        use objc2_foundation::{NSString, NSURL};
+        objc2::rc::autoreleasepool(|_| {
+            let url = match media {
+                Media::Online(address) => NSURL::URLWithString(&NSString::from_str(&address))
+                    .ok_or("Địa chỉ phát không hợp lệ")?,
+                Media::File(path) => NSURL::fileURLWithPath(&NSString::from_str(
+                    path.to_str().ok_or("Tên tệp không hợp lệ")?,
+                )),
+            };
+            let main_thread =
+                objc2::MainThreadMarker::new().ok_or("Trình phát cần chạy trên luồng chính")?;
+            let player = unsafe { AVPlayer::playerWithURL(&url, main_thread) };
+            unsafe { player.play() };
+            Ok(Self(player))
+        })
+    }
+
+    fn toggle(&mut self) -> Result<bool, String> {
+        unsafe {
+            if self.0.rate() > 0.0 {
+                self.0.pause();
+                Ok(false)
+            } else {
+                self.0.play();
+                Ok(true)
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "ios")]
+impl Drop for PlatformPlayer {
+    fn drop(&mut self) {
+        unsafe {
+            self.0.pause();
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+struct PlatformPlayer;
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+impl PlatformPlayer {
+    fn open(media: Media) -> Result<Self, String> {
+        let source = match media {
+            Media::Online(address) => address,
+            Media::File(path) => path.display().to_string(),
+        };
+        Err(format!("Hãy thử phát trên Android hoặc iOS ({source})"))
+    }
+
+    fn toggle(&mut self) -> Result<bool, String> {
+        Ok(false)
+    }
+}

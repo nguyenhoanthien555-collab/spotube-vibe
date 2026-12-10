@@ -1,0 +1,26 @@
+name: SoraMobile
+settings:
+  ENABLE_USER_SCRIPT_SANDBOXING: NO
+targets:
+  SoraMobile:
+    type: application
+    platform: iOS
+    deploymentTarget: '15.0'
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: app.soravibe.mobile
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Sora
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+          UISceneConfigurations:
+            UIWindowSceneSessionRoleApplication:
+              - UISceneConfigurationName: Slint
+                UISceneDelegateClassName: SlintWindowSceneDelegate
+    postCompileScripts:
+      - name: Build Rust application
+        script: /bin/bash "$SRCROOT/build.bash"
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(EXECUTABLE_PATH)

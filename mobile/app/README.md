@@ -1,0 +1,39 @@
+# Sora Mobile
+
+Ứng dụng Slint dùng thư viện Rust trong `mobile/` để chọn bài trong hàng đợi và quản lý tải xuống. Android dùng MediaPlayer, iOS dùng AVPlayer.
+
+## Nguồn nhạc
+
+Trong **Nguồn nhạc**, nhập URL HTTPS của danh mục JSON. Máy chủ cần cung cấp URL phát trực tiếp và có thể cấp riêng URL tải cho các bài cho phép lưu. Khi tải xong, bài xuất hiện trong **Đã tải** trong phiên đang mở. Sora ưu tiên tệp đã lưu mỗi khi mở bài đó.
+
+```json
+{
+  "tracks": [
+    {
+      "id": "song-id",
+      "title": "Tên bài",
+      "artist": "Nghệ sĩ",
+      "duration": 180,
+      "format": "m4a",
+      "stream_url": "https://music.example/song.m4a",
+      "download_url": "https://music.example/song.m4a"
+    }
+  ]
+}
+```
+
+`duration` tính bằng giây, `id` phải ổn định qua các lần tải danh mục. `format` là một trong `aac`, `flac`, `m4a`, `mp3`, `ogg`, `wav` hoặc `webm`. Dùng định dạng mà cả thiết bị đích hỗ trợ, chẳng hạn M4A/AAC hoặc MP3. Bỏ `download_url` cho bài chỉ phát trực tuyến. Bản debug cho phép nguồn HTTP tại `127.0.0.1` để kiểm thử qua `adb reverse`.
+
+## Android
+
+```sh
+rustup target add aarch64-linux-android x86_64-linux-android
+cargo install cargo-apk2 --locked
+cargo apk2 build --manifest-path mobile/app/Cargo.toml --lib --target aarch64-linux-android
+```
+
+Dùng `x86_64-linux-android` cho máy giả lập x86-64. Android SDK Platform phải nằm trong dải API của NDK được chọn.
+
+## iOS
+
+Trên macOS có Xcode và XcodeGen, cài các Rust target `aarch64-apple-ios` và `aarch64-apple-ios-sim`. Chạy `xcodegen generate` trong `mobile/app/ios`, mở `SoraMobile.xcodeproj` và chọn đích chạy hoặc ký app trong Xcode.

@@ -2,6 +2,13 @@
 
 - **Thời gian hoàn thành**: `2026-12-10 03:58 (+07:00)`
 
+### Ứng dụng thử nghiệm Sora Mobile (`2026-12-11 02:26 (+07:00)`)
+
+- Nối giao diện Rust/Slint với danh mục nhạc HTTPS, tìm kiếm, trình phát hệ thống và thư viện **Đã tải**. Nguồn nhạc hiện dùng danh mục JSON có URL phát và URL tải riêng.
+- Android Emulator API 35 đã mở APK, phát bài mẫu qua mạng, cập nhật mục **Đã tải** ngay trong phiên hoạt động và phát tệp cục bộ sau khi tắt Wi‑Fi, dữ liệu di động và ngắt máy chủ thử. Nhật ký Android ghi đủ 128.000 mẫu cho bài WAV 16 giây khi phát cục bộ. Đã kiểm tra giao diện sau khi sửa khoảng an toàn quanh thanh hệ thống.
+- Đã đóng gói APK thử nghiệm x86-64 và ARM64. APK ARM64 xác minh được chữ ký debug. Kiểm thử trên thiết bị ARM64 thật và đóng gói iOS còn cần môi trường tương ứng.
+- Phần này chưa kết nối thư viện YouTube Music theo tài khoản và chưa đạt toàn bộ tính năng của Sora PC 1.7.0.
+
 ### Thư viện bài đã tải cho Sora Mobile (`2026-12-11 02:02 (+07:00)`)
 
 - Lưu riêng dữ liệu đang tải. Khi tệp hoàn tất và có thông tin bài hát, thư viện Rust phát sự kiện ngay cho màn hình đang theo dõi. Bài đã tải được ưu tiên khi chọn nguồn phát, kể cả khi mất mạng.

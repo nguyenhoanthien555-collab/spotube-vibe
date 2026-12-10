@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="app.soravibe.mobile" android:versionCode="1" android:versionName="0.1.0">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <application android:label="Sora" android:hasCode="false"
+        android:networkSecurityConfig="@xml/network_security_config">
+        <activity android:name="android.app.NativeActivity" android:exported="true"
+            android:configChanges="keyboardHidden|orientation|screenSize">
+            <meta-data android:name="android.app.lib_name" android:value="sora_mobile" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

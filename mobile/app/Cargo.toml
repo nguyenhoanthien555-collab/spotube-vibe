@@ -1,0 +1,42 @@
+[package]
+name = "sora-mobile"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+sora-mobile-core = { path = ".." }
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-18"] }
+ureq = { version = "3", features = ["json"] }
+url = { version = "2", features = ["serde"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+ndk-context = "0.1"
+slint = { version = "=1.19.1", default-features = false, features = ["backend-android-activity-06", "renderer-femtovg"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2 = "0.6"
+objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVPlayer"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL"] }
+slint = { version = "=1.19.1", default-features = false, features = ["backend-winit", "renderer-skia"] }
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+slint = { version = "=1.19.1", default-features = false, features = ["backend-winit", "renderer-femtovg", "accessibility"] }
+
+[build-dependencies]
+slint-build = "=1.19.1"
+
+[package.metadata.android]
+package = "app.soravibe.mobile"
+build_targets = ["aarch64-linux-android", "x86_64-linux-android"]
+manifest_override = "android/AndroidManifest.xml"
+resources = "android/res"
+
+[package.metadata.android.sdk]
+min_sdk_version = 26
+target_sdk_version = 35
