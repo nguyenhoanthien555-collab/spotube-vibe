@@ -2,6 +2,11 @@
 
 - **Thời gian hoàn thành**: `2026-12-10 03:58 (+07:00)`
 
+### Điều khiển phát trên Sora Mobile (`2026-12-11 02:31 (+07:00)`)
+
+- Thêm thanh tua, nút **Trước** và chuyển sang bài kế trong hàng đợi khi trình phát kết thúc bài. Đã thử tua gần cuối, thấy tự chuyển bài và bấm **Trước** để quay lại trên Android Emulator API 35.
+- Clippy và 9 kiểm thử lõi đạt. APK x86-64 và ARM64 đã build lại. Mã AVPlayer kiểm tra biên dịch riêng cho iOS ARM64 đạt. Kiểm tra toàn bộ app iOS trên Windows dừng vì thiếu Apple SDK và `xcrun`.
+
 ### Ứng dụng thử nghiệm Sora Mobile (`2026-12-11 02:26 (+07:00)`)
 
 - Nối giao diện Rust/Slint với danh mục nhạc HTTPS, tìm kiếm, trình phát hệ thống và thư viện **Đã tải**. Nguồn nhạc hiện dùng danh mục JSON có URL phát và URL tải riêng.

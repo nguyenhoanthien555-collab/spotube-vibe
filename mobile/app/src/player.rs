@@ -8,11 +8,23 @@ pub enum Media {
 pub enum Command {
     Load(Media),
     Toggle,
+    Seek(u32),
+    Inspect,
+}
+
+pub enum Update {
+    Playing(bool),
+    Position {
+        elapsed: u32,
+        duration: u32,
+        playing: bool,
+    },
+    Unchanged,
 }
 
 pub struct Events {
     #[cfg(not(target_os = "ios"))]
-    states: mpsc::Receiver<Result<bool, String>>,
+    states: mpsc::Receiver<Result<Update, String>>,
     #[cfg(target_os = "ios")]
     input: mpsc::Receiver<Command>,
     #[cfg(target_os = "ios")]
@@ -20,7 +32,7 @@ pub struct Events {
 }
 
 impl Events {
-    pub fn drain(&mut self) -> Vec<Result<bool, String>> {
+    pub fn drain(&mut self) -> Vec<Result<Update, String>> {
         #[cfg(not(target_os = "ios"))]
         return self.states.try_iter().collect();
 
@@ -32,14 +44,25 @@ impl Events {
     }
 }
 
-fn dispatch(player: &mut Option<PlatformPlayer>, command: Command) -> Result<bool, String> {
+fn dispatch(player: &mut Option<PlatformPlayer>, command: Command) -> Result<Update, String> {
     match command {
         Command::Load(media) => {
             player.take();
             *player = Some(PlatformPlayer::open(media)?);
-            Ok(true)
+            Ok(Update::Playing(true))
         }
-        Command::Toggle => player.as_mut().map_or(Ok(false), PlatformPlayer::toggle),
+        Command::Toggle => player.as_mut().map_or(Ok(Update::Unchanged), |player| {
+            player.toggle().map(Update::Playing)
+        }),
+        Command::Seek(elapsed) => {
+            if let Some(player) = player {
+                player.seek(elapsed)?;
+            }
+            Ok(Update::Unchanged)
+        }
+        Command::Inspect => player
+            .as_mut()
+            .map_or(Ok(Update::Unchanged), PlatformPlayer::position),
     }
 }
 
@@ -138,6 +161,55 @@ impl PlatformPlayer {
             error.to_string()
         })
     }
+
+    fn seek(&mut self, elapsed: u32) -> Result<(), String> {
+        let mut env = self
+            .vm
+            .attach_current_thread()
+            .map_err(|error| error.to_string())?;
+        env.call_method(
+            &self.object,
+            "seekTo",
+            "(I)V",
+            &[jni::objects::JValue::Int(
+                elapsed.min(i32::MAX as u32) as i32
+            )],
+        )
+        .map(|_| ())
+        .map_err(|error| {
+            let _ = env.exception_clear();
+            error.to_string()
+        })
+    }
+
+    fn position(&mut self) -> Result<Update, String> {
+        let mut env = self
+            .vm
+            .attach_current_thread()
+            .map_err(|error| error.to_string())?;
+        let position = (|| -> jni::errors::Result<Update> {
+            let elapsed = env
+                .call_method(&self.object, "getCurrentPosition", "()I", &[])?
+                .i()?
+                .max(0) as u32;
+            let duration = env
+                .call_method(&self.object, "getDuration", "()I", &[])?
+                .i()?
+                .max(0) as u32;
+            let playing = env
+                .call_method(&self.object, "isPlaying", "()Z", &[])?
+                .z()?;
+            Ok(Update::Position {
+                elapsed,
+                duration,
+                playing,
+            })
+        })();
+        position.map_err(|error| {
+            let _ = env.exception_clear();
+            error.to_string()
+        })
+    }
 }
 
 #[cfg(target_os = "android")]
@@ -184,6 +256,31 @@ impl PlatformPlayer {
             }
         }
     }
+
+    fn seek(&mut self, elapsed: u32) -> Result<(), String> {
+        unsafe {
+            self.0.seekToTime(objc2_core_media::CMTime::with_seconds(
+                f64::from(elapsed) / 1000.0,
+                1000,
+            ));
+        }
+        Ok(())
+    }
+
+    fn position(&mut self) -> Result<Update, String> {
+        unsafe {
+            let elapsed = self.0.currentTime().seconds();
+            let duration = self
+                .0
+                .currentItem()
+                .map_or(0.0, |item| item.duration().seconds());
+            Ok(Update::Position {
+                elapsed: (elapsed * 1000.0) as u32,
+                duration: (duration * 1000.0) as u32,
+                playing: self.0.rate() > 0.0,
+            })
+        }
+    }
 }
 
 #[cfg(target_os = "ios")]
@@ -210,5 +307,17 @@ impl PlatformPlayer {
 
     fn toggle(&mut self) -> Result<bool, String> {
         Ok(false)
+    }
+
+    fn seek(&mut self, _elapsed: u32) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn position(&mut self) -> Result<Update, String> {
+        Ok(Update::Position {
+            elapsed: 0,
+            duration: 0,
+            playing: false,
+        })
     }
 }

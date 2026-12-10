@@ -2,11 +2,11 @@ mod catalog;
 mod player;
 
 use catalog::Song;
-use player::{Command, Media};
+use player::{Command, Media, Update};
 use slint::{ComponentHandle, ModelRc, Timer, TimerMode, VecModel};
 use sora_mobile_core::{
     downloads::{DownloadedTrack, Downloads},
-    queue::{Next, Queue, Track},
+    queue::{Next, Previous, Queue, Track},
 };
 use std::{
     cell::RefCell,
@@ -111,6 +111,9 @@ fn play(ui: &SoraWindow, state: &State, downloads: &Downloads, controls: &mpsc::
     };
     ui.set_playing_title(track.title.as_str().into());
     ui.set_playing_artist(track.artist.as_str().into());
+    ui.set_elapsed(0.0);
+    ui.set_duration(0.0);
+    ui.set_playing(false);
     ui.set_status("Đang mở bài hát…".into());
     let _ = controls.send(Command::Load(media));
 }
@@ -230,9 +233,52 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             }
         });
     }
-    ui.on_toggle_play(move || {
-        let _ = controls.send(Command::Toggle);
-    });
+    {
+        let (state, ui, downloads, controls) = (
+            state.clone(),
+            ui.as_weak(),
+            downloads.clone(),
+            controls.clone(),
+        );
+        ui.unwrap().on_previous(move || {
+            let ui = ui.unwrap();
+            let mut state = state.borrow_mut();
+            match state.queue.previous(ui.get_elapsed() as u64) {
+                Previous::Play(index) => {
+                    state.queue.select(index);
+                    play(&ui, &state, &downloads, &controls);
+                }
+                Previous::Restart => {
+                    let _ = controls.send(Command::Seek(0));
+                }
+                Previous::Stop => {}
+            }
+        });
+    }
+    {
+        let controls = controls.clone();
+        ui.on_toggle_play(move || {
+            let _ = controls.send(Command::Toggle);
+        });
+    }
+    {
+        let controls = controls.clone();
+        ui.on_seek(move |elapsed| {
+            let _ = controls.send(Command::Seek(elapsed as u32));
+        });
+    }
+    let progress = Timer::default();
+    {
+        let (controls, ui) = (controls.clone(), ui.as_weak());
+        progress.start(TimerMode::Repeated, Duration::from_millis(300), move || {
+            if ui
+                .upgrade()
+                .is_some_and(|ui| !ui.get_playing_title().is_empty())
+            {
+                let _ = controls.send(Command::Inspect);
+            }
+        });
+    }
     {
         let (state, ui, downloads) = (state.clone(), ui.as_weak(), downloads.clone());
         ui.unwrap().on_download(move |index| {
@@ -323,10 +369,30 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         }
         for status in playback.borrow_mut().drain() {
             match status {
-                Ok(playing) => {
+                Ok(Update::Playing(playing)) => {
                     ui.set_playing(playing);
                     ui.set_status("".into());
                 }
+                Ok(Update::Position {
+                    elapsed,
+                    duration,
+                    playing,
+                }) => {
+                    ui.set_elapsed(elapsed.min(duration) as f32);
+                    ui.set_duration(duration as f32);
+                    if !playing
+                        && ui.get_playing()
+                        && duration > 0
+                        && elapsed >= duration.saturating_sub(300)
+                    {
+                        ui.set_playing(false);
+                        if let Next::Play(index) = state.queue.next(false, 0) {
+                            state.queue.select(index);
+                            play(&ui, &state, &downloads, &controls);
+                        }
+                    }
+                }
+                Ok(Update::Unchanged) => {}
                 Err(error) => {
                     ui.set_playing(false);
                     ui.set_status(format!("Không phát được: {error}").into());

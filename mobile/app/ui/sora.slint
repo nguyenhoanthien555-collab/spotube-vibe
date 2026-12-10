@@ -1,4 +1,4 @@
-import { Button, LineEdit, ScrollView } from "std-widgets.slint";
+import { Button, LineEdit, ScrollView, Slider } from "std-widgets.slint";
 
 export struct SongRow {
     title: string,
@@ -19,6 +19,8 @@ export component SoraWindow inherits Window {
     in property <string> playing-title;
     in property <string> playing-artist;
     in property <bool> playing;
+    in property <float> elapsed;
+    in property <float> duration;
     in property <string> status;
     in-out property <int> page: 0;
     in-out property <string> catalog-url;
@@ -30,6 +32,8 @@ export component SoraWindow inherits Window {
     callback download(int);
     callback toggle-play();
     callback next();
+    callback previous();
+    callback seek(float);
 
     VerticalLayout {
         padding-top: 18px + root.safe-area-insets.top;
@@ -105,19 +109,30 @@ export component SoraWindow inherits Window {
         if root.status != "": Text { text: root.status; color: #b8b8c4; wrap: word-wrap; }
 
         Rectangle {
-            height: 62px;
+            height: root.duration > 0 ? 86px : 62px;
             background: #1a1a21;
             border-radius: 12px;
-            HorizontalLayout {
+            VerticalLayout {
                 padding: 8px;
-                spacing: 8px;
-                VerticalLayout {
-                    alignment: center;
-                    Text { text: root.playing-title == "" ? "Chưa phát nhạc" : root.playing-title; color: #f5f5f7; overflow: elide; }
-                    Text { text: root.playing-artist; color: #a1a1aa; font-size: 12px; overflow: elide; }
+                spacing: 4px;
+                if root.duration > 0: Slider {
+                    accessible-label: "Vị trí phát";
+                    minimum: 0;
+                    maximum: root.duration;
+                    value: root.elapsed;
+                    released(value) => { root.seek(value); }
                 }
-                Button { text: root.playing ? "Tạm dừng" : "Phát"; enabled: root.playing-title != ""; clicked => { root.toggle-play(); } }
-                Button { text: "Tiếp"; enabled: root.playing-title != ""; clicked => { root.next(); } }
+                HorizontalLayout {
+                    spacing: 6px;
+                    VerticalLayout {
+                        alignment: center;
+                        Text { text: root.playing-title == "" ? "Chưa phát nhạc" : root.playing-title; color: #f5f5f7; overflow: elide; }
+                        Text { text: root.playing-artist; color: #a1a1aa; font-size: 12px; overflow: elide; }
+                    }
+                    Button { text: "Trước"; enabled: root.playing-title != ""; clicked => { root.previous(); } }
+                    Button { text: root.playing ? "Tạm dừng" : "Phát"; enabled: root.playing-title != ""; clicked => { root.toggle-play(); } }
+                    Button { text: "Tiếp"; enabled: root.playing-title != ""; clicked => { root.next(); } }
+                }
             }
         }
 
