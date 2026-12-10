@@ -1,0 +1,197 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Track {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub artist: String,
+    #[serde(default)]
+    pub album: String,
+    #[serde(default)]
+    pub duration: u32,
+    #[serde(default)]
+    pub thumbnail: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Repeat {
+    #[default]
+    Off,
+    All,
+    One,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Next {
+    Play(usize),
+    ExtendRadio,
+    Stop,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Previous {
+    Play(usize),
+    Restart,
+    Stop,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", from = "SavedQueue")]
+pub struct Queue {
+    queue: Vec<Track>,
+    current_index: usize,
+    shuffle: bool,
+    repeat: Repeat,
+    endless_playback: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct SavedQueue {
+    queue: Vec<Track>,
+    current_index: i64,
+    shuffle: bool,
+    repeat: Repeat,
+    endless_playback: bool,
+}
+
+impl Default for SavedQueue {
+    fn default() -> Self {
+        Self {
+            queue: Vec::new(),
+            current_index: 0,
+            shuffle: false,
+            repeat: Repeat::Off,
+            endless_playback: true,
+        }
+    }
+}
+
+impl From<SavedQueue> for Queue {
+    fn from(saved: SavedQueue) -> Self {
+        let mut queue = Self {
+            queue: Vec::new(),
+            current_index: 0,
+            shuffle: saved.shuffle,
+            repeat: saved.repeat,
+            endless_playback: saved.endless_playback,
+        };
+        queue.replace(
+            saved.queue,
+            usize::try_from(saved.current_index.max(0)).unwrap_or(usize::MAX),
+        );
+        queue
+    }
+}
+
+impl Default for Queue {
+    fn default() -> Self {
+        SavedQueue::default().into()
+    }
+}
+
+impl Queue {
+    pub fn tracks(&self) -> &[Track] {
+        &self.queue
+    }
+
+    pub fn current_index(&self) -> Option<usize> {
+        (!self.queue.is_empty()).then_some(self.current_index)
+    }
+
+    pub fn current(&self) -> Option<&Track> {
+        self.queue.get(self.current_index)
+    }
+
+    pub fn replace(&mut self, tracks: Vec<Track>, start: usize) {
+        self.current_index = start.min(tracks.len().saturating_sub(1));
+        self.queue = tracks;
+    }
+
+    pub fn select(&mut self, index: usize) -> bool {
+        if index >= self.queue.len() {
+            return false;
+        }
+        self.current_index = index;
+        true
+    }
+
+    pub fn enqueue(&mut self, track: Track, play_next: bool) {
+        if play_next && !self.queue.is_empty() {
+            self.queue.insert(self.current_index + 1, track);
+        } else {
+            self.queue.push(track);
+        }
+    }
+
+    pub fn remove_upcoming(&mut self, index: usize) -> Option<Track> {
+        if index <= self.current_index || index >= self.queue.len() {
+            return None;
+        }
+        Some(self.queue.remove(index))
+    }
+
+    pub fn move_upcoming(&mut self, from: usize, to: usize) -> bool {
+        let upcoming = (self.current_index + 1)..self.queue.len();
+        if !upcoming.contains(&from) || !upcoming.contains(&to) {
+            return false;
+        }
+        let track = self.queue.remove(from);
+        self.queue.insert(to, track);
+        true
+    }
+
+    pub fn set_modes(&mut self, shuffle: bool, repeat: Repeat, endless_playback: bool) {
+        self.shuffle = shuffle;
+        self.repeat = repeat;
+        self.endless_playback = endless_playback;
+    }
+
+    /// `shuffle_pick` chooses an index among the other tracks. It stays under
+    /// the caller's control so the player can preload the same choice it plays.
+    pub fn next(&self, manual: bool, shuffle_pick: usize) -> Next {
+        let Some(current) = self.current_index() else {
+            return Next::Stop;
+        };
+        if !manual && self.repeat == Repeat::One {
+            return Next::Play(current);
+        }
+        let len = self.queue.len();
+        if self.shuffle && len > 1 {
+            let pick = shuffle_pick % (len - 1);
+            return Next::Play(pick + usize::from(pick >= current));
+        }
+        if current + 1 < len {
+            return Next::Play(current + 1);
+        }
+        if self.repeat == Repeat::All {
+            return Next::Play(0);
+        }
+        if self.endless_playback {
+            return Next::ExtendRadio;
+        }
+        Next::Stop
+    }
+
+    pub fn previous(&self, position_ms: u64) -> Previous {
+        let Some(current) = self.current_index() else {
+            return Previous::Stop;
+        };
+        if position_ms > 3500 {
+            return Previous::Restart;
+        }
+        if current > 0 {
+            return Previous::Play(current - 1);
+        }
+        if self.repeat == Repeat::All {
+            return Previous::Play(self.queue.len() - 1);
+        }
+        Previous::Restart
+    }
+}

@@ -2,6 +2,12 @@
 
 - **Thời gian hoàn thành**: `2026-12-10 03:58 (+07:00)`
 
+### Nền tảng Rust cho Sora Mobile (`2026-12-11 01:56 (+07:00)`)
+
+- Lấy Sora PC 1.7.0 làm chuẩn. Thêm crate `mobile/` cho quy tắc hàng đợi, trộn bài, lặp, kích hoạt Radio ở cuối danh sách và đồng bộ thời gian lời bài hát.
+- Sáu kiểm thử đạt. Clippy đạt và `cargo check` đạt cho `aarch64-linux-android` và `aarch64-apple-ios`.
+- Chưa tích hợp giao diện, trình phát hoặc nguồn online. Kiểm tra mục tiêu Rust chưa bao gồm đóng gói hoặc chạy trên điện thoại.
+
 ### Phát Hành Chính Thức **Sora `v1.7.0`** & Bộ Cài 1-Click `Sora_Setup.exe` (`v1.7.0` - `2026-12-10 03:58`):
 - **Đồng bộ phiên bản & đổi tên bộ cài sang `Sora_Setup.exe` (`version.json`, `frontend/app.js`, `frontend/index.html`, `main.py`, `backend/updater.py`, `SoraLauncher.rc`, `SpotubeSetup.cs`, `scripts/build_release_exe.py`)**:
   - Nâng chính thức lên **`v1.7.0`** (cache-bust `?v=18`), biên dịch lại native **`Sora.exe` (`1.7.0.0`)** và đóng gói bộ cài mới **`Sora_Setup.exe` (`24.75 MB`, `Sora Setup 1.7.0.0`)** lên repo phát hành `Spotube_released` (thay thế `Spotube_Setup.exe`).

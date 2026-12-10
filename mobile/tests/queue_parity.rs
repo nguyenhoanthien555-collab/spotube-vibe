@@ -1,0 +1,77 @@
+use sora_mobile_core::queue::{Next, Previous, Queue, Repeat, Track};
+
+fn tracks() -> Vec<Track> {
+    serde_json::from_str(
+        r#"[{"id":"a","title":"A"},{"id":"b","title":"B"},{"id":"c","title":"C"}]"#,
+    )
+    .unwrap()
+}
+
+#[test]
+fn restores_pc_queue_fields_and_clamps_the_index() {
+    let encoded = r#"{
+        "queue":[{"id":"local::example","title":"Example","source":"local","path":"E:/Music/example.flac"}],
+        "currentIndex":42,"repeat":"one","shuffle":true,"endlessPlayback":false,"theme":"obsidian"
+    }"#;
+    let queue: Queue = serde_json::from_str(encoded).unwrap();
+    assert_eq!(queue.current_index(), Some(0));
+    assert_eq!(
+        queue.current().unwrap().path.as_deref(),
+        Some("E:/Music/example.flac")
+    );
+    let saved = serde_json::to_value(queue).unwrap();
+    assert_eq!(saved["currentIndex"], 0);
+    assert_eq!(saved["repeat"], "one");
+    assert_eq!(saved["shuffle"], true);
+    assert_eq!(saved["endlessPlayback"], false);
+}
+
+#[test]
+fn repeat_radio_and_previous_follow_the_pc_transport() {
+    let mut queue = Queue::default();
+    assert_eq!(queue.next(false, 0), Next::Stop);
+    assert_eq!(queue.previous(0), Previous::Stop);
+    queue.replace(tracks(), 0);
+    queue.set_modes(false, Repeat::One, true);
+    assert_eq!(queue.next(false, 0), Next::Play(0));
+    assert_eq!(queue.next(true, 0), Next::Play(1));
+    assert_eq!(queue.previous(0), Previous::Restart);
+    assert!(queue.select(2));
+    queue.set_modes(false, Repeat::Off, true);
+    assert_eq!(queue.next(false, 0), Next::ExtendRadio);
+    assert_eq!(queue.previous(3500), Previous::Play(1));
+    assert_eq!(queue.previous(3501), Previous::Restart);
+    queue.set_modes(false, Repeat::Off, false);
+    assert_eq!(queue.next(false, 0), Next::Stop);
+    queue.set_modes(false, Repeat::All, true);
+    assert_eq!(queue.next(false, 0), Next::Play(0));
+    assert!(queue.select(0));
+    assert_eq!(queue.previous(0), Previous::Play(2));
+}
+
+#[test]
+fn shuffle_keeps_the_current_track_out_of_the_candidates() {
+    let mut queue = Queue::default();
+    queue.replace(tracks(), 1);
+    queue.set_modes(true, Repeat::Off, true);
+    assert_eq!(queue.next(false, 0), Next::Play(0));
+    assert_eq!(queue.next(false, 1), Next::Play(2));
+    assert_eq!(queue.next(false, 1), queue.next(true, 1));
+}
+
+#[test]
+fn edits_upcoming_tracks_without_moving_the_active_track() {
+    let mut queue = Queue::default();
+    let mut input = tracks();
+    let mut extra = input[0].clone();
+    extra.id = "d".into();
+    queue.replace(std::mem::take(&mut input), 0);
+    queue.enqueue(extra, true);
+    assert_eq!(queue.tracks()[1].id, "d");
+    assert!(queue.move_upcoming(1, 3));
+    assert!(queue.move_upcoming(3, 1));
+    assert!(!queue.move_upcoming(0, 2));
+    assert!(queue.remove_upcoming(0).is_none());
+    assert_eq!(queue.remove_upcoming(1).unwrap().id, "d");
+    assert_eq!(queue.current().unwrap().id, "a");
+}
