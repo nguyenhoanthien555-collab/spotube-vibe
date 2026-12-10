@@ -1,4 +1,5 @@
 //! Platform-independent playback rules for the Sora mobile player.
 
+pub mod downloads;
 pub mod lyrics;
 pub mod queue;

@@ -2,6 +2,12 @@
 
 - **Thời gian hoàn thành**: `2026-12-10 03:58 (+07:00)`
 
+### Thư viện bài đã tải cho Sora Mobile (`2026-12-11 02:02 (+07:00)`)
+
+- Lưu riêng dữ liệu đang tải. Khi tệp hoàn tất và có thông tin bài hát, thư viện Rust phát sự kiện ngay cho màn hình đang theo dõi. Bài đã tải được ưu tiên khi chọn nguồn phát, kể cả khi mất mạng.
+- Chín kiểm thử đạt, trong đó có ba ca cho cập nhật thư viện ngay, thử lại sau mất kết nối và hai lượt tải cùng bài. Clippy và `cargo check` cho Android/iOS ARM64 đều đạt.
+- Chưa nối sự kiện vào màn hình Slint hoặc trình phát trên điện thoại. Chưa có bản cài để nghiệm thu luồng tải và nghe.
+
 ### Nền tảng Rust cho Sora Mobile (`2026-12-11 01:56 (+07:00)`)
 
 - Lấy Sora PC 1.7.0 làm chuẩn. Thêm crate `mobile/` cho quy tắc hàng đợi, trộn bài, lặp, kích hoạt Radio ở cuối danh sách và đồng bộ thời gian lời bài hát.
