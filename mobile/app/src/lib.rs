@@ -34,6 +34,24 @@ struct State {
     catalog_generation: u64,
 }
 
+impl State {
+    fn song(&self, id: &str) -> Option<&Song> {
+        self.catalog.iter().find(|song| song.track.id == id)
+    }
+
+    fn download_action(&self, id: &str, has_url: bool) -> (&'static str, bool) {
+        if self.downloaded.iter().any(|entry| entry.track.id == id) {
+            ("Đã tải", false)
+        } else if self.downloading.contains(id) {
+            ("Đang tải", false)
+        } else if has_url {
+            ("Tải", true)
+        } else {
+            ("", false)
+        }
+    }
+}
+
 enum Event {
     Catalog(u64, String, Result<Vec<Song>, String>),
     DownloadFinished(String, Result<(), String>),
@@ -42,6 +60,7 @@ enum Event {
 
 fn row(track: &Track, download_label: &str, can_download: bool) -> SongRow {
     SongRow {
+        id: track.id.as_str().into(),
         title: track.title.as_str().into(),
         artist: track.artist.as_str().into(),
         download_label: download_label.into(),
@@ -87,19 +106,9 @@ fn render_catalog(ui: &SoraWindow, state: &mut State, query: &str) {
             .visible
             .iter()
             .map(|song| {
-                let mut row = if state
-                    .downloaded
-                    .iter()
-                    .any(|entry| entry.track.id == song.track.id)
-                {
-                    row(&song.track, "Đã tải", false)
-                } else if state.downloading.contains(&song.track.id) {
-                    row(&song.track, "Đang tải", false)
-                } else if song.download_url.is_some() {
-                    row(&song.track, "Tải", true)
-                } else {
-                    row(&song.track, "", false)
-                };
+                let (label, available) =
+                    state.download_action(&song.track.id, song.download_url.is_some());
+                let mut row = row(&song.track, label, available);
                 if let Some(artwork) = state.covers.get(&song.track.thumbnail) {
                     row.artwork = artwork.clone();
                     row.has_art = true;
@@ -108,6 +117,20 @@ fn render_catalog(ui: &SoraWindow, state: &mut State, query: &str) {
             })
             .collect::<Vec<_>>(),
     )));
+}
+
+fn refresh_catalog(ui: &SoraWindow, state: &mut State) {
+    let query = ui.get_query();
+    render_catalog(
+        ui,
+        state,
+        if ui.get_page() == 1 {
+            query.as_str()
+        } else {
+            ""
+        },
+    );
+    render_current_download(ui, state);
 }
 
 fn render_queue(ui: &SoraWindow, queue: &Queue) {
@@ -137,6 +160,7 @@ fn save_queue(ui: &SoraWindow, state: &State) {
 fn render_track(ui: &SoraWindow, state: &State) {
     let track = state.queue.current();
     let lyrics = track.and_then(|track| track.lyrics.as_ref());
+    ui.set_playing_id(track.map_or("", |track| &track.id).into());
     ui.set_playing_title(track.map_or("", |track| &track.title).into());
     ui.set_playing_artist(track.map_or("", |track| &track.artist).into());
     ui.set_plain_lyrics(lyrics.map_or("", |lyrics| &lyrics.plain).into());
@@ -151,6 +175,18 @@ fn render_track(ui: &SoraWindow, state: &State) {
         },
     ))));
     ui.set_active_lyric(-1);
+    render_current_download(ui, state);
+}
+
+fn render_current_download(ui: &SoraWindow, state: &State) {
+    let (label, available) = state.queue.current().map_or(("", false), |track| {
+        let has_url = state
+            .song(&track.id)
+            .is_some_and(|song| song.download_url.is_some());
+        state.download_action(&track.id, has_url)
+    });
+    ui.set_current_download_label(label.into());
+    ui.set_can_download_current(available);
 }
 
 fn play(
@@ -174,9 +210,7 @@ fn play(
         .map(Media::File)
         .or_else(|| {
             state
-                .catalog
-                .iter()
-                .find(|song| song.track.id == track.id)
+                .song(&track.id)
                 .map(|song| Media::Online(song.stream_url.to_string()))
         });
     let Some(media) = media else {
@@ -461,26 +495,19 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     }
     {
         let (state, ui, downloads) = (state.clone(), ui.as_weak(), downloads.clone());
-        ui.unwrap().on_download(move |index| {
+        ui.unwrap().on_download(move |id| {
             let mut state = state.borrow_mut();
-            let Some(song) = state.visible.get(index as usize).cloned() else {
+            let Some(song) = state.song(id.as_str()) else {
                 return;
             };
-            if !state.downloading.insert(song.track.id.clone()) {
+            if !state.download_action(&id, song.download_url.is_some()).1 {
                 return;
             }
+            let song = song.clone();
+            state.downloading.insert(song.track.id.clone());
             let ui = ui.unwrap();
             ui.set_status(format!("Đang tải {}…", song.track.title).into());
-            let query = ui.get_query();
-            render_catalog(
-                &ui,
-                &mut state,
-                if ui.get_page() == 1 {
-                    query.as_str()
-                } else {
-                    ""
-                },
-            );
+            refresh_catalog(&ui, &mut state);
             let (events, downloads) = (events.clone(), downloads.clone());
             std::thread::spawn(move || {
                 let id = song.track.id.clone();
@@ -588,16 +615,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             catalog_changed = true;
         }
         if catalog_changed {
-            let query = ui.get_query();
-            render_catalog(
-                &ui,
-                &mut state,
-                if ui.get_page() == 1 {
-                    query.as_str()
-                } else {
-                    ""
-                },
-            );
+            refresh_catalog(&ui, &mut state);
         }
         for (generation, status) in playback.borrow_mut().drain() {
             if generation != state.playback_generation {

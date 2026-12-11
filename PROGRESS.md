@@ -2,6 +2,12 @@
 
 - **Thời gian hoàn thành**: `2026-12-10 03:58 (+07:00)`
 
+### Tải bài và điều khiển phát từ Now Playing (`2026-12-11 14:51 (+07:00)`)
+
+- Thêm **Tải bài**, **Trộn** và **Lặp** vào Now Playing. Trộn và Lặp dùng cùng trạng thái với Hàng đợi. Nút tải cập nhật khi đang tải hoặc đã lưu và chỉ xuất hiện khi bài có thể tải hoặc đã có bản lưu.
+- Kiểm tra trên Android Emulator API 35 trong Orca. Cho máy chủ trả lỗi HTTP 503 ở lượt tải đầu, thử lại từ Now Playing và thấy bài xuất hiện trong Đã tải ngay khi hoàn tất. Tắt Wi-Fi và dữ liệu di động, mở lại bài từ Đã tải rồi tua để kiểm tra lời đồng bộ. Đã xác nhận trạng thái Trộn và Lặp hiển thị đúng trong Hàng đợi.
+- 10 kiểm thử Rust và Clippy đạt. Đã build lại APK x86-64 và ARM64. Chưa kiểm tra trên iPhone.
+
 ### Thiết kế lại Sora Mobile (`2026-12-11 14:44 (+07:00)`)
 
 - Dùng wordmark và biểu tượng từ Sora PC. Chuyển Home, Search, Đã tải và Hàng đợi xuống thanh điều hướng. Chạm tên bài ở thanh phát để mở Now Playing với bìa lớn, lời đồng bộ và thanh tua mới.

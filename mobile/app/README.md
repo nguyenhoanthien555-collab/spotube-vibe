@@ -6,6 +6,8 @@
 
 Thanh dưới có **Home**, **Search**, **Đã tải** và **Hàng đợi**. Chạm tên bài ở thanh phát để mở **Now Playing**. Nút quay lại trong **Now Playing** đưa về mục đang mở trước đó. Mở biểu tượng cài đặt ở góc trên để đổi nguồn nhạc.
 
+Trong **Now Playing**, bấm **Tải bài** để lưu bài đang phát nếu nguồn cấp URL tải. Bài sẽ hiện trong **Đã tải** ngay khi lưu xong. **Trộn** và **Lặp** điều khiển cùng một hàng đợi với màn hình **Hàng đợi**.
+
 ## Nguồn nhạc
 
 Trong **Nguồn nhạc**, nhập URL HTTPS của danh mục JSON. Máy chủ cần cung cấp URL phát trực tiếp và có thể cấp riêng URL tải cho các bài cho phép lưu. Khi tải xong, bài xuất hiện trong **Đã tải** trong phiên đang mở. Sora ưu tiên tệp đã lưu mỗi khi mở bài đó.
