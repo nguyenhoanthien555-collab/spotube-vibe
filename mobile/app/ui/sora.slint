@@ -2,7 +2,7 @@ import { Theme } from "theme.slint";
 import { Chip } from "controls.slint";
 import { SettingsPage } from "settings.slint";
 export { Theme } from "theme.slint";
-import { LineEdit, ScrollView } from "std-widgets.slint";
+import { LineEdit, Palette, ScrollView } from "std-widgets.slint";
 import "fonts/PlusJakartaSans.ttf";
 import "fonts/GrandHotel-Regular.ttf";
 
@@ -167,6 +167,13 @@ export component SoraWindow inherits Window {
     background: root.page == 5 ? @radial-gradient(circle, Theme.current.hover 0%, Theme.current.canvas 76%) : Theme.current.canvas;
     default-font-family: "Plus Jakarta Sans";
     default-font-size: 15px;
+    property <bool> light-theme: Theme.current.light;
+    init => { root.sync-color-scheme(); }
+    changed light-theme => { root.sync-color-scheme(); }
+
+    function sync-color-scheme() {
+        Palette.color-scheme = root.light-theme ? ColorScheme.light : ColorScheme.dark;
+    }
 
     in property <[SongRow]> songs;
     in property <[SongRow]> downloaded;
