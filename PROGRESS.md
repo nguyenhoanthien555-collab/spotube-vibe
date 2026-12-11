@@ -2,6 +2,12 @@
 
 - **Thời gian hoàn thành**: `2026-12-10 03:58 (+07:00)`
 
+### Danh mục nhạc có sẵn trên Sora Mobile (`2026-12-11 20:57 (+07:00)`)
+
+- Home hiển thị bốn bản thu đầy đủ của Kevin MacLeod theo giấy phép CC BY 4.0. Vẫn có thể kết nối nguồn HTTPS riêng và quay lại danh mục Sora trong Nguồn nhạc.
+- Phát trực tuyến **Monkeys Spinning Monkeys** dài 2:05 trong Orca. Kéo dài thời gian tải cho mạng chậm và áp dụng giới hạn riêng cho mỗi lần đọc. Trong lượt kiểm tra lại, bài tự xuất hiện trong Đã tải khi lưu xong. Tắt Wi-Fi và dữ liệu di động rồi phát và tua đến 1:39.
+- APK ARM64/x86-64 đã được ký và cài thử. Home của iPhone Simulator hiển thị danh mục khi mở và Xcode đã tạo gói iPhone ARM64 chưa ký. 10 kiểm thử lõi, kiểm thử danh mục và Clippy đạt.
+
 ### Đóng gói Sora Mobile (`2026-12-11 20:03 (+07:00)`)
 
 - Thêm biểu tượng Sora trên màn hình chính của Android và iOS. APK Android 0.1.0 dùng mã Rust tối ưu, gồm `arm64-v8a` và `x86_64`, được ký bằng khóa phát triển. Đã xác minh chữ ký APK và căn chỉnh 16 KiB của thư viện native.
