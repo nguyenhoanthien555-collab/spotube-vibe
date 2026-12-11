@@ -43,6 +43,10 @@ cargo apk2 build --manifest-path mobile/app/Cargo.toml --lib --target aarch64-li
 
 Dùng `x86_64-linux-android` cho máy giả lập x86-64. Android SDK Platform phải nằm trong dải API của NDK được chọn.
 
+Để đóng gói APK ARM64 và x86-64 chung, chạy lệnh build với `--release` và bỏ `--target`. Đặt `CARGO_APK_RELEASE_KEYSTORE` và `CARGO_APK_RELEASE_KEYSTORE_PASSWORD` trong môi trường chạy lệnh để cargo-apk2 ký bằng khóa của dự án. APK nằm trong `target/release/apk` của app hoặc trong thư mục `CARGO_TARGET_DIR` nếu đã đặt biến này.
+
 ## iOS
 
 Trên macOS có Xcode và XcodeGen, cài các Rust target `aarch64-apple-ios` và `aarch64-apple-ios-sim`. Chạy `xcodegen generate` trong `mobile/app/ios`, mở `SoraMobile.xcodeproj` và chọn đích chạy hoặc ký app trong Xcode.
+
+Workflow [Sora iOS](https://github.com/nguyenhoanthien555-collab/spotube-vibe/actions/workflows/mobile-ios.yml) tạo bản `.app` cho Simulator ARM64, ảnh kiểm tra khởi chạy và bản `.app` ARM64 cho iPhone để ký bằng Apple Development Team. Để cài trên iPhone thật, chọn Team trong **Signing & Capabilities**, kết nối iPhone và chạy scheme `SoraMobile` từ Xcode.
