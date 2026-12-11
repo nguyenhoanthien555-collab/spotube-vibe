@@ -3,10 +3,11 @@ mod player;
 
 use catalog::Song;
 use player::{Command, Media, Update};
-use slint::{ComponentHandle, ModelRc, Timer, TimerMode, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 use sora_mobile_core::{
-    downloads::{DownloadedTrack, Downloads},
+    downloads::{DownloadedTrack, Downloads, PlaybackSource},
     queue::{Next, Previous, Queue, Repeat, Track},
+    settings::Settings,
 };
 use std::{
     cell::RefCell,
@@ -27,7 +28,10 @@ struct State {
     downloading: HashSet<String>,
     queue: Queue,
     queue_path: PathBuf,
+    settings: Settings,
+    settings_path: PathBuf,
     loaded: bool,
+    streaming: bool,
     playback_generation: u64,
     cover_for: String,
     covers: HashMap<String, slint::Image>,
@@ -53,6 +57,42 @@ impl State {
             ("", false)
         }
     }
+
+    fn can_play(&self, track: &Track, downloads: &Downloads) -> bool {
+        !self.settings.offline || downloads.audio_path(&track.id).is_some()
+    }
+
+    fn next_track(&mut self, downloads: &Downloads, manual: bool) -> Option<usize> {
+        let next = self
+            .queue
+            .next_available(manual, fastrand::usize(..), |track| {
+                self.can_play(track, downloads)
+            });
+        match next {
+            Next::Play(index) => Some(index),
+            Next::Stop => None,
+            Next::ExtendRadio => {
+                let current = self.queue.current()?;
+                let track = self
+                    .catalog
+                    .iter()
+                    .map(|song| &song.track)
+                    .filter(|candidate| self.can_play(candidate, downloads))
+                    .filter(|candidate| {
+                        !self
+                            .queue
+                            .tracks()
+                            .iter()
+                            .any(|queued| queued.id == candidate.id)
+                    })
+                    .min_by_key(|candidate| candidate.artist != current.artist)?
+                    .clone();
+                let index = self.queue.tracks().len();
+                self.queue.enqueue(track, false);
+                Some(index)
+            }
+        }
+    }
 }
 
 enum Event {
@@ -76,6 +116,20 @@ fn render_downloads(ui: &SoraWindow, state: &mut State) {
     state
         .downloaded
         .sort_by(|left, right| left.track.title.cmp(&right.track.title));
+    let bytes: u64 = state
+        .downloaded
+        .iter()
+        .filter_map(|entry| entry.audio_path.metadata().ok())
+        .map(|file| file.len())
+        .sum();
+    ui.set_saved_storage(
+        format!(
+            "Đã tải · {} bài · {:.1} MB",
+            state.downloaded.len(),
+            bytes as f64 / 1_000_000.0
+        )
+        .into(),
+    );
     ui.set_downloaded(ModelRc::new(VecModel::from(
         state
             .downloaded
@@ -90,6 +144,12 @@ fn render_downloads(ui: &SoraWindow, state: &mut State) {
             })
             .collect::<Vec<_>>(),
     )));
+}
+
+fn save_settings(ui: &SoraWindow, state: &State) {
+    if let Err(error) = state.settings.save(&state.settings_path) {
+        ui.set_status(format!("Không lưu được cài đặt: {error}").into());
+    }
 }
 
 fn render_catalog(ui: &SoraWindow, state: &mut State, query: &str) {
@@ -139,6 +199,7 @@ fn refresh_catalog(ui: &SoraWindow, state: &mut State) {
 fn render_queue(ui: &SoraWindow, queue: &Queue) {
     ui.set_queue_current(queue.current_index().map_or(-1, |index| index as i32));
     ui.set_shuffle(queue.shuffle());
+    ui.set_endless(queue.endless_playback());
     ui.set_repeat(match queue.repeat() {
         Repeat::Off => 0,
         Repeat::All => 1,
@@ -201,6 +262,7 @@ fn play(
     save_queue(ui, state);
     render_track(ui, state);
     state.loaded = false;
+    state.streaming = false;
     state.playback_generation += 1;
     ui.set_elapsed(0.0);
     ui.set_duration(0.0);
@@ -208,22 +270,31 @@ fn play(
     let Some(track) = state.queue.current() else {
         return;
     };
-    let media = downloads
-        .audio_path(&track.id)
-        .map(Media::File)
-        .or_else(|| {
-            state
-                .song(&track.id)
-                .map(|song| Media::Online(song.stream_url.to_string()))
-        });
+    let media = match downloads.playback_source(&track.id, !state.settings.offline) {
+        PlaybackSource::Downloaded(path) => Some(Media::File(path)),
+        PlaybackSource::Online => state
+            .song(&track.id)
+            .map(|song| Media::Online(song.stream_url.to_string())),
+        PlaybackSource::UnavailableOffline => {
+            let _ = controls.send(Command::Stop(state.playback_generation));
+            ui.set_status("Bật Offline · bài này chưa tải".into());
+            return;
+        }
+    };
     let Some(media) = media else {
         let _ = controls.send(Command::Stop(state.playback_generation));
         ui.set_status("Bài hát này chưa sẵn sàng để phát".into());
         return;
     };
     ui.set_status("Đang mở bài hát…".into());
+    state.streaming = matches!(media, Media::Online(_));
     state.loaded = controls
-        .send(Command::Load(state.playback_generation, media))
+        .send(Command::Load(
+            state.playback_generation,
+            media,
+            f32::from(state.settings.volume) / 100.0,
+            f32::from(state.settings.speed) / 100.0,
+        ))
         .is_ok();
 }
 
@@ -265,11 +336,28 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         ui.set_status(format!("Không đọc được hàng đợi: {error}").into());
         Queue::default()
     });
+    let settings_path = data_directory.join("settings.json");
+    let settings = Settings::read(&settings_path).unwrap_or_else(|error| {
+        ui.set_status(format!("Không đọc được cài đặt: {error}").into());
+        Settings::default()
+    });
+    let theme = ui.global::<Theme>();
+    let preset = theme
+        .get_presets()
+        .iter()
+        .find(|preset| preset.id.as_str() == settings.theme);
+    theme.set_selected(preset.map_or(0, |preset| preset.index));
+    ui.set_volume(f32::from(settings.volume));
+    ui.set_speed(i32::from(settings.speed));
+    ui.set_offline(settings.offline);
+    ui.set_version(env!("CARGO_PKG_VERSION").into());
     let state = Rc::new(RefCell::new(State {
         catalog: catalog::builtin().to_vec(),
         downloaded,
         queue,
         queue_path,
+        settings,
+        settings_path,
         ..State::default()
     }));
     let (events, updates) = mpsc::channel();
@@ -282,6 +370,122 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     refresh_catalog(&ui, &mut state.borrow_mut());
     let configuration = data_directory.join("catalog.txt");
 
+    {
+        let weak = ui.as_weak();
+        theme.on_filter(move |category| {
+            let ui = weak.unwrap();
+            let theme = ui.global::<Theme>();
+            let choices = theme
+                .get_presets()
+                .iter()
+                .filter(|preset| category.is_empty() || preset.category == category)
+                .collect::<Vec<_>>();
+            theme.set_choices(ModelRc::new(VecModel::from(choices)));
+        });
+    }
+    {
+        let (state, weak) = (state.clone(), ui.as_weak());
+        ui.on_choose_theme(move |index| {
+            let ui = weak.unwrap();
+            let theme = ui.global::<Theme>();
+            if let Some(preset) = theme.get_presets().row_data(index as usize) {
+                theme.set_selected(index);
+                let mut state = state.borrow_mut();
+                state.settings.theme = preset.id.to_string();
+                save_settings(&ui, &state);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_random_theme(move || {
+            let ui = weak.unwrap();
+            let theme = ui.global::<Theme>();
+            let selected = theme.get_selected();
+            let choices = theme
+                .get_choices()
+                .iter()
+                .filter(|preset| preset.index != selected)
+                .collect::<Vec<_>>();
+            if !choices.is_empty() {
+                ui.invoke_choose_theme(choices[fastrand::usize(..choices.len())].index);
+            }
+        });
+    }
+    {
+        let (state, weak, controls) = (state.clone(), ui.as_weak(), controls.clone());
+        ui.on_change_volume(move |value| {
+            let mut state = state.borrow_mut();
+            state.settings.volume = value.round().clamp(0.0, 100.0) as u8;
+            let _ = controls.send(Command::SetVolume(f32::from(state.settings.volume) / 100.0));
+            save_settings(&weak.unwrap(), &state);
+        });
+    }
+    {
+        let (state, weak, controls) = (state.clone(), ui.as_weak(), controls.clone());
+        ui.on_change_speed(move |value| {
+            if !matches!(value, 75 | 100 | 125 | 150 | 200) {
+                return;
+            }
+            let ui = weak.unwrap();
+            let mut state = state.borrow_mut();
+            state.settings.speed = value as u16;
+            ui.set_speed(value);
+            let _ = controls.send(Command::SetSpeed(f32::from(state.settings.speed) / 100.0));
+            save_settings(&ui, &state);
+        });
+    }
+    {
+        let (state, weak, controls) = (state.clone(), ui.as_weak(), controls.clone());
+        ui.on_toggle_offline(move || {
+            let ui = weak.unwrap();
+            let mut state = state.borrow_mut();
+            state.settings.offline = !state.settings.offline;
+            ui.set_offline(state.settings.offline);
+            if state.settings.offline && state.streaming && state.loaded {
+                state.playback_generation += 1;
+                state.loaded = false;
+                state.streaming = false;
+                let _ = controls.send(Command::Stop(state.playback_generation));
+                ui.set_playing(false);
+                ui.set_elapsed(0.0);
+                ui.set_duration(0.0);
+            }
+            ui.set_status(
+                if state.settings.offline {
+                    "Đã bật Offline"
+                } else {
+                    "Đã tắt Offline"
+                }
+                .into(),
+            );
+            save_settings(&ui, &state);
+        });
+    }
+    {
+        let (state, weak) = (state.clone(), ui.as_weak());
+        ui.on_clear_covers(move || {
+            let ui = weak.unwrap();
+            let mut state = state.borrow_mut();
+            state.covers.clear();
+            ui.set_has_art(false);
+            ui.set_artwork(slint::Image::default());
+            ui.set_cover_count(0);
+            render_downloads(&ui, &mut state);
+            refresh_catalog(&ui, &mut state);
+            ui.set_status("Đã xóa cache ảnh bìa".into());
+        });
+    }
+
+    {
+        let (state, weak) = (state.clone(), ui.as_weak());
+        ui.on_toggle_endless(move || {
+            let mut state = state.borrow_mut();
+            let enabled = !state.queue.endless_playback();
+            state.queue.set_endless_playback(enabled);
+            save_queue(&weak.unwrap(), &state);
+        });
+    }
     {
         let (state, ui, events) = (state.clone(), ui.as_weak(), events.clone());
         ui.unwrap().on_connect(move |address| {
@@ -322,15 +526,21 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         );
         ui.unwrap().on_play_catalog(move |index| {
             let mut state = state.borrow_mut();
+            let Some(song) = state.visible.get(index as usize) else {
+                return;
+            };
+            if !state.can_play(&song.track, &downloads) {
+                ui.unwrap()
+                    .set_status("Bật Offline · bài này chưa tải".into());
+                return;
+            }
             let tracks = state
                 .visible
                 .iter()
                 .map(|song| song.track.clone())
                 .collect::<Vec<_>>();
-            if (index as usize) < tracks.len() {
-                state.queue.replace(tracks, index as usize);
-                play(&ui.unwrap(), &mut state, &downloads, &controls);
-            }
+            state.queue.replace(tracks, index as usize);
+            play(&ui.unwrap(), &mut state, &downloads, &controls);
         });
     }
     {
@@ -362,7 +572,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         );
         ui.unwrap().on_next(move || {
             let mut state = state.borrow_mut();
-            if let Next::Play(index) = state.queue.next(true, fastrand::usize(..)) {
+            if let Some(index) = state.next_track(&downloads, true) {
                 state.queue.select(index);
                 play(&ui.unwrap(), &mut state, &downloads, &controls);
             }
@@ -378,7 +588,11 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         ui.unwrap().on_previous(move || {
             let ui = ui.unwrap();
             let mut state = state.borrow_mut();
-            match state.queue.previous(ui.get_elapsed() as u64) {
+            match state
+                .queue
+                .previous_available(ui.get_elapsed() as u64, |track| {
+                    state.can_play(track, &downloads)
+                }) {
                 Previous::Play(index) => {
                     state.queue.select(index);
                     play(&ui, &mut state, &downloads, &controls);
@@ -399,6 +613,14 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         );
         ui.unwrap().on_play_queue(move |index| {
             let mut state = state.borrow_mut();
+            let Some(track) = state.queue.tracks().get(index as usize) else {
+                return;
+            };
+            if !state.can_play(track, &downloads) {
+                ui.unwrap()
+                    .set_status("Bật Offline · bài này chưa tải".into());
+                return;
+            }
             if state.queue.select(index as usize) {
                 play(&ui.unwrap(), &mut state, &downloads, &controls);
             }
@@ -590,10 +812,14 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                             }
                             state.catalog = songs;
                             catalog_changed = true;
-                            ui.set_status("".into());
-                            if ui.get_page() == 3 {
-                                ui.set_page(0);
-                            }
+                            ui.set_status(
+                                if ui.get_page() == 3 {
+                                    "Đã cập nhật nguồn nhạc"
+                                } else {
+                                    ""
+                                }
+                                .into(),
+                            );
                         }
                         Err(error) => {
                             ui.set_status(format!("Không kết nối được nguồn nhạc: {error}").into())
@@ -613,6 +839,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                         ui.set_has_art(true);
                     }
                     state.covers.insert(address, artwork);
+                    ui.set_cover_count(state.covers.len() as i32);
                     render_downloads(&ui, &mut state);
                     catalog_changed = true;
                 }
@@ -666,7 +893,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                         && elapsed >= duration.saturating_sub(300)
                     {
                         ui.set_playing(false);
-                        if let Next::Play(index) = state.queue.next(false, fastrand::usize(..)) {
+                        if let Some(index) = state.next_track(&downloads, false) {
                             state.queue.select(index);
                             play(&ui, &mut state, &downloads, &controls);
                         }

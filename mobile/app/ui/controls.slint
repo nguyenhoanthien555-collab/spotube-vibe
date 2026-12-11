@@ -1,0 +1,29 @@
+import { Theme } from "theme.slint";
+
+export component Chip inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    in property <bool> enabled: true;
+    callback selected();
+    min-width: caption.preferred-width + 22px;
+    height: 37px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: root.active ? Theme.current.strong : Theme.current.border;
+    background: root.active || touch.pressed ? Theme.current.active : Theme.current.surface;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.selected(); } }
+    caption := Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.label;
+        color: root.enabled ? Theme.current.text : root.active ? Theme.current.secondary : Theme.current.muted;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        font-size: 12px;
+        font-weight: 650;
+    }
+    touch := TouchArea { enabled: root.enabled; clicked => { root.selected(); } }
+}

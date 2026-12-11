@@ -4,9 +4,15 @@
 
 ## Điều hướng
 
-Thanh dưới có **Home**, **Search**, **Đã tải** và **Hàng đợi**. Chạm tên bài ở thanh phát để mở **Now Playing**. Nút quay lại trong **Now Playing** đưa về mục đang mở trước đó. Mở biểu tượng cài đặt ở góc trên để đổi nguồn nhạc.
+Thanh dưới có **Home**, **Search**, **Đã tải** và **Hàng đợi**. Chạm tên bài ở thanh phát để mở **Now Playing**. Nút quay lại trong **Now Playing** đưa về mục đang mở trước đó. Bánh răng ở góc trên mở **Settings**.
 
 Trong **Now Playing**, bấm **Tải bài** để lưu bài đang phát nếu nguồn cấp URL tải. Bài sẽ hiện trong **Đã tải** ngay khi lưu xong. **Trộn** và **Lặp** điều khiển cùng một hàng đợi với màn hình **Hàng đợi**.
+
+## Settings
+
+Mobile dùng bảng màu và 22 preset của Sora PC. **Audio Pro** có chỉnh âm lượng, tốc độ và Auto-Radio. Auto-Radio bổ sung bài chưa có trong hàng đợi từ danh mục đang mở, ưu tiên cùng nghệ sĩ. **Offline** chỉ phát bài đã tải và tự bỏ qua bài cần mạng khi chuyển bài. **Cache & Cập nhật** hiển thị dung lượng tải xuống, phiên bản và thao tác dọn ảnh bìa trong bộ nhớ. Theme, âm lượng, tốc độ, chế độ Offline và Auto-Radio được lưu qua lần mở lại.
+
+Đăng nhập YouTube Music, ảnh nền Anime hoặc ảnh từ máy, EQ 10 dải, Crossfade, Reverb, Visualizer, tải trước, cập nhật in-app, khay hệ thống và Discord Rich Presence hiện có trên bản PC.
 
 ## Nguồn nhạc
 

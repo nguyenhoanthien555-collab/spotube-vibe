@@ -6,10 +6,12 @@ pub enum Media {
 }
 
 pub enum Command {
-    Load(u64, Media),
+    Load(u64, Media, f32, f32),
     Stop(u64),
     Toggle,
     Seek(u32),
+    SetVolume(f32),
+    SetSpeed(f32),
     Inspect,
 }
 
@@ -54,7 +56,7 @@ fn report(
     generation: &mut u64,
     command: Command,
 ) -> PlaybackReport {
-    if let Command::Load(next, _) | Command::Stop(next) = &command {
+    if let Command::Load(next, ..) | Command::Stop(next) = &command {
         *generation = *next;
     }
     (*generation, dispatch(player, command))
@@ -62,9 +64,9 @@ fn report(
 
 fn dispatch(player: &mut Option<PlatformPlayer>, command: Command) -> Result<Update, String> {
     match command {
-        Command::Load(_, media) => {
+        Command::Load(_, media, volume, speed) => {
             player.take();
-            *player = Some(PlatformPlayer::open(media)?);
+            *player = Some(PlatformPlayer::open(media, volume, speed)?);
             Ok(Update::Playing(true))
         }
         Command::Stop(_) => {
@@ -77,6 +79,18 @@ fn dispatch(player: &mut Option<PlatformPlayer>, command: Command) -> Result<Upd
         Command::Seek(elapsed) => {
             if let Some(player) = player {
                 player.seek(elapsed)?;
+            }
+            Ok(Update::Unchanged)
+        }
+        Command::SetVolume(volume) => {
+            if let Some(player) = player {
+                player.set_volume(volume)?;
+            }
+            Ok(Update::Unchanged)
+        }
+        Command::SetSpeed(speed) => {
+            if let Some(player) = player {
+                player.set_speed(speed)?;
             }
             Ok(Update::Unchanged)
         }
@@ -126,7 +140,7 @@ struct PlatformPlayer {
 
 #[cfg(target_os = "android")]
 impl PlatformPlayer {
-    fn open(media: Media) -> Result<Self, String> {
+    fn open(media: Media, volume: f32, speed: f32) -> Result<Self, String> {
         let source = match media {
             Media::Online(url) => url,
             Media::File(path) => path.to_str().ok_or("Tên tệp không hợp lệ")?.to_owned(),
@@ -150,6 +164,12 @@ impl PlatformPlayer {
                     &[(&source).into()],
                 )?;
                 env.call_method(&player, "prepare", "()V", &[])?;
+                env.call_method(
+                    &player,
+                    "setVolume",
+                    "(FF)V",
+                    &[volume.into(), volume.into()],
+                )?;
                 env.call_method(&player, "start", "()V", &[])?;
                 Ok(())
             })();
@@ -161,7 +181,70 @@ impl PlatformPlayer {
             env.new_global_ref(player)
                 .map_err(|error| error.to_string())?
         };
-        Ok(Self { vm, object })
+        let mut player = Self { vm, object };
+        if speed != 1.0 {
+            player.set_speed(speed)?;
+        }
+        Ok(player)
+    }
+
+    fn set_volume(&mut self, volume: f32) -> Result<(), String> {
+        let mut env = self
+            .vm
+            .attach_current_thread()
+            .map_err(|error| error.to_string())?;
+        env.call_method(
+            &self.object,
+            "setVolume",
+            "(FF)V",
+            &[volume.into(), volume.into()],
+        )
+        .map(|_| ())
+        .map_err(|error| {
+            let _ = env.exception_clear();
+            error.to_string()
+        })
+    }
+
+    fn set_speed(&mut self, speed: f32) -> Result<(), String> {
+        let mut env = self
+            .vm
+            .attach_current_thread()
+            .map_err(|error| error.to_string())?;
+        let result = (|| -> jni::errors::Result<()> {
+            let playing = env
+                .call_method(&self.object, "isPlaying", "()Z", &[])?
+                .z()?;
+            let params = env
+                .call_method(
+                    &self.object,
+                    "getPlaybackParams",
+                    "()Landroid/media/PlaybackParams;",
+                    &[],
+                )?
+                .l()?;
+            env.call_method(
+                &params,
+                "setSpeed",
+                "(F)Landroid/media/PlaybackParams;",
+                &[speed.into()],
+            )?;
+            env.call_method(
+                &self.object,
+                "setPlaybackParams",
+                "(Landroid/media/PlaybackParams;)V",
+                &[(&params).into()],
+            )?;
+            // Nonzero PlaybackParams start the player, even if the user paused it.
+            if !playing {
+                env.call_method(&self.object, "pause", "()V", &[])?;
+            }
+            Ok(())
+        })();
+        result.map_err(|error| {
+            let _ = env.exception_clear();
+            error.to_string()
+        })
     }
 
     fn toggle(&mut self) -> Result<bool, String> {
@@ -247,11 +330,14 @@ impl Drop for PlatformPlayer {
 }
 
 #[cfg(target_os = "ios")]
-struct PlatformPlayer(objc2::rc::Retained<objc2_av_foundation::AVPlayer>);
+struct PlatformPlayer {
+    object: objc2::rc::Retained<objc2_av_foundation::AVPlayer>,
+    speed: f32,
+}
 
 #[cfg(target_os = "ios")]
 impl PlatformPlayer {
-    fn open(media: Media) -> Result<Self, String> {
+    fn open(media: Media, volume: f32, speed: f32) -> Result<Self, String> {
         use objc2_av_foundation::AVPlayer;
         use objc2_foundation::{NSString, NSURL};
         objc2::rc::autoreleasepool(|_| {
@@ -265,18 +351,42 @@ impl PlatformPlayer {
             let main_thread =
                 objc2::MainThreadMarker::new().ok_or("Trình phát cần chạy trên luồng chính")?;
             let player = unsafe { AVPlayer::playerWithURL(&url, main_thread) };
-            unsafe { player.play() };
-            Ok(Self(player))
+            unsafe {
+                player.setVolume(volume);
+                player.setRate(speed);
+            }
+            Ok(Self {
+                object: player,
+                speed,
+            })
         })
+    }
+
+    fn set_volume(&mut self, volume: f32) -> Result<(), String> {
+        unsafe { self.object.setVolume(volume) };
+        Ok(())
+    }
+
+    fn set_speed(&mut self, speed: f32) -> Result<(), String> {
+        self.speed = speed;
+        if self.playing() {
+            unsafe { self.object.setRate(speed) };
+        }
+        Ok(())
+    }
+
+    fn playing(&self) -> bool {
+        use objc2_av_foundation::AVPlayerTimeControlStatus;
+        unsafe { self.object.timeControlStatus() != AVPlayerTimeControlStatus::Paused }
     }
 
     fn toggle(&mut self) -> Result<bool, String> {
         unsafe {
-            if self.0.rate() > 0.0 {
-                self.0.pause();
+            if self.playing() {
+                self.object.pause();
                 Ok(false)
             } else {
-                self.0.play();
+                self.object.setRate(self.speed);
                 Ok(true)
             }
         }
@@ -284,25 +394,26 @@ impl PlatformPlayer {
 
     fn seek(&mut self, elapsed: u32) -> Result<(), String> {
         unsafe {
-            self.0.seekToTime(objc2_core_media::CMTime::with_seconds(
-                f64::from(elapsed) / 1000.0,
-                1000,
-            ));
+            self.object
+                .seekToTime(objc2_core_media::CMTime::with_seconds(
+                    f64::from(elapsed) / 1000.0,
+                    1000,
+                ));
         }
         Ok(())
     }
 
     fn position(&mut self) -> Result<Update, String> {
         unsafe {
-            let elapsed = self.0.currentTime().seconds();
+            let elapsed = self.object.currentTime().seconds();
             let duration = self
-                .0
+                .object
                 .currentItem()
                 .map_or(0.0, |item| item.duration().seconds());
             Ok(Update::Position {
                 elapsed: (elapsed * 1000.0) as u32,
                 duration: (duration * 1000.0) as u32,
-                playing: self.0.rate() > 0.0,
+                playing: self.playing(),
             })
         }
     }
@@ -312,7 +423,7 @@ impl PlatformPlayer {
 impl Drop for PlatformPlayer {
     fn drop(&mut self) {
         unsafe {
-            self.0.pause();
+            self.object.pause();
         }
     }
 }
@@ -322,7 +433,7 @@ struct PlatformPlayer;
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 impl PlatformPlayer {
-    fn open(media: Media) -> Result<Self, String> {
+    fn open(media: Media, _volume: f32, _speed: f32) -> Result<Self, String> {
         let source = match media {
             Media::Online(address) => address,
             Media::File(path) => path.display().to_string(),
@@ -332,6 +443,14 @@ impl PlatformPlayer {
 
     fn toggle(&mut self) -> Result<bool, String> {
         Ok(false)
+    }
+
+    fn set_volume(&mut self, _volume: f32) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn set_speed(&mut self, _speed: f32) -> Result<(), String> {
+        Ok(())
     }
 
     fn seek(&mut self, _elapsed: u32) -> Result<(), String> {

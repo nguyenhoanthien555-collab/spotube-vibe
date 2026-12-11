@@ -8,6 +8,20 @@ fn tracks() -> Vec<Track> {
 }
 
 #[test]
+fn offline_navigation_skips_unavailable_tracks() {
+    let mut queue = Queue::default();
+    queue.replace(tracks(), 0);
+    queue.set_modes(false, Repeat::All, true);
+    let downloaded = |track: &Track| track.id != "b";
+    assert_eq!(queue.next_available(true, 0, downloaded), Next::Play(2));
+    queue.select(2);
+    assert_eq!(queue.previous_available(0, downloaded), Previous::Play(0));
+    assert_eq!(queue.next_available(false, 0, downloaded), Next::Play(0));
+    queue.set_shuffle(true);
+    assert_eq!(queue.next_available(true, 5, downloaded), Next::Play(0));
+}
+
+#[test]
 fn restores_pc_queue_fields_and_clamps_the_index() {
     let encoded = r#"{
         "queue":[{"id":"local::example","title":"Example","source":"local","path":"E:/Music/example.flac"}],

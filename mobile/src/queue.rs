@@ -129,12 +129,20 @@ impl Queue {
         self.repeat
     }
 
+    pub fn endless_playback(&self) -> bool {
+        self.endless_playback
+    }
+
     pub fn set_shuffle(&mut self, shuffle: bool) {
         self.shuffle = shuffle;
     }
 
     pub fn set_repeat(&mut self, repeat: Repeat) {
         self.repeat = repeat;
+    }
+
+    pub fn set_endless_playback(&mut self, enabled: bool) {
+        self.endless_playback = enabled;
     }
 
     pub fn tracks(&self) -> &[Track] {
@@ -196,22 +204,37 @@ impl Queue {
     /// `shuffle_pick` chooses an index among the other tracks. It stays under
     /// the caller's control so the player can preload the same choice it plays.
     pub fn next(&self, manual: bool, shuffle_pick: usize) -> Next {
+        self.next_available(manual, shuffle_pick, |_| true)
+    }
+
+    pub fn next_available(
+        &self,
+        manual: bool,
+        shuffle_pick: usize,
+        available: impl Fn(&Track) -> bool,
+    ) -> Next {
         let Some(current) = self.current_index() else {
             return Next::Stop;
         };
-        if !manual && self.repeat == Repeat::One {
+        if !manual && self.repeat == Repeat::One && available(&self.queue[current]) {
             return Next::Play(current);
         }
         let len = self.queue.len();
         if self.shuffle && len > 1 {
-            let pick = shuffle_pick % (len - 1);
-            return Next::Play(pick + usize::from(pick >= current));
+            let choices: Vec<_> = (0..len)
+                .filter(|&index| index != current && available(&self.queue[index]))
+                .collect();
+            if !choices.is_empty() {
+                return Next::Play(choices[shuffle_pick % choices.len()]);
+            }
         }
-        if current + 1 < len {
-            return Next::Play(current + 1);
+        if let Some(index) = (current + 1..len).find(|&index| available(&self.queue[index])) {
+            return Next::Play(index);
         }
-        if self.repeat == Repeat::All {
-            return Next::Play(0);
+        if self.repeat == Repeat::All
+            && let Some(index) = (0..=current).find(|&index| available(&self.queue[index]))
+        {
+            return Next::Play(index);
         }
         if self.endless_playback {
             return Next::ExtendRadio;
@@ -220,18 +243,37 @@ impl Queue {
     }
 
     pub fn previous(&self, position_ms: u64) -> Previous {
+        self.previous_available(position_ms, |_| true)
+    }
+
+    pub fn previous_available(
+        &self,
+        position_ms: u64,
+        available: impl Fn(&Track) -> bool,
+    ) -> Previous {
         let Some(current) = self.current_index() else {
             return Previous::Stop;
         };
-        if position_ms > 3500 {
+        if position_ms > 3500 && available(&self.queue[current]) {
             return Previous::Restart;
         }
-        if current > 0 {
-            return Previous::Play(current - 1);
+        if let Some(index) = (0..current)
+            .rev()
+            .find(|&index| available(&self.queue[index]))
+        {
+            return Previous::Play(index);
         }
-        if self.repeat == Repeat::All {
-            return Previous::Play(self.queue.len() - 1);
+        if self.repeat == Repeat::All
+            && let Some(index) = (current..self.queue.len())
+                .rev()
+                .find(|&index| available(&self.queue[index]))
+        {
+            return Previous::Play(index);
         }
-        Previous::Restart
+        if available(&self.queue[current]) {
+            Previous::Restart
+        } else {
+            Previous::Stop
+        }
     }
 }

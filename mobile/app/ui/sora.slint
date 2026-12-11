@@ -1,3 +1,7 @@
+import { Theme } from "theme.slint";
+import { Chip } from "controls.slint";
+import { SettingsPage } from "settings.slint";
+export { Theme } from "theme.slint";
 import { LineEdit, ScrollView } from "std-widgets.slint";
 import "fonts/PlusJakartaSans.ttf";
 import "fonts/GrandHotel-Regular.ttf";
@@ -23,14 +27,14 @@ component TransportAction inherits Rectangle {
     width: root.primary ? 44px : 38px;
     min-height: 42px;
     border-radius: root.primary ? 12px : 8px;
-    background: root.primary && root.available ? #f5f5f7 : root.active || interaction.pressed ? #23232b : transparent;
+    background: root.primary && root.available ? Theme.current.accent : root.active || interaction.pressed ? Theme.current.active : transparent;
     accessible-role: button;
     accessible-label: root.description;
     accessible-enabled: root.available;
     accessible-action-default => { if root.available { root.activated(); } }
     Image {
         source: root.icon;
-        colorize: !root.available ? #686872 : root.primary ? #09090b : #f5f5f7;
+        colorize: !root.available ? Theme.current.muted : root.primary ? Theme.current.canvas : Theme.current.text;
         width: 18px;
         height: 18px;
         x: (parent.width - self.width) / 2;
@@ -40,7 +44,7 @@ component TransportAction inherits Rectangle {
         text: root.badge;
         x: parent.width - self.width - 4px;
         y: 3px;
-        color: #f5f5f7;
+        color: Theme.current.text;
         font-size: 10px;
         font-weight: 700;
     }
@@ -50,9 +54,9 @@ component TransportAction inherits Rectangle {
 component Cover inherits Rectangle {
     in property <image> artwork;
     in property <bool> has-art;
-    background: #131317;
+    background: Theme.current.surface;
     border-width: 1px;
-    border-color: #29292e;
+    border-color: Theme.current.border;
     border-radius: 12px;
     clip: true;
     if root.has-art: Image { width: parent.width; height: parent.height; source: root.artwork; image-fit: cover; }
@@ -60,7 +64,7 @@ component Cover inherits Rectangle {
         width: parent.width;
         height: parent.height;
         text: "♪";
-        color: #686872;
+        color: Theme.current.muted;
         font-size: min(root.width, root.height) * 0.48;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -73,7 +77,7 @@ component LyricSegment inherits Rectangle {
     callback selected();
     height: 33px;
     width: 58px;
-    background: root.active ? #39393c : transparent;
+    background: root.active ? Theme.current.active : transparent;
     border-radius: 6px;
     accessible-role: button;
     accessible-label: root.label;
@@ -82,7 +86,7 @@ component LyricSegment inherits Rectangle {
         width: parent.width;
         height: parent.height;
         text: root.label;
-        color: root.active ? #f5f5f7 : #a1a1aa;
+        color: root.active ? Theme.current.text : Theme.current.secondary;
         font-size: 12px;
         font-weight: 650;
         horizontal-alignment: center;
@@ -99,7 +103,7 @@ component NavItem inherits Rectangle {
     height: 52px;
     horizontal-stretch: 1;
     border-radius: 11px;
-    background: root.active || touch.pressed ? #232326 : transparent;
+    background: root.active || touch.pressed ? Theme.current.active : transparent;
     accessible-role: button;
     accessible-label: root.label;
     accessible-action-default => { root.selected(); }
@@ -108,39 +112,11 @@ component NavItem inherits Rectangle {
         spacing: 3px;
         HorizontalLayout {
             alignment: center;
-            Image { source: root.icon; width: 18px; height: 18px; colorize: root.active ? #f5f5f7 : #a1a1aa; }
+            Image { source: root.icon; width: 18px; height: 18px; colorize: root.active ? Theme.current.text : Theme.current.secondary; }
         }
-        Text { text: root.label; horizontal-alignment: center; color: root.active ? #f5f5f7 : #a1a1aa; font-size: 10px; font-weight: root.active ? 700 : 500; }
+        Text { text: root.label; horizontal-alignment: center; color: root.active ? Theme.current.text : Theme.current.secondary; font-size: 10px; font-weight: root.active ? 700 : 500; }
     }
     touch := TouchArea { clicked => { root.selected(); } }
-}
-
-component Chip inherits Rectangle {
-    in property <string> label;
-    in property <bool> active;
-    in property <bool> enabled: true;
-    callback selected();
-    min-width: caption.preferred-width + 22px;
-    height: 37px;
-    border-radius: 8px;
-    border-width: 1px;
-    border-color: root.active ? #46464e : #252529;
-    background: root.active || touch.pressed ? #232326 : #141416;
-    accessible-role: button;
-    accessible-label: root.label;
-    accessible-enabled: root.enabled;
-    accessible-action-default => { if root.enabled { root.selected(); } }
-    caption := Text {
-        width: parent.width;
-        height: parent.height;
-        text: root.label;
-        color: root.enabled ? #f5f5f7 : root.active ? #a1a1aa : #686872;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        font-size: 12px;
-        font-weight: 650;
-    }
-    touch := TouchArea { enabled: root.enabled; clicked => { root.selected(); } }
 }
 
 component SeekTrack inherits Rectangle {
@@ -164,8 +140,8 @@ component SeekTrack inherits Rectangle {
         width: root.width - 10px;
         height: 3px;
         border-radius: 2px;
-        background: #343438;
-        Rectangle { x: 0; width: root.fraction * parent.width; height: parent.height; border-radius: 2px; background: #a1a1aa; }
+        background: Theme.current.strong;
+        Rectangle { x: 0; width: root.fraction * parent.width; height: parent.height; border-radius: 2px; background: Theme.current.secondary; }
     }
     Rectangle {
         x: root.fraction * (root.width - self.width);
@@ -173,7 +149,7 @@ component SeekTrack inherits Rectangle {
         width: 10px;
         height: 10px;
         border-radius: 5px;
-        background: #f5f5f7;
+        background: Theme.current.text;
     }
     pointer := TouchArea {
         pointer-event(event) => {
@@ -188,7 +164,7 @@ export component SoraWindow inherits Window {
     title: "Sora";
     preferred-width: 400px;
     preferred-height: 740px;
-    background: root.page == 5 ? @radial-gradient(circle, #171620 0%, #0b0b0d 76%) : #0b0b0d;
+    background: root.page == 5 ? @radial-gradient(circle, Theme.current.hover 0%, Theme.current.canvas 76%) : Theme.current.canvas;
     default-font-family: "Plus Jakarta Sans";
     default-font-size: 15px;
 
@@ -216,7 +192,15 @@ export component SoraWindow inherits Window {
     in-out property <string> catalog-url;
     in-out property <string> query;
     in-out property <bool> plain-mode;
+    in-out property <float> volume: 85;
+    in property <int> speed: 100;
+    in property <bool> offline;
+    in property <bool> endless;
+    in property <int> cover-count;
+    in property <string> saved-storage;
+    in property <string> version;
     property <int> return-page: 0;
+    property <int> settings-return-page: 0;
     property <bool> keyboard-open: root.virtual-keyboard-size.height > 0px;
     callback connect(string);
     callback search(string);
@@ -232,8 +216,16 @@ export component SoraWindow inherits Window {
     callback queue-edit(int, int);
     callback queue-mode(bool);
     callback seek-lyric(int);
+    callback change-volume(float);
+    callback change-speed(int);
+    callback toggle-offline();
+    callback toggle-endless();
+    callback choose-theme(int);
+    callback random-theme();
+    callback clear-covers();
 
     function open-detail(destination: int) {
+        if destination == 3 { root.settings-return-page = root.page; }
         if (root.page != 3 && root.page != 5) { root.return-page = root.page; }
         root.page = destination;
     }
@@ -254,51 +246,57 @@ export component SoraWindow inherits Window {
 
         HorizontalLayout {
             spacing: 8px;
-            if root.page == 3 || root.page == 5: Chip { label: "‹"; selected => { root.page = root.return-page; } }
+            if root.page == 3 || root.page == 5: Chip {
+                label: "‹";
+                accessible-label: "Quay lại";
+                selected => { root.page = root.page == 3 ? root.settings-return-page : root.return-page; }
+            }
             if root.page != 3 && root.page != 5: Image { source: @image-url("../../../assets/sora.png"); width: 32px; height: 32px; image-fit: contain; }
-            Text { text: "Sora"; font-family: "Grand Hotel"; font-size: 32px; color: #f5f5f7; horizontal-stretch: 1; vertical-alignment: center; }
+            Text { text: "Sora"; font-family: "Grand Hotel"; font-size: 32px; color: Theme.current.text; horizontal-stretch: 1; vertical-alignment: center; }
             if root.page != 3: TransportAction { icon: @image-url("icons/settings.svg"); description: "Nguồn nhạc"; activated => { root.open-detail(3); } }
         }
 
-        if root.page == 3: VerticalLayout {
-            spacing: 10px;
-            Text { text: "Nguồn nhạc"; color: #f5f5f7; font-size: 23px; }
-            LineEdit { placeholder-text: "Địa chỉ danh mục nhạc HTTPS"; text <=> root.catalog-url; accepted => { if root.catalog-url != "" { root.connect(root.catalog-url); } } }
-            Chip { label: "Kết nối"; enabled: root.catalog-url != ""; selected => { root.connect(root.catalog-url); } }
-            if root.catalog-url != "": Chip {
-                label: "Dùng danh mục Sora";
-                selected => { root.catalog-url = ""; root.connect(""); }
-            }
-            Text {
-                text: "Nhạc có sẵn của Kevin MacLeod · incompetech.com\nCC BY 4.0 · creativecommons.org/licenses/by/4.0/";
-                color: #a1a1aa;
-                font-size: 12px;
-                wrap: word-wrap;
-            }
-            Rectangle { vertical-stretch: 1; }
+        if root.page == 3: SettingsPage {
+            vertical-stretch: 1;
+            catalog-url <=> root.catalog-url;
+            volume <=> root.volume;
+            speed: root.speed;
+            offline: root.offline;
+            endless: root.endless;
+            cover-count: root.cover-count;
+            saved-storage: root.saved-storage;
+            version: root.version;
+            connect(url) => { root.connect(url); }
+            change-volume(value) => { root.change-volume(value); }
+            change-speed(value) => { root.change-speed(value); }
+            toggle-offline => { root.toggle-offline(); }
+            toggle-endless => { root.toggle-endless(); }
+            choose-theme(index) => { root.choose-theme(index); }
+            random-theme => { root.random-theme(); }
+            clear-covers => { root.clear-covers(); }
         }
 
         if root.page == 0: VerticalLayout {
             spacing: 12px;
             HorizontalLayout {
-                Text { text: "Home"; color: #f5f5f7; font-weight: 800; font-size: 29px; horizontal-stretch: 1; }
+                Text { text: "Home"; color: Theme.current.text; font-weight: 800; font-size: 29px; horizontal-stretch: 1; }
                 if root.catalog-url != "": Chip { label: "Làm mới"; selected => { root.connect(root.catalog-url); } }
             }
             if root.songs.length == 0: Rectangle {
                 height: 105px;
                 border-width: 1px;
-                border-color: #252529;
+                border-color: Theme.current.border;
                 border-radius: 14px;
-                background: #131317;
+                background: Theme.current.surface;
                 VerticalLayout {
                     padding: 12px;
                     spacing: 8px;
                     alignment: center;
-                    Text { text: "Chưa có bài hát"; color: #a1a1aa; }
+                    Text { text: "Chưa có bài hát"; color: Theme.current.secondary; }
                     if root.catalog-url == "": Chip { label: "Kết nối nguồn nhạc"; selected => { root.open-detail(3); } }
                 }
             }
-            if root.songs.length > 0: Text { text: "Khám phá"; color: #f5f5f7; font-size: 17px; font-weight: 650; }
+            if root.songs.length > 0: Text { text: "Khám phá"; color: Theme.current.text; font-size: 17px; font-weight: 650; }
             if root.songs.length > 0: shelf := ScrollView {
                 height: 230px;
                 content-width: max(self.width, root.songs.length * 153px - 9px);
@@ -309,9 +307,9 @@ export component SoraWindow inherits Window {
                     for song[i] in root.songs: Rectangle {
                         width: 144px;
                         height: 214px;
-                        background: #131317;
+                        background: Theme.current.surface;
                         border-width: 1px;
-                        border-color: #252529;
+                        border-color: Theme.current.border;
                         border-radius: 14px;
                         VerticalLayout {
                             padding: 8px;
@@ -329,8 +327,8 @@ export component SoraWindow inherits Window {
                                     activated => { root.play-catalog(i); }
                                 }
                             }
-                            Text { text: song.title; font-size: 13px; font-weight: 700; color: #f5f5f7; overflow: elide; }
-                            Text { text: song.artist; font-size: 11px; color: #a1a1aa; overflow: elide; }
+                            Text { text: song.title; font-size: 13px; font-weight: 700; color: Theme.current.text; overflow: elide; }
+                            Text { text: song.artist; font-size: 11px; color: Theme.current.secondary; overflow: elide; }
                             HorizontalLayout {
                                 spacing: 4px;
                                 if song.download-label != "": Chip { label: song.download-label; enabled: song.can-download; selected => { root.download(song.id); } }
@@ -347,7 +345,7 @@ export component SoraWindow inherits Window {
             spacing: 12px;
             Text {
                 text: root.page == 2 ? "Downloads & Offline" : "Search";
-                color: #f5f5f7; font-weight: 800; font-size: 27px;
+                color: Theme.current.text; font-weight: 800; font-size: 27px;
             }
             if root.page == 1: LineEdit {
                 placeholder-text: "Tìm bài hát hoặc nghệ sĩ";
@@ -360,7 +358,7 @@ export component SoraWindow inherits Window {
                     spacing: 7px;
                     for song[i] in (root.page == 2 ? root.downloaded : root.songs): Rectangle {
                         height: 60px;
-                        background: #101012;
+                        background: Theme.current.surface;
                         border-radius: 10px;
                         HorizontalLayout {
                             padding: 8px;
@@ -380,8 +378,8 @@ export component SoraWindow inherits Window {
                                 VerticalLayout {
                                     alignment: center;
                                     spacing: 3px;
-                                    Text { text: song.title; color: #f5f5f7; font-weight: 650; overflow: elide; }
-                                    Text { text: song.artist; color: #a1a1aa; font-size: 12px; overflow: elide; }
+                                    Text { text: song.title; color: Theme.current.text; font-weight: 650; overflow: elide; }
+                                    Text { text: song.artist; color: Theme.current.secondary; font-size: 12px; overflow: elide; }
                                 }
                                 TouchArea { clicked => { if root.page == 2 { root.play-download(i); } else { root.play-catalog(i); } } }
                             }
@@ -399,7 +397,7 @@ export component SoraWindow inherits Window {
                     }
                     if (root.page == 2 ? root.downloaded.length : root.songs.length) == 0: Text {
                         text: root.page == 2 ? "Chưa có bài tải xuống" : "Chưa có bài hát";
-                        color: #a1a1aa;
+                        color: Theme.current.secondary;
                     }
                 }
             }
@@ -407,7 +405,7 @@ export component SoraWindow inherits Window {
 
         if root.page == 4: VerticalLayout {
             spacing: 12px;
-            Text { text: "Hàng đợi"; color: #f5f5f7; font-weight: 800; font-size: 27px; }
+            Text { text: "Hàng đợi"; color: Theme.current.text; font-weight: 800; font-size: 27px; }
             HorizontalLayout {
                 spacing: 8px;
                 Chip { label: root.shuffle ? "Trộn: Bật" : "Trộn: Tắt"; active: root.shuffle; selected => { root.queue-mode(true); } }
@@ -417,10 +415,10 @@ export component SoraWindow inherits Window {
                 vertical-stretch: 1;
                 VerticalLayout {
                     spacing: 7px;
-                    if root.queue-rows.length == 0: Text { text: "Hàng đợi trống"; color: #a1a1aa; }
+                    if root.queue-rows.length == 0: Text { text: "Hàng đợi trống"; color: Theme.current.secondary; }
                     for song[i] in root.queue-rows: Rectangle {
                         height: 60px;
-                        background: i == root.queue-current ? #232326 : #131317;
+                        background: i == root.queue-current ? Theme.current.active : Theme.current.surface;
                         border-radius: 10px;
                         HorizontalLayout {
                             padding: 7px;
@@ -428,8 +426,8 @@ export component SoraWindow inherits Window {
                             TransportAction { icon: @image-url("icons/play.svg"); description: "Phát " + song.title; primary: i == root.queue-current; activated => { root.play-queue(i); } }
                             VerticalLayout {
                                 alignment: center;
-                                Text { text: song.title; color: #f5f5f7; overflow: elide; }
-                                Text { text: song.artist; color: #a1a1aa; font-size: 12px; overflow: elide; }
+                                Text { text: song.title; color: Theme.current.text; overflow: elide; }
+                                Text { text: song.artist; color: Theme.current.secondary; font-size: 12px; overflow: elide; }
                             }
                             if i > root.queue-current: Chip { label: "↑"; width: 34px; enabled: i > root.queue-current + 1; accessible-label: "Đưa bài lên"; selected => { root.queue-edit(i, -1); } }
                             if i > root.queue-current: Chip { label: "↓"; width: 34px; enabled: i + 1 < root.queue-rows.length; accessible-label: "Đưa bài xuống"; selected => { root.queue-edit(i, 1); } }
@@ -443,13 +441,13 @@ export component SoraWindow inherits Window {
         if root.page == 5: VerticalLayout {
             spacing: 12px;
             HorizontalLayout {
-                Text { text: "Now Playing"; color: #f5f5f7; font-weight: 650; font-size: 24px; }
+                Text { text: "Now Playing"; color: Theme.current.text; font-weight: 650; font-size: 24px; }
                 Rectangle {
                     width: 125px;
                     height: 41px;
-                    background: #18181b;
+                    background: Theme.current.surface;
                     border-width: 1px;
-                    border-color: #29292e;
+                    border-color: Theme.current.border;
                     border-radius: 8px;
                     HorizontalLayout {
                         alignment: center;
@@ -498,17 +496,17 @@ export component SoraWindow inherits Window {
                             has-art: root.has-art;
                         }
                     }
-                    Text { text: root.playing-title; color: #f5f5f7; font-weight: 700; font-size: 22px; horizontal-alignment: center; wrap: word-wrap; }
-                    Text { text: root.playing-artist; color: #a1a1aa; horizontal-alignment: center; }
+                    Text { text: root.playing-title; color: Theme.current.text; font-weight: 700; font-size: 22px; horizontal-alignment: center; wrap: word-wrap; }
+                    Text { text: root.playing-artist; color: Theme.current.secondary; horizontal-alignment: center; }
                     if root.plain-mode || root.lyric-rows.length == 0: Text {
                         text: root.plain-lyrics == "" ? "Chưa có lời cho bài này" : root.plain-lyrics;
-                        color: #a1a1aa; wrap: word-wrap; font-size: 17px;
+                        color: Theme.current.secondary; wrap: word-wrap; font-size: 17px;
                     }
                     for line[i] in (!root.plain-mode ? root.lyric-rows : []): Rectangle {
                         border-radius: 8px;
                         VerticalLayout {
                             padding: 10px;
-                            Text { text: line; color: i == root.active-lyric ? #f5f5f7 : i < root.active-lyric ? #a1a1aa : #686872; font-size: 22px; font-weight: 700; wrap: word-wrap; }
+                            Text { text: line; color: i == root.active-lyric ? Theme.current.text : i < root.active-lyric ? Theme.current.secondary : Theme.current.muted; font-size: 22px; font-weight: 700; wrap: word-wrap; }
                         }
                         accessible-role: button;
                         accessible-label: line;
@@ -521,18 +519,18 @@ export component SoraWindow inherits Window {
 
         if root.status != "": Rectangle {
             border-radius: 7px;
-            background: #151518;
+            background: Theme.current.surface;
             VerticalLayout {
                 padding: 7px;
-                Text { text: root.status; color: #b8b8c4; font-size: 12px; wrap: word-wrap; }
+                Text { text: root.status; color: Theme.current.secondary; font-size: 12px; wrap: word-wrap; }
             }
         }
 
         if !root.keyboard-open: Rectangle {
             height: root.duration > 0 ? 79px : 58px;
-            background: #09090b;
+            background: Theme.current.player;
             border-width: 1px;
-            border-color: #23232b;
+            border-color: Theme.current.active;
             border-radius: 12px;
             VerticalLayout {
                 padding-left: 8px;
@@ -542,9 +540,9 @@ export component SoraWindow inherits Window {
                 spacing: 1px;
                 if root.duration > 0: HorizontalLayout {
                     spacing: 5px;
-                    Text { text: root.timestamp(root.elapsed); font-size: 10px; color: #a1a1aa; vertical-alignment: center; }
+                    Text { text: root.timestamp(root.elapsed); font-size: 10px; color: Theme.current.secondary; vertical-alignment: center; }
                     SeekTrack { position: root.elapsed; duration: root.duration; seek(value) => { root.seek(value); } }
-                    Text { text: root.timestamp(root.duration); font-size: 10px; color: #a1a1aa; vertical-alignment: center; }
+                    Text { text: root.timestamp(root.duration); font-size: 10px; color: Theme.current.secondary; vertical-alignment: center; }
                 }
                 HorizontalLayout {
                     spacing: 6px;
@@ -553,8 +551,8 @@ export component SoraWindow inherits Window {
                         horizontal-stretch: 1;
                         VerticalLayout {
                             alignment: center;
-                            Text { text: root.playing-title == "" ? "Chưa phát bài nào" : root.playing-title; color: #f5f5f7; font-weight: 650; overflow: elide; }
-                            Text { text: root.playing-artist; color: #a1a1aa; font-size: 12px; overflow: elide; }
+                            Text { text: root.playing-title == "" ? "Chưa phát bài nào" : root.playing-title; color: Theme.current.text; font-weight: 650; overflow: elide; }
+                            Text { text: root.playing-artist; color: Theme.current.secondary; font-size: 12px; overflow: elide; }
                         }
                         accessible-role: button;
                         accessible-label: "Now Playing · " + root.playing-title;

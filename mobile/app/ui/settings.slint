@@ -1,0 +1,179 @@
+import { LineEdit, ScrollView, Slider } from "std-widgets.slint";
+import { Chip } from "controls.slint";
+import { Theme } from "theme.slint";
+
+component SettingDescription inherits Text {
+    color: Theme.current.secondary;
+    font-size: 12px;
+    wrap: word-wrap;
+}
+
+component SettingCard inherits Rectangle {
+    in property <string> heading;
+    border-radius: 16px;
+    border-width: 1px;
+    border-color: Theme.current.border;
+    background: Theme.current.surface;
+    VerticalLayout {
+        padding: 14px;
+        spacing: 10px;
+        Text { text: root.heading; font-size: 15px; font-weight: 750; color: Theme.current.text; wrap: word-wrap; }
+        @children
+    }
+}
+
+export component SettingsPage inherits VerticalLayout {
+    in-out property <string> catalog-url;
+    in-out property <float> volume;
+    in property <int> speed;
+    in property <bool> offline;
+    in property <bool> endless;
+    in property <int> cover-count;
+    in property <string> saved-storage;
+    in property <string> version;
+    callback connect(string);
+    callback change-volume(float);
+    callback change-speed(int);
+    callback toggle-offline();
+    callback toggle-endless();
+    callback choose-theme(int);
+    callback random-theme();
+    callback clear-covers();
+
+    spacing: 10px;
+    Text { text: "Settings"; color: Theme.current.text; font-size: 29px; font-weight: 800; }
+    ScrollView {
+        vertical-stretch: 1;
+        VerticalLayout {
+            spacing: 10px;
+            SettingCard {
+                heading: "Giao diện & Chất liệu UI";
+                HorizontalLayout {
+                    spacing: 6px;
+                    SettingDescription { text: Theme.current.name; vertical-alignment: center; horizontal-stretch: 1; }
+                    Chip { label: "Ngẫu nhiên"; enabled: Theme.choices.length > 0; selected => { root.random-theme(); } }
+                }
+                categories := ScrollView {
+                    height: 43px;
+                    content-width: max(self.width, tabs.min-width);
+                    tabs := HorizontalLayout {
+                        width: categories.content-width;
+                        alignment: start;
+                        spacing: 6px;
+                        for tab in [
+                            { id: "", label: "Tất cả (22)" },
+                            { id: "glass", label: "Glass & Aurora" },
+                            { id: "dark", label: "Dark & Hi-Fi" },
+                            { id: "3d", label: "3D & Nghệ thuật" },
+                            { id: "light", label: "Sáng & Editorial" },
+                            { id: "anime", label: "Anime / Japanese" },
+                        ]: Chip {
+                            label: tab.label;
+                            active: Theme.category == tab.id;
+                            selected => { Theme.category = tab.id; Theme.filter(tab.id); }
+                        }
+                    }
+                }
+                if Theme.category == "anime": SettingDescription { text: "Thư viện ảnh Anime và chọn ảnh nền riêng hiện có trên Sora PC."; }
+                if Theme.choices.length > 0: gallery := ScrollView {
+                    height: 120px;
+                    content-width: max(self.width, Theme.choices.length * 128px - 8px);
+                    HorizontalLayout {
+                        width: gallery.content-width;
+                        alignment: start;
+                        spacing: 8px;
+                        for preset in Theme.choices: Rectangle {
+                            width: 120px;
+                            height: 110px;
+                            border-radius: 10px;
+                            border-width: 1px;
+                            border-color: Theme.selected == preset.index ? Theme.current.ready : Theme.current.border;
+                            background: Theme.selected == preset.index ? Theme.current.hover : Theme.current.surface;
+                            accessible-role: button;
+                            accessible-label: preset.name;
+                            accessible-action-default => { root.choose-theme(preset.index); }
+                            VerticalLayout {
+                                padding: 7px;
+                                spacing: 5px;
+                                Rectangle {
+                                    height: 57px;
+                                    border-radius: 6px;
+                                    background: preset.preview;
+                                    Rectangle { x: parent.width - 18px; y: 8px; width: 9px; height: 9px; border-radius: 5px; background: preset.dot; }
+                                }
+                                Text { text: preset.name; color: Theme.current.text; font-size: 11px; font-weight: 700; wrap: word-wrap; }
+                            }
+                            TouchArea { clicked => { root.choose-theme(preset.index); } }
+                        }
+                    }
+                }
+            }
+            SettingCard {
+                heading: "Tài khoản YouTube Music";
+                SettingDescription { text: "Đồng bộ tài khoản và thư viện hiện có trên Sora PC."; }
+            }
+            SettingCard {
+                heading: "Nguồn nhạc";
+                LineEdit {
+                    placeholder-text: "Địa chỉ danh mục nhạc HTTPS";
+                    text <=> root.catalog-url;
+                    accepted => { if root.catalog-url != "" { root.connect(root.catalog-url); } }
+                }
+                Chip { label: "Kết nối"; enabled: root.catalog-url != ""; selected => { root.connect(root.catalog-url); } }
+                if root.catalog-url != "": Chip {
+                    label: "Dùng danh mục Sora";
+                    selected => { root.catalog-url = ""; root.connect(""); }
+                }
+                SettingDescription { text: "Nhạc có sẵn của Kevin MacLeod · incompetech.com\nCC BY 4.0 · creativecommons.org/licenses/by/4.0/"; }
+            }
+            SettingCard {
+                heading: "Audio Pro, Crossfade & Visualizer";
+                SettingDescription { text: "Âm lượng trong Sora · " + round(root.volume) + "%"; }
+                Slider {
+                    minimum: 0;
+                    maximum: 100;
+                    step: 5;
+                    value <=> root.volume;
+                    accessible-label: "Âm lượng trong Sora";
+                    changed(value) => { root.change-volume(value); }
+                }
+                SettingDescription { text: "Tốc độ phát"; }
+                HorizontalLayout {
+                    spacing: 5px;
+                    for option in [
+                        { speed: 75, label: "0,75×" }, { speed: 100, label: "1×" },
+                        { speed: 125, label: "1,25×" }, { speed: 150, label: "1,5×" }, { speed: 200, label: "2×" },
+                    ]: Chip { label: option.label; active: root.speed == option.speed; selected => { root.change-speed(option.speed); } }
+                }
+                SettingDescription { text: "Tự thêm bài trong danh mục khi hết hàng đợi. Ưu tiên cùng nghệ sĩ."; }
+                Chip {
+                    label: root.endless ? "Auto-Radio đang bật" : "Auto-Radio đang tắt";
+                    active: root.endless;
+                    selected => { root.toggle-endless(); }
+                }
+                SettingDescription { text: "EQ 10 dải, Crossfade, Reverb, Visualizer và tải trước hiện có trên Sora PC."; }
+            }
+            SettingCard {
+                heading: "Chế độ Offline thông minh";
+                SettingDescription { text: "Chỉ phát nhạc đã tải. Tự bỏ qua bài cần mạng khi chuyển bài."; }
+                Chip {
+                    label: root.offline ? "Offline đang bật" : "Offline đang tắt";
+                    active: root.offline;
+                    selected => { root.toggle-offline(); }
+                }
+                SettingDescription { text: "Khay hệ thống và Discord Rich Presence dùng trên Windows."; }
+            }
+            SettingCard {
+                heading: "Cache & Cập nhật";
+                SettingDescription { text: root.saved-storage; }
+                SettingDescription { text: "Ảnh bìa trong bộ nhớ · " + root.cover-count; }
+                Chip { label: "Xóa cache ảnh bìa"; enabled: root.cover-count > 0; selected => { root.clear-covers(); } }
+                SettingDescription { text: "Sora Mobile v" + root.version; }
+            }
+            SettingCard {
+                heading: "Thao tác nhanh";
+                SettingDescription { text: "Chạm tên bài trên thanh phát để mở Now Playing. Chạm dòng lời để tua. Các mục Đã tải và Hàng đợi nằm ở thanh dưới."; }
+            }
+        }
+    }
+}
