@@ -2358,6 +2358,7 @@ checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
 dependencies = [
  "bytemuck",
  "byteorder-lite",
+ "image-webp",
  "moxcms",
  "num-traits",
  "png",
@@ -4395,6 +4396,8 @@ dependencies = [
 name = "sora-mobile"
 version = "0.1.0"
 dependencies = [
+ "fastrand",
+ "image",
  "jni 0.21.1",
  "ndk-context",
  "objc2 0.6.5",

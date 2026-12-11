@@ -75,3 +75,23 @@ fn edits_upcoming_tracks_without_moving_the_active_track() {
     assert_eq!(queue.remove_upcoming(1).unwrap().id, "d");
     assert_eq!(queue.current().unwrap().id, "a");
 }
+
+#[test]
+fn persists_queue_selection_reorder_and_modes_between_sessions() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("queue.json");
+    let mut queue = Queue::read(&path).unwrap();
+    assert!(queue.tracks().is_empty());
+    queue.replace(tracks(), 0);
+    queue.save(&path).unwrap();
+    assert!(queue.move_upcoming(2, 1));
+    assert!(queue.select(1));
+    queue.set_shuffle(true);
+    queue.set_repeat(Repeat::All);
+    queue.save(&path).unwrap();
+    let restored = Queue::read(&path).unwrap();
+    assert_eq!(restored.current().unwrap().id, "c");
+    assert_eq!(restored.tracks()[2].id, "b");
+    assert!(restored.shuffle());
+    assert_eq!(restored.repeat(), Repeat::All);
+}

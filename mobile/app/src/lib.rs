@@ -6,11 +6,11 @@ use player::{Command, Media, Update};
 use slint::{ComponentHandle, ModelRc, Timer, TimerMode, VecModel};
 use sora_mobile_core::{
     downloads::{DownloadedTrack, Downloads},
-    queue::{Next, Previous, Queue, Track},
+    queue::{Next, Previous, Queue, Repeat, Track},
 };
 use std::{
     cell::RefCell,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     rc::Rc,
     sync::{Arc, mpsc},
@@ -26,12 +26,18 @@ struct State {
     downloaded: Vec<DownloadedTrack>,
     downloading: HashSet<String>,
     queue: Queue,
+    queue_path: PathBuf,
+    loaded: bool,
+    playback_generation: u64,
+    cover_for: String,
+    covers: HashMap<String, slint::Image>,
     catalog_generation: u64,
 }
 
 enum Event {
     Catalog(u64, String, Result<Vec<Song>, String>),
     DownloadFinished(String, Result<(), String>),
+    Cover(String, Option<image::RgbaImage>),
 }
 
 fn row(track: &Track, download_label: &str, can_download: bool) -> SongRow {
@@ -40,6 +46,7 @@ fn row(track: &Track, download_label: &str, can_download: bool) -> SongRow {
         artist: track.artist.as_str().into(),
         download_label: download_label.into(),
         can_download,
+        ..SongRow::default()
     }
 }
 
@@ -51,7 +58,14 @@ fn render_downloads(ui: &SoraWindow, state: &mut State) {
         state
             .downloaded
             .iter()
-            .map(|entry| row(&entry.track, "", false))
+            .map(|entry| {
+                let mut row = row(&entry.track, "", false);
+                if let Some(artwork) = state.covers.get(&entry.track.thumbnail) {
+                    row.artwork = artwork.clone();
+                    row.has_art = true;
+                }
+                row
+            })
             .collect::<Vec<_>>(),
     )));
 }
@@ -73,7 +87,7 @@ fn render_catalog(ui: &SoraWindow, state: &mut State, query: &str) {
             .visible
             .iter()
             .map(|song| {
-                if state
+                let mut row = if state
                     .downloaded
                     .iter()
                     .any(|entry| entry.track.id == song.track.id)
@@ -85,13 +99,73 @@ fn render_catalog(ui: &SoraWindow, state: &mut State, query: &str) {
                     row(&song.track, "Tải", true)
                 } else {
                     row(&song.track, "", false)
+                };
+                if let Some(artwork) = state.covers.get(&song.track.thumbnail) {
+                    row.artwork = artwork.clone();
+                    row.has_art = true;
                 }
+                row
             })
             .collect::<Vec<_>>(),
     )));
 }
 
-fn play(ui: &SoraWindow, state: &State, downloads: &Downloads, controls: &mpsc::Sender<Command>) {
+fn render_queue(ui: &SoraWindow, queue: &Queue) {
+    ui.set_queue_current(queue.current_index().map_or(-1, |index| index as i32));
+    ui.set_shuffle(queue.shuffle());
+    ui.set_repeat(match queue.repeat() {
+        Repeat::Off => 0,
+        Repeat::All => 1,
+        Repeat::One => 2,
+    });
+    ui.set_queue_rows(ModelRc::new(VecModel::from(
+        queue
+            .tracks()
+            .iter()
+            .map(|track| row(track, "", false))
+            .collect::<Vec<_>>(),
+    )));
+}
+
+fn save_queue(ui: &SoraWindow, state: &State) {
+    render_queue(ui, &state.queue);
+    if let Err(error) = state.queue.save(&state.queue_path) {
+        ui.set_status(format!("Không lưu được hàng đợi: {error}").into());
+    }
+}
+
+fn render_track(ui: &SoraWindow, state: &State) {
+    let track = state.queue.current();
+    let lyrics = track.and_then(|track| track.lyrics.as_ref());
+    ui.set_playing_title(track.map_or("", |track| &track.title).into());
+    ui.set_playing_artist(track.map_or("", |track| &track.artist).into());
+    ui.set_plain_lyrics(lyrics.map_or("", |lyrics| &lyrics.plain).into());
+    ui.set_lyric_rows(ModelRc::new(VecModel::from(lyrics.map_or_else(
+        Vec::new,
+        |lyrics| {
+            lyrics
+                .synced
+                .iter()
+                .map(|line| slint::SharedString::from(line.text.as_str()))
+                .collect()
+        },
+    ))));
+    ui.set_active_lyric(-1);
+}
+
+fn play(
+    ui: &SoraWindow,
+    state: &mut State,
+    downloads: &Downloads,
+    controls: &mpsc::Sender<Command>,
+) {
+    save_queue(ui, state);
+    render_track(ui, state);
+    state.loaded = false;
+    state.playback_generation += 1;
+    ui.set_elapsed(0.0);
+    ui.set_duration(0.0);
+    ui.set_playing(false);
     let Some(track) = state.queue.current() else {
         return;
     };
@@ -106,16 +180,14 @@ fn play(ui: &SoraWindow, state: &State, downloads: &Downloads, controls: &mpsc::
                 .map(|song| Media::Online(song.stream_url.to_string()))
         });
     let Some(media) = media else {
+        let _ = controls.send(Command::Stop(state.playback_generation));
         ui.set_status("Bài hát này chưa sẵn sàng để phát".into());
         return;
     };
-    ui.set_playing_title(track.title.as_str().into());
-    ui.set_playing_artist(track.artist.as_str().into());
-    ui.set_elapsed(0.0);
-    ui.set_duration(0.0);
-    ui.set_playing(false);
     ui.set_status("Đang mở bài hát…".into());
-    let _ = controls.send(Command::Load(media));
+    state.loaded = controls
+        .send(Command::Load(state.playback_generation, media))
+        .is_ok();
 }
 
 fn transfer(downloads: &Downloads, song: Song) -> Result<(), Box<dyn std::error::Error>> {
@@ -145,14 +217,24 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let ui = SoraWindow::new()?;
     let downloads = Arc::new(Downloads::open(data_directory.join("downloads"))?);
     let (downloaded, new_downloads) = downloads.subscribe();
+    let queue_path = data_directory.join("queue.json");
+    let queue = Queue::read(&queue_path).unwrap_or_else(|error| {
+        ui.set_status(format!("Không đọc được hàng đợi: {error}").into());
+        Queue::default()
+    });
     let state = Rc::new(RefCell::new(State {
         downloaded,
+        queue,
+        queue_path,
         ..State::default()
     }));
     let (events, updates) = mpsc::channel();
+    let cover_events = events.clone();
     let (controls, playback) = player::spawn();
     let playback = RefCell::new(playback);
     render_downloads(&ui, &mut state.borrow_mut());
+    render_queue(&ui, &state.borrow().queue);
+    render_track(&ui, &state.borrow());
     let configuration = data_directory.join("catalog.txt");
 
     {
@@ -194,7 +276,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 .collect::<Vec<_>>();
             if (index as usize) < tracks.len() {
                 state.queue.replace(tracks, index as usize);
-                play(&ui.unwrap(), &state, &downloads, &controls);
+                play(&ui.unwrap(), &mut state, &downloads, &controls);
             }
         });
     }
@@ -214,7 +296,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 .collect::<Vec<_>>();
             if (index as usize) < tracks.len() {
                 state.queue.replace(tracks, index as usize);
-                play(&ui.unwrap(), &state, &downloads, &controls);
+                play(&ui.unwrap(), &mut state, &downloads, &controls);
             }
         });
     }
@@ -227,9 +309,9 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         );
         ui.unwrap().on_next(move || {
             let mut state = state.borrow_mut();
-            if let Next::Play(index) = state.queue.next(true, 0) {
+            if let Next::Play(index) = state.queue.next(true, fastrand::usize(..)) {
                 state.queue.select(index);
-                play(&ui.unwrap(), &state, &downloads, &controls);
+                play(&ui.unwrap(), &mut state, &downloads, &controls);
             }
         });
     }
@@ -246,7 +328,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             match state.queue.previous(ui.get_elapsed() as u64) {
                 Previous::Play(index) => {
                     state.queue.select(index);
-                    play(&ui, &state, &downloads, &controls);
+                    play(&ui, &mut state, &downloads, &controls);
                 }
                 Previous::Restart => {
                     let _ = controls.send(Command::Seek(0));
@@ -256,9 +338,107 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     {
-        let controls = controls.clone();
-        ui.on_toggle_play(move || {
-            let _ = controls.send(Command::Toggle);
+        let (state, ui, downloads, controls) = (
+            state.clone(),
+            ui.as_weak(),
+            downloads.clone(),
+            controls.clone(),
+        );
+        ui.unwrap().on_play_queue(move |index| {
+            let mut state = state.borrow_mut();
+            if state.queue.select(index as usize) {
+                play(&ui.unwrap(), &mut state, &downloads, &controls);
+            }
+        });
+    }
+    {
+        let (state, ui) = (state.clone(), ui.as_weak());
+        ui.unwrap().on_queue_edit(move |index, direction| {
+            let mut state = state.borrow_mut();
+            let index = index as usize;
+            let changed = match direction {
+                0 => state.queue.remove_upcoming(index).is_some(),
+                direction => index
+                    .checked_add_signed(direction as isize)
+                    .is_some_and(|to| state.queue.move_upcoming(index, to)),
+            };
+            if changed {
+                save_queue(&ui.unwrap(), &state);
+            }
+        });
+    }
+    {
+        let (state, ui) = (state.clone(), ui.as_weak());
+        ui.unwrap().on_enqueue(move |index, local| {
+            let mut state = state.borrow_mut();
+            let track = if local {
+                state
+                    .downloaded
+                    .get(index as usize)
+                    .map(|entry| entry.track.clone())
+            } else {
+                state
+                    .visible
+                    .get(index as usize)
+                    .map(|entry| entry.track.clone())
+            };
+            if let Some(track) = track {
+                let ui = ui.unwrap();
+                state.queue.enqueue(track, true);
+                save_queue(&ui, &state);
+                if !state.loaded {
+                    render_track(&ui, &state);
+                }
+            }
+        });
+    }
+    {
+        let (state, ui) = (state.clone(), ui.as_weak());
+        ui.unwrap().on_queue_mode(move |shuffle| {
+            let mut state = state.borrow_mut();
+            if shuffle {
+                let enabled = !state.queue.shuffle();
+                state.queue.set_shuffle(enabled);
+            } else {
+                let repeat = match state.queue.repeat() {
+                    Repeat::Off => Repeat::All,
+                    Repeat::All => Repeat::One,
+                    Repeat::One => Repeat::Off,
+                };
+                state.queue.set_repeat(repeat);
+            }
+            save_queue(&ui.unwrap(), &state);
+        });
+    }
+    {
+        let (state, ui, downloads, controls) = (
+            state.clone(),
+            ui.as_weak(),
+            downloads.clone(),
+            controls.clone(),
+        );
+        ui.unwrap().on_toggle_play(move || {
+            let mut state = state.borrow_mut();
+            if state.loaded {
+                let _ = controls.send(Command::Toggle);
+            } else {
+                play(&ui.unwrap(), &mut state, &downloads, &controls);
+            }
+        });
+    }
+    {
+        let (state, controls) = (state.clone(), controls.clone());
+        ui.on_seek_lyric(move |index| {
+            let state = state.borrow();
+            if state.loaded
+                && let Some(seconds) = state
+                    .queue
+                    .current()
+                    .and_then(|track| track.lyrics.as_ref())
+                    .and_then(|lyrics| lyrics.seek_position(index as usize))
+            {
+                let _ = controls.send(Command::Seek((seconds * 1000.0) as u32));
+            }
         });
     }
     {
@@ -318,6 +498,22 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         };
         let mut state = state.borrow_mut();
         let mut catalog_changed = false;
+        let cover = state.queue.current().map_or("", |track| &track.thumbnail);
+        if cover != state.cover_for {
+            let cover = cover.to_owned();
+            state.cover_for = cover.clone();
+            ui.set_has_art(false);
+            if let Some(artwork) = state.covers.get(&cover) {
+                ui.set_artwork(artwork.clone());
+                ui.set_has_art(true);
+            } else if !cover.is_empty() {
+                let events = cover_events.clone();
+                std::thread::spawn(move || {
+                    let artwork = catalog::cover(&cover);
+                    let _ = events.send(Event::Cover(cover, artwork));
+                });
+            }
+        }
         for event in updates.try_iter() {
             match event {
                 Event::Catalog(generation, address, result)
@@ -326,6 +522,26 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     match result {
                         Ok(songs) => {
                             let _ = std::fs::write(&configuration, address);
+                            let urls: HashSet<String> = songs
+                                .iter()
+                                .take(20)
+                                .map(|song| &song.track.thumbnail)
+                                .filter(|url| {
+                                    !url.is_empty() && !state.covers.contains_key(url.as_str())
+                                })
+                                .cloned()
+                                .collect();
+                            if !urls.is_empty() {
+                                let events = cover_events.clone();
+                                std::thread::spawn(move || {
+                                    for url in urls {
+                                        let artwork = catalog::cover(&url);
+                                        if events.send(Event::Cover(url, artwork)).is_err() {
+                                            break;
+                                        }
+                                    }
+                                });
+                            }
                             state.catalog = songs;
                             catalog_changed = true;
                             ui.set_status("".into());
@@ -339,6 +555,22 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 Event::Catalog(..) => {}
+                Event::Cover(address, Some(artwork)) => {
+                    let pixels = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                        artwork.as_raw(),
+                        artwork.width(),
+                        artwork.height(),
+                    );
+                    let artwork = slint::Image::from_rgba8(pixels);
+                    if address == state.cover_for {
+                        ui.set_artwork(artwork.clone());
+                        ui.set_has_art(true);
+                    }
+                    state.covers.insert(address, artwork);
+                    render_downloads(&ui, &mut state);
+                    catalog_changed = true;
+                }
+                Event::Cover(..) => {}
                 Event::DownloadFinished(id, result) => {
                     state.downloading.remove(&id);
                     catalog_changed = true;
@@ -367,7 +599,10 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 },
             );
         }
-        for status in playback.borrow_mut().drain() {
+        for (generation, status) in playback.borrow_mut().drain() {
+            if generation != state.playback_generation {
+                continue;
+            }
             match status {
                 Ok(Update::Playing(playing)) => {
                     ui.set_playing(playing);
@@ -380,20 +615,29 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 }) => {
                     ui.set_elapsed(elapsed.min(duration) as f32);
                     ui.set_duration(duration as f32);
+                    ui.set_active_lyric(
+                        state
+                            .queue
+                            .current()
+                            .and_then(|track| track.lyrics.as_ref())
+                            .and_then(|lyrics| lyrics.active_line(f64::from(elapsed) / 1000.0))
+                            .map_or(-1, |index| index as i32),
+                    );
                     if !playing
                         && ui.get_playing()
                         && duration > 0
                         && elapsed >= duration.saturating_sub(300)
                     {
                         ui.set_playing(false);
-                        if let Next::Play(index) = state.queue.next(false, 0) {
+                        if let Next::Play(index) = state.queue.next(false, fastrand::usize(..)) {
                             state.queue.select(index);
-                            play(&ui, &state, &downloads, &controls);
+                            play(&ui, &mut state, &downloads, &controls);
                         }
                     }
                 }
                 Ok(Update::Unchanged) => {}
                 Err(error) => {
+                    state.loaded = false;
                     ui.set_playing(false);
                     ui.set_status(format!("Không phát được: {error}").into());
                 }

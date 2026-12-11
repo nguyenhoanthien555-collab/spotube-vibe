@@ -2,19 +2,29 @@ use serde::{Deserialize, Serialize};
 
 const HIGHLIGHT_LEAD_SECONDS: f64 = 0.15;
 
-#[derive(Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct LyricLine {
     pub time: f64,
     pub text: String,
 }
 
-#[derive(Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
 pub struct Lyrics {
+    #[serde(deserialize_with = "ordered_lines")]
     pub synced: Vec<LyricLine>,
     pub plain: String,
     pub source: String,
     pub offset: f64,
+}
+
+fn ordered_lines<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<LyricLine>, D::Error> {
+    let mut lines = Vec::<LyricLine>::deserialize(deserializer)?;
+    lines.retain(|line| line.time.is_finite() && line.time >= 0.0 && !line.text.trim().is_empty());
+    lines.sort_by(|left, right| left.time.total_cmp(&right.time));
+    Ok(lines)
 }
 
 impl Lyrics {

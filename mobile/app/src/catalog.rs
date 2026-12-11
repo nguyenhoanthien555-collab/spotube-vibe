@@ -1,6 +1,9 @@
 use serde::Deserialize;
 use sora_mobile_core::{downloads::AudioFormat, queue::Track};
-use std::{io, time::Duration};
+use std::{
+    io::{self, Cursor},
+    time::Duration,
+};
 use url::Url;
 
 #[derive(Clone, Deserialize)]
@@ -51,4 +54,31 @@ pub fn get(address: &str) -> Result<Vec<Song>, Box<dyn std::error::Error>> {
                 && song.download_url.as_ref().is_none_or(allowed_url)
         })
         .collect())
+}
+
+pub fn cover(address: &str) -> Option<image::RgbaImage> {
+    let url = Url::parse(address).ok()?;
+    if !allowed_url(&url) {
+        return None;
+    }
+    let mut response = agent().get(url.as_str()).call().ok()?;
+    if response.status() != 200 {
+        return None;
+    }
+    let bytes = response
+        .body_mut()
+        .with_config()
+        .limit(2 * 1024 * 1024)
+        .read_to_vec()
+        .ok()?;
+    let mut reader = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(2048);
+    limits.max_image_height = Some(2048);
+    limits.max_alloc = Some(24 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader.decode().ok()?;
+    Some(image.thumbnail(512, 512).into_rgba8())
 }

@@ -7,7 +7,7 @@ use std::thread;
 use std::time::Duration;
 
 fn track() -> Track {
-    serde_json::from_str(r#"{"id":"track-a","title":"Bài hát"}"#).unwrap()
+    serde_json::from_str(r#"{"id":"track-a","title":"Bài hát","lyrics":{"synced":[{"time":3.5,"text":"Hai"},{"time":1.0,"text":"Một"}]}}"#).unwrap()
 }
 
 #[test]
@@ -46,6 +46,9 @@ fn publishes_completed_audio_to_an_open_library_and_resolves_it_offline() {
     let reopened = Downloads::open(root.path().to_owned()).unwrap();
     let (snapshot, _) = reopened.subscribe();
     assert_eq!(snapshot[0].audio_path, event.audio_path);
+    let lyrics = snapshot[0].track.lyrics.as_ref().unwrap();
+    assert_eq!(lyrics.synced[0].text, "Một");
+    assert_eq!(lyrics.active_line(3.5), Some(1));
 }
 
 struct PausedDownload {

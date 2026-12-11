@@ -6,7 +6,8 @@ pub enum Media {
 }
 
 pub enum Command {
-    Load(Media),
+    Load(u64, Media),
+    Stop(u64),
     Toggle,
     Seek(u32),
     Inspect,
@@ -24,32 +25,51 @@ pub enum Update {
 
 pub struct Events {
     #[cfg(not(target_os = "ios"))]
-    states: mpsc::Receiver<Result<Update, String>>,
+    states: mpsc::Receiver<PlaybackReport>,
     #[cfg(target_os = "ios")]
     input: mpsc::Receiver<Command>,
     #[cfg(target_os = "ios")]
     player: Option<PlatformPlayer>,
+    #[cfg(target_os = "ios")]
+    generation: u64,
 }
 
+pub type PlaybackReport = (u64, Result<Update, String>);
+
 impl Events {
-    pub fn drain(&mut self) -> Vec<Result<Update, String>> {
+    pub fn drain(&mut self) -> Vec<PlaybackReport> {
         #[cfg(not(target_os = "ios"))]
         return self.states.try_iter().collect();
 
         #[cfg(target_os = "ios")]
         self.input
             .try_iter()
-            .map(|command| dispatch(&mut self.player, command))
+            .map(|command| report(&mut self.player, &mut self.generation, command))
             .collect()
     }
 }
 
+fn report(
+    player: &mut Option<PlatformPlayer>,
+    generation: &mut u64,
+    command: Command,
+) -> PlaybackReport {
+    if let Command::Load(next, _) | Command::Stop(next) = &command {
+        *generation = *next;
+    }
+    (*generation, dispatch(player, command))
+}
+
 fn dispatch(player: &mut Option<PlatformPlayer>, command: Command) -> Result<Update, String> {
     match command {
-        Command::Load(media) => {
+        Command::Load(_, media) => {
             player.take();
             *player = Some(PlatformPlayer::open(media)?);
             Ok(Update::Playing(true))
+        }
+        Command::Stop(_) => {
+            player.take();
+            Ok(Update::Unchanged)
         }
         Command::Toggle => player.as_mut().map_or(Ok(Update::Unchanged), |player| {
             player.toggle().map(Update::Playing)
@@ -75,6 +95,7 @@ pub fn spawn() -> (mpsc::Sender<Command>, Events) {
         Events {
             input,
             player: None,
+            generation: 0,
         },
     );
 
@@ -83,8 +104,12 @@ pub fn spawn() -> (mpsc::Sender<Command>, Events) {
         let (output, states) = mpsc::channel();
         std::thread::spawn(move || {
             let mut player = None;
+            let mut generation = 0;
             for command in input {
-                if output.send(dispatch(&mut player, command)).is_err() {
+                if output
+                    .send(report(&mut player, &mut generation, command))
+                    .is_err()
+                {
                     break;
                 }
             }

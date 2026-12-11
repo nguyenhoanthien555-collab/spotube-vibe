@@ -16,13 +16,16 @@ Trong **Nguồn nhạc**, nhập URL HTTPS của danh mục JSON. Máy chủ c�
       "duration": 180,
       "format": "m4a",
       "stream_url": "https://music.example/song.m4a",
-      "download_url": "https://music.example/song.m4a"
+      "download_url": "https://music.example/song.m4a",
+      "lyrics": { "synced": [{ "time": 2.5, "text": "Dòng lời đầu tiên" }] }
     }
   ]
 }
 ```
 
 `duration` tính bằng giây, `id` phải ổn định qua các lần tải danh mục. `format` là một trong `aac`, `flac`, `m4a`, `mp3`, `ogg`, `wav` hoặc `webm`. Dùng định dạng mà cả thiết bị đích hỗ trợ, chẳng hạn M4A/AAC hoặc MP3. Bỏ `download_url` cho bài chỉ phát trực tuyến. Bản debug cho phép nguồn HTTP tại `127.0.0.1` để kiểm thử qua `adb reverse`.
+
+`lyrics` là tùy chọn. Dùng `synced` với thời điểm tính bằng giây hoặc `plain` cho lời không có mốc. Sora lưu lời cùng bài đã tải. Có thể chạm dòng lời để tua. Nút **+** xếp bài phát kế tiếp. Mục **Hàng đợi** cho phép đổi thứ tự, bỏ bài sắp phát, trộn và lặp. Thứ tự và chế độ phát được lưu qua lần mở app tiếp theo.
 
 ## Android
 

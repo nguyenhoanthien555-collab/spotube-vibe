@@ -2,6 +2,13 @@
 
 - **Thời gian hoàn thành**: `2026-12-10 03:58 (+07:00)`
 
+### Giao diện, hàng đợi và lời Sora Mobile (`2026-12-11 14:34 (+07:00)`)
+
+- Đối chiếu giao diện PC trong Orca. Mobile dùng font Plus Jakarta Sans, dãy bìa ngang ở Home, các biểu tượng trình phát từ PC và tab **Synced / Plain** trong Now Playing.
+- Thêm xếp bài kế tiếp, đổi thứ tự, bỏ bài, trộn và lặp. Hàng đợi lưu qua lần mở lại. Lời do danh mục cung cấp được lưu cùng bài tải và có thể chạm để tua khi offline.
+- Android Emulator API 35 trong Orca đã xác nhận hàng đợi `Alpha → Gamma → Beta` cùng chế độ trộn/lặp được khôi phục sau khi mở lại. Đã tải bài khi app đang chạy, ngắt cả Wi‑Fi và dữ liệu di động, rồi chạm dòng lời thứ hai để phát từ mốc 15 giây.
+- 10 kiểm thử lõi và Clippy đạt. Đã build APK x86-64 và ARM64. Mã trình phát iOS kiểm tra biên dịch riêng đạt. Orca hiện chỉ có host Windows nên chưa chạy app trên iPhone.
+
 ### Điều khiển phát trên Sora Mobile (`2026-12-11 02:31 (+07:00)`)
 
 - Thêm thanh tua, nút **Trước** và chuyển sang bài kế trong hàng đợi khi trình phát kết thúc bài. Đã thử tua gần cuối, thấy tự chuyển bài và bấm **Trước** để quay lại trên Android Emulator API 35.

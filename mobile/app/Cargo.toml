@@ -8,6 +8,8 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+fastrand = "2"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 serde = { version = "1", features = ["derive"] }
 sora-mobile-core = { path = ".." }
 slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-18"] }
