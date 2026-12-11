@@ -2,6 +2,12 @@
 
 - **Thời gian hoàn thành**: `2026-12-10 03:58 (+07:00)`
 
+### Đóng gói Sora Mobile (`2026-12-11 20:03 (+07:00)`)
+
+- Thêm biểu tượng Sora trên màn hình chính của Android và iOS. APK Android 0.1.0 dùng mã Rust tối ưu, gồm `arm64-v8a` và `x86_64`, được ký bằng khóa phát triển. Đã xác minh chữ ký APK và căn chỉnh 16 KiB của thư viện native.
+- Kiểm tra APK trong Android Emulator API 35 ở Orca. Đã phát qua HTTPS, tải bài từ Now Playing, thấy bài xuất hiện ngay trong Đã tải và phát lại khi tắt Wi-Fi và dữ liệu di động. Kiểm tra thêm phát, tua và lời đồng bộ sau khi đóng rồi mở app khi mất mạng. 10 kiểm thử Rust và Clippy đạt.
+- Thiết lập workflow macOS để build Simulator và iPhone ARM64 độc lập. Đã sửa lỗi Bash 3 khi build Debug và lệnh kiểm tra kiến trúc bản iPhone. Sora mở được trên iPhone 16 Simulator và đã đối chiếu ảnh giao diện. Xcode đã tạo gói Release ARM64 cho iPhone thật. Gói này cần Apple Development Team và provisioning để ký.
+
 ### Tải bài và điều khiển phát từ Now Playing (`2026-12-11 14:51 (+07:00)`)
 
 - Thêm **Tải bài**, **Trộn** và **Lặp** vào Now Playing. Trộn và Lặp dùng cùng trạng thái với Hàng đợi. Nút tải cập nhật khi đang tải hoặc đã lưu và chỉ xuất hiện khi bài có thể tải hoặc đã có bản lưu.
