@@ -2,6 +2,12 @@
 
 - **Thời gian hoàn thành**: `2026-12-10 03:58 (+07:00)`
 
+### Thiết kế lại Sora Mobile (`2026-12-11 14:44 (+07:00)`)
+
+- Dùng wordmark và biểu tượng từ Sora PC. Chuyển Home, Search, Đã tải và Hàng đợi xuống thanh điều hướng. Chạm tên bài ở thanh phát để mở Now Playing với bìa lớn, lời đồng bộ và thanh tua mới.
+- Kiểm tra trên Android Emulator API 35 trong Orca. Search giữ kết quả trong vùng nhìn thấy khi bàn phím mở. Bài tải xong xuất hiện trong Đã tải ngay trong phiên. Tắt Wi-Fi và dữ liệu di động rồi kiểm tra phát, tua và đồng bộ lời từ tệp đã lưu.
+- 10 kiểm thử Rust và Clippy đạt. Đã build APK x86-64 và ARM64. Giao diện dùng chung cho iOS, chưa chạy trên iPhone.
+
 ### Giao diện, hàng đợi và lời Sora Mobile (`2026-12-11 14:34 (+07:00)`)
 
 - Đối chiếu giao diện PC trong Orca. Mobile dùng font Plus Jakarta Sans, dãy bìa ngang ở Home, các biểu tượng trình phát từ PC và tab **Synced / Plain** trong Now Playing.

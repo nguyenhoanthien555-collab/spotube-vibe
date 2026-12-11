@@ -2,6 +2,10 @@
 
 Ứng dụng Slint dùng thư viện Rust trong `mobile/` để chọn bài trong hàng đợi và quản lý tải xuống. Android dùng MediaPlayer, iOS dùng AVPlayer.
 
+## Điều hướng
+
+Thanh dưới có **Home**, **Search**, **Đã tải** và **Hàng đợi**. Chạm tên bài ở thanh phát để mở **Now Playing**. Nút quay lại trong **Now Playing** đưa về mục đang mở trước đó. Mở biểu tượng cài đặt ở góc trên để đổi nguồn nhạc.
+
 ## Nguồn nhạc
 
 Trong **Nguồn nhạc**, nhập URL HTTPS của danh mục JSON. Máy chủ cần cung cấp URL phát trực tiếp và có thể cấp riêng URL tải cho các bài cho phép lưu. Khi tải xong, bài xuất hiện trong **Đã tải** trong phiên đang mở. Sora ưu tiên tệp đã lưu mỗi khi mở bài đó.
