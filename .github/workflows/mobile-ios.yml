@@ -1,0 +1,86 @@
+name: Sora iOS
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'mobile/**'
+      - '.github/workflows/mobile-ios.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build-ios:
+    runs-on: macos-15
+    timeout-minutes: 35
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Prepare Xcode and Rust
+        run: |
+          sudo xcode-select -s /Applications/Xcode_26.3.app/Contents/Developer
+          xcodebuild -version
+          rustup toolchain install stable --profile minimal
+          rustup target add --toolchain stable aarch64-apple-ios aarch64-apple-ios-sim
+          echo 'RUSTUP_TOOLCHAIN=stable' >> "$GITHUB_ENV"
+          command -v xcodegen || brew install xcodegen
+          xcodegen generate --spec mobile/app/ios/project.yml
+
+      - name: Build for iPhone Simulator
+        run: |
+          xcodebuild -project mobile/app/ios/SoraMobile.xcodeproj -scheme SoraMobile \
+            -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/sora-ios" ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
+          mkdir -p "$RUNNER_TEMP/sora-deliverables"
+          simulator_app="$RUNNER_TEMP/sora-ios/Build/Products/Debug-iphonesimulator/SoraMobile.app"
+          /usr/bin/codesign --force --sign - "$simulator_app"
+          ditto -c -k --keepParent "$simulator_app" "$RUNNER_TEMP/sora-deliverables/Sora-iOS-Simulator.zip"
+
+      - name: Launch Sora on iPhone Simulator
+        run: |
+          device=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          runtimes = json.load(sys.stdin)["devices"]
+          devices = (device for runtime in sorted(runtimes, reverse=True) for device in runtimes[runtime]
+                     if device["name"] == "iPhone 16" and "iOS" in runtime)
+          print(next(devices)["udid"])')
+          xcrun simctl boot "$device"
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl status_bar "$device" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --batteryState unplugged --batteryLevel 100
+          xcrun simctl install "$device" "$RUNNER_TEMP/sora-ios/Build/Products/Debug-iphonesimulator/SoraMobile.app"
+          launch=$(xcrun simctl launch "$device" app.soravibe.mobile)
+          echo "$launch"
+          sleep 5
+          kill -0 "${launch##* }"
+          xcrun simctl io "$device" screenshot "$RUNNER_TEMP/sora-deliverables/Sora-iPhone.png"
+
+      - name: Upload Simulator app and screenshot
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Sora-iOS-Simulator
+          path: |
+            ${{ runner.temp }}/sora-deliverables/Sora-iOS-Simulator.zip
+            ${{ runner.temp }}/sora-deliverables/Sora-iPhone.png
+          if-no-files-found: error
+
+      - name: Build iPhone app for signing
+        run: |
+          xcodebuild -project mobile/app/ios/SoraMobile.xcodeproj -scheme SoraMobile \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/sora-ios" CODE_SIGNING_ALLOWED=NO build
+          device_app="$RUNNER_TEMP/sora-ios/Build/Products/Release-iphoneos/SoraMobile.app"
+          xcrun lipo -verify_arch arm64 "$device_app/SoraMobile"
+          ditto -c -k --keepParent "$device_app" "$RUNNER_TEMP/sora-deliverables/Sora-iOS-Device-Unsigned.zip"
+
+      - name: Upload unsigned iPhone app
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Sora-iOS-Device-Unsigned
+          path: ${{ runner.temp }}/sora-deliverables/Sora-iOS-Device-Unsigned.zip
+          if-no-files-found: error

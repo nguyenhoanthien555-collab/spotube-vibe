@@ -21,7 +21,8 @@ for arch in $ARCHS; do
         echo "Unsupported iOS architecture: $PLATFORM_NAME $arch" >&2
         exit 1
     fi
-    cargo build --locked --manifest-path "$SRCROOT/../Cargo.toml" --target "$target" --bin sora-mobile "${flags[@]}"
+    IPHONEOS_DEPLOYMENT_TARGET="$IPHONEOS_DEPLOYMENT_TARGET" cargo build --locked \
+        --manifest-path "$SRCROOT/../Cargo.toml" --target "$target" --bin sora-mobile "${flags[@]}"
     executables+=("$CARGO_TARGET_DIR/$target/$profile/sora-mobile")
 done
 mkdir -p "$(dirname "$TARGET_BUILD_DIR/$EXECUTABLE_PATH")"
