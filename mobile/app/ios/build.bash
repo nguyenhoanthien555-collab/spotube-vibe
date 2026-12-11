@@ -3,7 +3,7 @@ set -euo pipefail
 export PATH="$PATH:$HOME/.cargo/bin"
 export CARGO_TARGET_DIR="$DERIVED_FILE_DIR/cargo"
 profile=debug
-flags=()
+flags=(--locked)
 if [[ "$CONFIGURATION" != Debug ]]; then
     profile=release
     flags+=(--release)
@@ -21,7 +21,7 @@ for arch in $ARCHS; do
         echo "Unsupported iOS architecture: $PLATFORM_NAME $arch" >&2
         exit 1
     fi
-    IPHONEOS_DEPLOYMENT_TARGET="$IPHONEOS_DEPLOYMENT_TARGET" cargo build --locked \
+    IPHONEOS_DEPLOYMENT_TARGET="$IPHONEOS_DEPLOYMENT_TARGET" cargo build \
         --manifest-path "$SRCROOT/../Cargo.toml" --target "$target" --bin sora-mobile "${flags[@]}"
     executables+=("$CARGO_TARGET_DIR/$target/$profile/sora-mobile")
 done
