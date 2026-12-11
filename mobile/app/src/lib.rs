@@ -232,7 +232,13 @@ fn transfer(downloads: &Downloads, song: Song) -> Result<(), Box<dyn std::error:
         .download_url
         .as_ref()
         .ok_or("Nguồn nhạc không cấp URL tải")?;
-    let mut response = catalog::agent().get(address.as_str()).call()?;
+    let mut response = catalog::agent()
+        .get(address.as_str())
+        .config()
+        .timeout_per_read(Some(Duration::from_secs(30)))
+        .timeout_recv_body(Some(Duration::from_secs(15 * 60)))
+        .build()
+        .call()?;
     if response.status() != 200 {
         return Err("Nguồn nhạc không trả về tệp đầy đủ".into());
     }
