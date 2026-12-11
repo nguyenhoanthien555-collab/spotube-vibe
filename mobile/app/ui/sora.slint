@@ -263,8 +263,18 @@ export component SoraWindow inherits Window {
         if root.page == 3: VerticalLayout {
             spacing: 10px;
             Text { text: "Nguồn nhạc"; color: #f5f5f7; font-size: 23px; }
-            LineEdit { placeholder-text: "Địa chỉ danh mục nhạc HTTPS"; text <=> root.catalog-url; accepted => { root.connect(root.catalog-url); } }
-            Chip { label: "Kết nối"; selected => { root.connect(root.catalog-url); } }
+            LineEdit { placeholder-text: "Địa chỉ danh mục nhạc HTTPS"; text <=> root.catalog-url; accepted => { if root.catalog-url != "" { root.connect(root.catalog-url); } } }
+            Chip { label: "Kết nối"; enabled: root.catalog-url != ""; selected => { root.connect(root.catalog-url); } }
+            if root.catalog-url != "": Chip {
+                label: "Dùng danh mục Sora";
+                selected => { root.catalog-url = ""; root.connect(""); }
+            }
+            Text {
+                text: "Nhạc có sẵn của Kevin MacLeod · incompetech.com\nCC BY 4.0 · creativecommons.org/licenses/by/4.0/";
+                color: #a1a1aa;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
             Rectangle { vertical-stretch: 1; }
         }
 
@@ -272,7 +282,7 @@ export component SoraWindow inherits Window {
             spacing: 12px;
             HorizontalLayout {
                 Text { text: "Home"; color: #f5f5f7; font-weight: 800; font-size: 29px; horizontal-stretch: 1; }
-                Chip { label: "Làm mới"; enabled: root.catalog-url != ""; selected => { root.connect(root.catalog-url); } }
+                if root.catalog-url != "": Chip { label: "Làm mới"; selected => { root.connect(root.catalog-url); } }
             }
             if root.songs.length == 0: Rectangle {
                 height: 105px;

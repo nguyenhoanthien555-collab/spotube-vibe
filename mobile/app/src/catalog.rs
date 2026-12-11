@@ -2,6 +2,7 @@ use serde::Deserialize;
 use sora_mobile_core::{downloads::AudioFormat, queue::Track};
 use std::{
     io::{self, Cursor},
+    sync::LazyLock,
     time::Duration,
 };
 use url::Url;
@@ -18,6 +19,28 @@ pub struct Song {
 #[derive(Deserialize)]
 struct Catalog {
     tracks: Vec<Song>,
+}
+
+impl Catalog {
+    fn into_tracks(self) -> Vec<Song> {
+        self.tracks
+            .into_iter()
+            .filter(|song| {
+                !song.track.id.is_empty()
+                    && allowed_url(&song.stream_url)
+                    && song.download_url.as_ref().is_none_or(allowed_url)
+            })
+            .collect()
+    }
+}
+
+pub fn builtin() -> &'static [Song] {
+    static TRACKS: LazyLock<Vec<Song>> = LazyLock::new(|| {
+        serde_json::from_str::<Catalog>(include_str!("../music/default-catalog.json"))
+            .expect("valid built-in Sora catalog")
+            .into_tracks()
+    });
+    &TRACKS
 }
 
 pub fn agent() -> ureq::Agent {
@@ -45,15 +68,7 @@ pub fn get(address: &str) -> Result<Vec<Song>, Box<dyn std::error::Error>> {
         );
     }
     let catalog: Catalog = agent().get(url.as_str()).call()?.body_mut().read_json()?;
-    Ok(catalog
-        .tracks
-        .into_iter()
-        .filter(|song| {
-            !song.track.id.is_empty()
-                && allowed_url(&song.stream_url)
-                && song.download_url.as_ref().is_none_or(allowed_url)
-        })
-        .collect())
+    Ok(catalog.into_tracks())
 }
 
 pub fn cover(address: &str) -> Option<image::RgbaImage> {
@@ -81,4 +96,22 @@ pub fn cover(address: &str) -> Option<image::RgbaImage> {
     reader.limits(limits);
     let image = reader.decode().ok()?;
     Some(image.thumbnail(512, 512).into_rgba8())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn builtin_offers_distinct_tracks_with_https_playback_and_downloads() {
+        let tracks = builtin();
+        assert!(!tracks.is_empty());
+        let mut ids = HashSet::new();
+        for song in tracks {
+            assert!(ids.insert(&song.track.id));
+            assert_eq!(song.stream_url.scheme(), "https");
+            assert_eq!(song.download_url.as_ref(), Some(&song.stream_url));
+        }
+    }
 }

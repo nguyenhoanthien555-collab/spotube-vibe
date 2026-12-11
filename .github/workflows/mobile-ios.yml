@@ -11,6 +11,7 @@ on:
       - 'mobile/app/Cargo.*'
       - 'mobile/app/build.rs'
       - 'mobile/app/ios/**'
+      - 'mobile/app/music/**'
       - 'mobile/app/src/**'
       - 'mobile/app/ui/**'
 

@@ -36,7 +36,10 @@ struct State {
 
 impl State {
     fn song(&self, id: &str) -> Option<&Song> {
-        self.catalog.iter().find(|song| song.track.id == id)
+        self.catalog
+            .iter()
+            .chain(catalog::builtin())
+            .find(|song| song.track.id == id)
     }
 
     fn download_action(&self, id: &str, has_url: bool) -> (&'static str, bool) {
@@ -257,6 +260,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         Queue::default()
     });
     let state = Rc::new(RefCell::new(State {
+        catalog: catalog::builtin().to_vec(),
         downloaded,
         queue,
         queue_path,
@@ -269,18 +273,27 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     render_downloads(&ui, &mut state.borrow_mut());
     render_queue(&ui, &state.borrow().queue);
     render_track(&ui, &state.borrow());
+    refresh_catalog(&ui, &mut state.borrow_mut());
     let configuration = data_directory.join("catalog.txt");
 
     {
         let (state, ui, events) = (state.clone(), ui.as_weak(), events.clone());
         ui.unwrap().on_connect(move |address| {
-            let address = address.to_string();
+            let address = address.trim().to_owned();
             let events = events.clone();
             let generation = {
                 let mut state = state.borrow_mut();
                 state.catalog_generation += 1;
                 state.catalog_generation
             };
+            if address.is_empty() {
+                let _ = events.send(Event::Catalog(
+                    generation,
+                    address,
+                    Ok(catalog::builtin().to_vec()),
+                ));
+                return;
+            }
             ui.unwrap().set_status("Đang tải danh mục…".into());
             std::thread::spawn(move || {
                 let result = catalog::get(&address).map_err(|error| error.to_string());
@@ -663,9 +676,11 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
-    if let Ok(address) = std::fs::read_to_string(data_directory.join("catalog.txt")) {
-        ui.set_catalog_url(address.as_str().into());
-        ui.invoke_connect(address.into());
+    if let Ok(address) = std::fs::read_to_string(data_directory.join("catalog.txt"))
+        && !address.trim().is_empty()
+    {
+        ui.set_catalog_url(address.trim().into());
+        ui.invoke_connect(address.trim().into());
     }
     ui.run()?;
     Ok(())
