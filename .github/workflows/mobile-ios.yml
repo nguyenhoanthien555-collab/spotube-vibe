@@ -106,7 +106,7 @@ jobs:
             -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
             -derivedDataPath "$RUNNER_TEMP/sora-ios" CODE_SIGNING_ALLOWED=NO build
           device_app="$RUNNER_TEMP/sora-ios/Build/Products/Release-iphoneos/SoraMobile.app"
-          xcrun lipo -verify_arch arm64 "$device_app/SoraMobile"
+          xcrun lipo "$device_app/SoraMobile" -verify_arch arm64
           mkdir -p "$RUNNER_TEMP/sora-deliverables"
           ditto -c -k --keepParent "$device_app" "$RUNNER_TEMP/sora-deliverables/Sora-iOS-Device-Unsigned.zip"
 
