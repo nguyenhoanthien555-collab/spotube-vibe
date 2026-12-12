@@ -125,11 +125,20 @@ impl State {
             ("Đã tải", false)
         } else if self.downloading.contains(id) {
             ("Đang tải", false)
-        } else if has_url {
+        } else if has_url && !self.settings.offline {
             ("Tải", true)
         } else {
             ("", false)
         }
+    }
+
+    fn queue_download(&mut self, song: Song, sender: &mpsc::Sender<Song>) -> bool {
+        let id = song.track.id.clone();
+        if !self.download_action(&id, song.download_url.is_some()).1 || sender.send(song).is_err() {
+            return false;
+        }
+        self.downloading.insert(id);
+        true
     }
 
     fn can_play(&self, track: &Track, downloads: &Downloads) -> bool {
@@ -408,6 +417,12 @@ fn refresh_catalog(ui: &SoraWindow, state: &State) {
     update_catalog_rows(state, &state.visible, &state.search_rows);
     update_catalog_rows(state, &state.library_songs, &state.library_rows);
     render_current_download(ui, state);
+    let available = state
+        .library_songs
+        .iter()
+        .filter(|song| state.download_action(&song.track.id, song.download_url.is_some()).1)
+        .count();
+    ui.set_library_download_count(available as i32);
 }
 
 fn render_collections(state: &State) {
@@ -434,6 +449,7 @@ fn fetch_library(ui: &SoraWindow, state: &mut State, sender: &mpsc::Sender<Event
     state.library_generation += 1;
     let generation = state.library_generation;
     state.library_songs.clear();
+    ui.set_library_download_count(0);
     ui.set_library_subtitle("".into());
     ui.set_library_loading(false);
     if id.is_none() {
@@ -714,6 +730,19 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         ..State::default()
     }));
     let (events, updates) = mpsc::channel();
+    let (download_jobs, download_queue) = mpsc::channel::<Song>();
+    {
+        let (downloads, events) = (downloads.clone(), events.clone());
+        std::thread::spawn(move || {
+            for song in download_queue {
+                let id = song.track.id.clone();
+                let result = transfer(&downloads, song).map_err(|error| error.to_string());
+                if events.send(Event::DownloadFinished(id, result)).is_err() {
+                    break;
+                }
+            }
+        });
+    }
     let cover_events = events.clone();
     let (controls, playback) = player::spawn();
     let playback = RefCell::new(playback);
@@ -1199,6 +1228,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             ui.set_library_subtitle("".into());
             ui.set_library_status("".into());
             state.library_songs.clear();
+            ui.set_library_download_count(0);
             state.library_rows.set_vec(Vec::new());
         });
     }
@@ -1412,25 +1442,35 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     {
-        let (state, ui, downloads) = (state.clone(), ui.as_weak(), downloads.clone());
+        let (state, ui, jobs) = (state.clone(), ui.as_weak(), download_jobs.clone());
         ui.unwrap().on_download(move |id| {
             let mut state = state.borrow_mut();
             let Some(song) = state.song(id.as_str()) else {
                 return;
             };
-            if !state.download_action(&id, song.download_url.is_some()).1 {
-                return;
+            let title = song.track.title.clone();
+            if state.queue_download(song, &jobs) {
+                let ui = ui.unwrap();
+                ui.set_status(format!("Đang tải {title}…").into());
+                refresh_catalog(&ui, &state);
             }
-            state.downloading.insert(song.track.id.clone());
-            let ui = ui.unwrap();
-            ui.set_status(format!("Đang tải {}…", song.track.title).into());
-            refresh_catalog(&ui, &mut state);
-            let (events, downloads) = (events.clone(), downloads.clone());
-            std::thread::spawn(move || {
-                let id = song.track.id.clone();
-                let result = transfer(&downloads, song).map_err(|error| error.to_string());
-                let _ = events.send(Event::DownloadFinished(id, result));
-            });
+        });
+    }
+    {
+        let (state, weak) = (state.clone(), ui.as_weak());
+        ui.on_download_library(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut state = state.borrow_mut();
+            let mut queued = 0;
+            for song in state.library_songs.clone() {
+                if state.queue_download(song, &download_jobs) {
+                    queued += 1;
+                }
+            }
+            if queued > 0 {
+                ui.set_status(format!("Đã xếp {queued} bài để tải xuống").into());
+                refresh_catalog(&ui, &state);
+            }
         });
     }
 
@@ -1728,7 +1768,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                                 })
                                 .into(),
                             );
-                            update_catalog_rows(&state, &state.library_songs, &state.library_rows);
+                            catalog_changed = true;
                             String::new()
                         }
                         Err(error) => format!("Không tải được thư viện: {error}"),

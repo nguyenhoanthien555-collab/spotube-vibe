@@ -25,6 +25,7 @@ _READ = {
 }
 _AUDIO = re.compile(r"/api/stream/[A-Za-z0-9_-]{11}")
 _COLLECTION = re.compile(r"/api/(?:playlist|album|artist)/(?!localpl_)[A-Za-z0-9_-]{1,160}")
+_LOCAL_PLAYLIST = re.compile(r"/api/playlist/(localpl_[A-Za-z0-9_-]{1,150})")
 
 
 def _is_lan(value: str) -> bool:
@@ -47,6 +48,7 @@ class PlaybackBridge:
         path = scope.get("path", "")
         prefix, separator, remainder = path.removeprefix("/m/").partition("/")
         resource = "/" + remainder
+        local_playlist = _LOCAL_PLAYLIST.fullmatch(resource)
         if not (
             self.enabled
             and scope.get("method") in ("GET", "HEAD")
@@ -55,7 +57,7 @@ class PlaybackBridge:
             and separator
             and prefix.isascii()
             and hmac.compare_digest(self.token, prefix)
-            and (resource in _READ or _AUDIO.fullmatch(resource) or _COLLECTION.fullmatch(resource))
+            and (resource in _READ or _AUDIO.fullmatch(resource) or _COLLECTION.fullmatch(resource) or local_playlist)
         ):
             await Response(status_code=404)(scope, receive, send)
             return
@@ -70,6 +72,8 @@ class PlaybackBridge:
                 message = {**message, "headers": headers}
             await send(message)
 
+        if local_playlist:
+            resource = f"/api/mobile/playlist/{local_playlist[1]}"
         request = {**scope, "path": resource, "raw_path": resource.encode("ascii")}
         await self.app(request, receive, send_private)
 

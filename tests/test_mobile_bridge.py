@@ -20,6 +20,14 @@ class PlaybackBridgeTests(unittest.TestCase):
         def forbidden():
             self.fail("The mobile bridge reached the local-file endpoint")
 
+        @app.get("/api/playlist/localpl_mix")
+        def raw_playlist():
+            self.fail("The mobile bridge reached the playlist with local paths")
+
+        @app.get("/api/mobile/playlist/localpl_mix")
+        def mobile_playlist():
+            return {"title": "Mix", "tracks": [{"id": "abcdefghijk"}]}
+
         @app.post("/api/auth/logout")
         def logout():
             self.fail("The mobile bridge reached the PC account mutation")
@@ -40,3 +48,9 @@ class PlaybackBridgeTests(unittest.TestCase):
         self.assertEqual(TestClient(self.bridge, client=("8.8.8.8", 54320)).get(route).status_code, 404)
         self.bridge.enabled = False
         self.assertEqual(self.client.get(route).status_code, 404)
+
+    def test_uses_the_mobile_playlist_view_for_a_paired_phone(self):
+        response = self.client.get("/m/test-key/api/playlist/localpl_mix")
+        self.assertEqual(response.json()["tracks"], [{"id": "abcdefghijk"}])
+        self.assertEqual(self.client.get("/m/test-key/api/mobile/playlist/localpl_mix").status_code, 404)
+        self.assertEqual(self.client.post("/m/test-key/api/playlist/localpl_mix").status_code, 404)

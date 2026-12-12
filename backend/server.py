@@ -346,6 +346,24 @@ def api_playlist(playlist_id: str) -> dict[str, Any]:
     return ytm_service.get_playlist(playlist_id)
 
 
+@app.get("/api/mobile/playlist/{playlist_id}")
+def api_mobile_local_playlist(playlist_id: str) -> dict[str, Any]:
+    playlist = state_store.get_local_playlist(playlist_id)
+    if playlist is None:
+        raise HTTPException(status_code=404, detail="Local playlist not found")
+    tracks = []
+    for entry in playlist["tracks"]:
+        if entry.get("path") or not re.fullmatch(r"[A-Za-z0-9_-]{11}", str(entry.get("id") or "")):
+            continue
+        track = {name: entry[name] for name in ("id", "title", "artist", "album", "duration") if name in entry}
+        thumbnail = str(entry.get("thumbnail") or "")
+        if thumbnail.startswith("https://"):
+            track["thumbnail"] = thumbnail
+        tracks.append(track)
+    subtitle = " • ".join(filter(None, ("Playlist cục bộ", playlist["description"], f"{len(tracks)} bài phát được")))
+    return {"title": playlist["title"], "subtitle": subtitle, "tracks": tracks}
+
+
 @app.post("/api/playlists/create")
 def api_playlist_create(body: PlaylistCreateBody) -> dict[str, Any]:
     title = body.title.strip()

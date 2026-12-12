@@ -8,6 +8,8 @@ Thanh dưới có **Home**, **Search**, **Thư viện**, **Đã tải** và **H�
 
 Trong **Now Playing**, bấm **Tải bài** để lưu bài đang phát nếu nguồn cấp URL tải. Bài sẽ hiện trong **Đã tải** ngay khi lưu xong. **Trộn** và **Lặp** điều khiển cùng một hàng đợi với màn hình **Hàng đợi**.
 
+Trong album, playlist hoặc mục bài hát đã thích, bấm **Tải tất cả** để xếp các bài có nguồn tải, chưa lưu trên máy, vào hàng đợi tải. Mỗi bài xuất hiện trong **Đã tải** ngay khi hoàn tất. Thư viện qua Wi-Fi mở được các bài có nguồn trực tuyến trong playlist lưu trên PC.
+
 ## Settings
 
 Mobile dùng bảng màu và 22 preset của Sora PC. **Audio Pro** có chỉnh âm lượng, tốc độ và Auto-Radio. Auto-Radio bổ sung bài chưa có trong hàng đợi từ danh mục đang mở, ưu tiên cùng nghệ sĩ. **Offline** chỉ phát bài đã tải và tự bỏ qua bài cần mạng khi chuyển bài. **Cache & Cập nhật** hiển thị dung lượng tải xuống, phiên bản và thao tác dọn ảnh bìa trong bộ nhớ. Theme, âm lượng, tốc độ, chế độ Offline và Auto-Radio được lưu qua lần mở lại.

@@ -1,10 +1,16 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Playlist PC và tải theo nhóm (`2026-12-13 00:06 (+07:00)`)
+
+- Hub mở các bài có nguồn trực tuyến trong playlist lưu trên Sora PC qua Wi-Fi. Chi tiết playlist hiển thị số bài có thể phát trên điện thoại.
+- **Tải tất cả** xếp những bài chưa có trong Đã tải. Mỗi bài được thêm vào Đã tải ngay khi tệp đã lưu, kể cả khi mục đó đang mở. Đã kiểm tra trên Android 15 với playlist PC có ba bài trực tuyến và một tệp cục bộ. Cả ba bài tải xong trong cùng phiên và “The Lazy Song” phát khi thiết bị đã tắt Wi-Fi lẫn dữ liệu di động. Đạt 14 kiểm thử Rust và 5 kiểm thử Python.
+
 ### Hub và phát trong Sora trên Android (`2026-12-12 23:28 (+07:00)`)
 
 - Thư viện có sáu mục cùng hàng chạm. Thanh dưới chia đều năm mục. Cuộn dọc danh sách và cuộn ngang thẻ Home dùng vùng riêng, thanh phát giữ nguyên vị trí khi danh sách và ảnh bìa cập nhật. Đã mở các mục Hub, Settings và cuộn Search trên Android 15 trong Orca, với giao diện ở cả chiều rộng 329 dp và mặc định.
 - Search mở âm thanh từ nguồn Sora ngay trong Now Playing. Khi hai thiết bị cùng Wi-Fi, bật **Settings → Phát trên điện thoại** ở Sora PC rồi nhập địa chỉ trong **Máy chủ Sora PC** trên Android hoặc iOS. Địa chỉ chỉ cấp quyền đọc các API nhạc trong mạng nội bộ và hết hiệu lực khi tắt kết nối ở PC.
 - APK ARM64 và x86-64 qua kiểm tra chữ ký và căn chỉnh. Trên Orca, tìm và phát “Lovers Rock” của TV Girl qua nguồn PC, tạm dừng, tua tới 1:32 và tải bài. Bài xuất hiện ngay trong Đã tải và đã phát lại khi Android không có kết nối mạng. Đạt 14 kiểm thử lõi Rust và 4 kiểm thử bridge và OAuth trên Python.
+- Bản sửa Hub đã qua XCTest trên iPhone 16 Simulator, gồm Thư viện, Settings và phát bài đã tải. Gói ARM64 cho iPhone đã build, cần ký trước khi cài trên máy thật. [Kết quả iOS](https://github.com/nguyenhoanthien555-collab/spotube-vibe/actions/runs/48997758919)
 
 - **Thời gian hoàn thành**: `2026-12-10 03:58 (+07:00)`
 
@@ -25,8 +31,8 @@
 | Hạng mục | Kết quả trên mobile |
 | --- | --- |
 | Home và Search | Đã kiểm tra trên Android trong Orca. Home cuộn ngang và dọc. Search giữ truy vấn, có YouTube Music, YouTube chỉ nhạc và tìm trong Sora. Search PC còn chế độ tìm album, nghệ sĩ và playlist theo từ khóa. |
-| Phát trực tuyến, tải và Offline | Đã kiểm tra phát YouTube trong Android, phát từ Sora PC và tải sang thư viện trên điện thoại trong phiên đang mở. Đã kiểm tra phát tệp đã tải sau khi ngắt mạng và mở lại app. Bản nhúng của YouTube dùng để phát trực tuyến. |
-| Thư viện | Đã mở playlist, bài đã thích, album và nghệ sĩ từ PC trong Orca. Đã triển khai đăng nhập Google qua máy chủ có cấu hình OAuth và kiểm tra bằng dữ liệu mô phỏng. Tạo/sửa playlist, thích bài, nhập tệp và tải theo lô còn thiếu. |
+| Phát trực tuyến, tải và Offline | Đã kiểm tra phát trong Now Playing bằng nguồn Sora PC và tải sang thư viện trong phiên đang mở. Tệp đã tải phát được khi ngắt mạng và mở lại app. |
+| Thư viện | Đã mở playlist, bài đã thích, album và nghệ sĩ từ PC trong Orca. Đăng nhập Google qua máy chủ có cấu hình OAuth đã được kiểm tra bằng dữ liệu mô phỏng. Đã kiểm tra tải theo nhóm từ playlist PC. Tạo/sửa playlist, thích bài và nhập tệp còn thiếu. |
 | Hàng đợi và lời bài hát | Hàng đợi, trộn bài, lặp và lưu phiên có kiểm thử Rust. Đã kiểm tra lấy lời tự động, hiện dòng đồng bộ, tự cuộn và bấm để tua trên Android trong Orca. Dịch và chỉnh lời còn thiếu. |
 | Settings và hiệu ứng | Settings có 22 preset. Đã kiểm tra đổi theme, âm lượng, tốc độ và Offline. Ảnh nền cá nhân, EQ, crossfade, reverb, visualizer và tải trước theo Deck 2 còn thiếu. |
 | Điểm riêng của PC | Thống kê nghe, khay Windows, Discord RPC và self-updater của bản PC chưa có chức năng tương ứng trên mobile. |

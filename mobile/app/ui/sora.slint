@@ -282,6 +282,7 @@ export component SoraWindow inherits Window {
     in property <string> library-title;
     in property <string> library-subtitle;
     in property <string> library-status;
+    in property <int> library-download-count;
     in property <int> queue-current: -1;
     in property <bool> shuffle;
     in property <int> repeat;
@@ -350,6 +351,7 @@ export component SoraWindow inherits Window {
     callback open-collection(string);
     callback back-from-collection();
     callback refresh-library();
+    callback download-library();
     callback play-catalog(int);
     callback play-download(int);
     callback download(string);
@@ -712,6 +714,10 @@ export component SoraWindow inherits Window {
             if root.desktop-connected && !root.library-loading && root.library-status != "": Chip {
                 label: root.offline ? "Cài đặt nguồn nhạc" : "Thử lại";
                 selected => { if root.offline { root.open-detail(3); } else { root.refresh-library(); } }
+            }
+            if root.library-download-count > 0: Chip {
+                label: "Tải tất cả (" + root.library-download-count + ")";
+                selected => { root.download-library(); }
             }
             if root.library-tracks.length == 0 && (root.page == 8 || root.library-collections.length == 0) && root.library-status == "" && root.library-subtitle == "": Text {
                 text: "Chưa có nội dung trong mục này";
