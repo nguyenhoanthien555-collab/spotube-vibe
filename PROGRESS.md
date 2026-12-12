@@ -2,6 +2,12 @@
 
 - **Thời gian hoàn thành**: `2026-12-10 03:58 (+07:00)`
 
+### Kiểm tra lại thao tác Android trong Orca (`2026-12-12 12:31 (+07:00)`)
+
+- Đã tái hiện trên APK 0.1.0 đã giao. Search tìm được “Bossa” trong danh mục có sẵn nhưng không tìm được “Adele”, trong khi nguồn YouTube Music của PC trả về “Hello”. Home cũ chỉ có một dãy cuộn ngang.
+- Đã sửa cuộn dọc Home, giữ dãy Khám phá cuộn ngang, giữ truy vấn khi đổi màn hình và đóng bàn phím khi bấm Enter. Search và Đã tải dựng hàng theo vùng nhìn thấy. Thay đổi nút tải và ảnh bìa cập nhật trên danh sách hiện tại để hạn chế nhảy vị trí cuộn.
+- Đã kiểm tra các thao tác trên APK mới trong Orca, gồm cuộn hai chiều ở Home, rời và quay lại Search, mở Đã tải và phát bản lưu. 12 kiểm thử lõi Rust đạt. Search nguồn PC, các mục thư viện và toàn bộ đối chiếu tính năng vẫn đang kiểm tra.
+
 ### Đóng gói APK Sora 0.1.0 (`2026-12-12 11:32 (+07:00)`)
 
 - Đã build `Sora-Android-0.1.0.apk` từ `d6e4146`. Gói 23.843.534 byte gồm ARM64 và x86-64, yêu cầu Android 8.0 trở lên và dùng lại khóa ký phát triển của bản trước. Đã xác minh chữ ký v2/v3 và căn chỉnh ELF 16 KiB cho cả hai kiến trúc.
