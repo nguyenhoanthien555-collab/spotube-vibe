@@ -11,6 +11,7 @@ final class SoraMobileUITests: XCTestCase {
         app.launch()
 
         try waitForText(track)
+        attachScreenshot("Sora Home")
         // The second card on the iPhone 16 Home shelf has icon-only Play.
         point(in: app, x: 0.71, y: 0.37).tap()
         try waitForText(track, where: { $0.midY < 0.2 })

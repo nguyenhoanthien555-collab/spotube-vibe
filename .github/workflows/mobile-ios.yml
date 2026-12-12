@@ -70,9 +70,9 @@ jobs:
           path: ${{ runner.temp }}/sora-deliverables/Sora-iOS-Simulator.zip
           if-no-files-found: error
 
-      - name: Launch Sora on iPhone Simulator
+      - name: Test Settings, downloads and playback on iPhone Simulator
         if: matrix.destination == 'Simulator'
-        timeout-minutes: 8
+        timeout-minutes: 22
         run: |
           device=$(xcrun simctl list devices available -j | python3 -c '
           import json, sys
@@ -80,38 +80,12 @@ jobs:
           devices = (device for runtime in sorted(runtimes, reverse=True) for device in runtimes[runtime]
                      if device["name"] == "iPhone 16" and "iOS" in runtime)
           print(next(devices)["udid"])')
-          echo "SORA_IOS_SIMULATOR=$device" >> "$GITHUB_ENV"
-          xcrun simctl boot "$device"
-          xcrun simctl bootstatus "$device" -b
-          xcrun simctl install "$device" "$RUNNER_TEMP/sora-ios/Build/Products/Debug-iphonesimulator/SoraMobile.app"
-          launch=$(xcrun simctl launch --stderr="$RUNNER_TEMP/sora-ios-stderr.txt" "$device" app.soravibe.mobile)
-          echo "$launch"
-          sleep 5
-          if ! kill -0 "${launch##* }"; then
-            cat "$RUNNER_TEMP/sora-ios-stderr.txt"
-            exit 1
-          fi
-          xcrun simctl io "$device" screenshot "$RUNNER_TEMP/sora-deliverables/Sora-iPhone.png"
-
-      - name: Upload Simulator screenshot
-        if: matrix.destination == 'Simulator'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: Sora-iOS-Simulator-Screenshot
-          path: ${{ runner.temp }}/sora-deliverables/Sora-iPhone.png
-          if-no-files-found: error
-
-      - name: Test Settings, downloads and playback on iPhone Simulator
-        if: matrix.destination == 'Simulator'
-        timeout-minutes: 15
-        run: |
-          xcrun simctl terminate "$SORA_IOS_SIMULATOR" app.soravibe.mobile
           xcodebuild -project mobile/app/ios/SoraMobile.xcodeproj -scheme SoraMobile \
-            -configuration Debug -destination "id=$SORA_IOS_SIMULATOR" \
+            -configuration Debug -destination "id=$device" \
             -derivedDataPath "$RUNNER_TEMP/sora-ios" -parallel-testing-enabled NO \
             -resultBundlePath "$RUNNER_TEMP/Sora-iOS-UI.xcresult" \
             ARCHS=arm64 CODE_SIGN_IDENTITY=- test
-          sandbox=$(xcrun simctl get_app_container "$SORA_IOS_SIMULATOR" app.soravibe.mobile data)
+          sandbox=$(xcrun simctl get_app_container "$device" app.soravibe.mobile data)
           python3 - "$sandbox" <<'PY'
           import json
           from pathlib import Path
