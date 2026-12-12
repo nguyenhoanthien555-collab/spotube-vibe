@@ -8,6 +8,7 @@ pub struct Settings {
     pub volume: u8,
     pub speed: u16,
     pub offline: bool,
+    pub desktop_url: String,
 }
 
 impl Default for Settings {
@@ -17,6 +18,7 @@ impl Default for Settings {
             volume: 85,
             speed: 100,
             offline: false,
+            desktop_url: String::new(),
         }
     }
 }
@@ -60,6 +62,7 @@ mod tests {
             volume: 30,
             speed: 150,
             offline: true,
+            desktop_url: "https://sora.example/".into(),
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::read(&path).unwrap(), settings);

@@ -13,7 +13,7 @@ pub struct Song {
     pub track: Track,
     pub stream_url: Url,
     pub download_url: Option<Url>,
-    pub format: AudioFormat,
+    pub format: Option<AudioFormat>,
 }
 
 #[derive(Deserialize)]

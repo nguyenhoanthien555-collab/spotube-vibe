@@ -24,6 +24,8 @@ component SettingCard inherits Rectangle {
 
 export component SettingsPage inherits VerticalLayout {
     in-out property <string> catalog-url;
+    in-out property <string> desktop-url;
+    in property <bool> desktop-connected;
     in-out property <float> volume;
     in property <int> speed;
     in property <bool> offline;
@@ -32,6 +34,7 @@ export component SettingsPage inherits VerticalLayout {
     in property <string> saved-storage;
     in property <string> version;
     callback connect(string);
+    callback connect-desktop(string);
     callback change-volume(float);
     callback change-speed(int);
     callback toggle-offline();
@@ -126,6 +129,29 @@ export component SettingsPage inherits VerticalLayout {
                     selected => { root.catalog-url = ""; root.connect(""); }
                 }
                 SettingDescription { text: "Nhạc có sẵn của Kevin MacLeod · incompetech.com\nCC BY 4.0 · creativecommons.org/licenses/by/4.0/"; }
+            }
+            SettingCard {
+                heading: "Máy chủ Sora PC";
+                SettingDescription {
+                    text: root.desktop-connected ? "Đang dùng nguồn tìm kiếm của Sora PC." : "Kết nối máy chủ Sora qua HTTPS để tìm trên YouTube Music và YouTube.";
+                }
+                LineEdit {
+                    placeholder-text: "https://máy-chủ-sora";
+                    text <=> root.desktop-url;
+                    accepted => { if !root.desktop-url.is-empty { root.connect-desktop(root.desktop-url); } }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    Chip {
+                        label: "Kết nối PC";
+                        enabled: !root.desktop-url.is-empty;
+                        selected => { root.connect-desktop(root.desktop-url); }
+                    }
+                    if root.desktop-connected: Chip {
+                        label: "Ngắt kết nối";
+                        selected => { root.connect-desktop(""); }
+                    }
+                }
             }
             SettingCard {
                 heading: "Audio Pro, Crossfade & Visualizer";

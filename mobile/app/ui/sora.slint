@@ -246,7 +246,11 @@ export component SoraWindow inherits Window {
     in property <string> status;
     in-out property <int> page: 0;
     in-out property <string> catalog-url;
+    in-out property <string> desktop-url;
+    in property <bool> desktop-connected;
     in-out property <string> query;
+    in-out property <bool> search-videos;
+    in property <string> search-status;
     in-out property <bool> plain-mode;
     in-out property <float> volume: 85;
     in property <int> speed: 100;
@@ -259,6 +263,7 @@ export component SoraWindow inherits Window {
     property <int> settings-return-page: 0;
     property <bool> keyboard-open: root.virtual-keyboard-size.height > 0px;
     callback connect(string);
+    callback connect-desktop(string);
     callback search(string);
     callback play-catalog(int);
     callback play-download(int);
@@ -315,6 +320,8 @@ export component SoraWindow inherits Window {
         if root.page == 3: SettingsPage {
             vertical-stretch: 1;
             catalog-url <=> root.catalog-url;
+            desktop-url <=> root.desktop-url;
+            desktop-connected: root.desktop-connected;
             volume <=> root.volume;
             speed: root.speed;
             offline: root.offline;
@@ -323,6 +330,7 @@ export component SoraWindow inherits Window {
             saved-storage: root.saved-storage;
             version: root.version;
             connect(url) => { root.connect(url); }
+            connect-desktop(url) => { root.connect-desktop(url); }
             change-volume(value) => { root.change-volume(value); }
             change-speed(value) => { root.change-speed(value); }
             toggle-offline => { root.toggle-offline(); }
@@ -422,13 +430,31 @@ export component SoraWindow inherits Window {
                 color: Theme.current.text; font-weight: 800; font-size: 27px;
             }
             if root.page == 1: LineEdit {
-                placeholder-text: "Tìm bài hát hoặc nghệ sĩ";
+                placeholder-text: root.desktop-connected ? "Tên bài, nghệ sĩ hoặc link YouTube" : "Tìm bài hát hoặc nghệ sĩ";
                 text <=> root.query;
                 edited(value) => { results.content-y = 0px; root.search(value); }
                 accepted(value) => { root.search(value); search-done.focus(); }
             }
             search-done := FocusScope { height: 0px; }
-            if (root.page == 2 ? root.downloaded.length : root.songs.length) == 0: Text {
+            if root.page == 1 && root.desktop-connected: HorizontalLayout {
+                spacing: 6px;
+                Chip {
+                    label: "YouTube Music";
+                    active: !root.search-videos;
+                    selected => { root.search-videos = false; results.content-y = 0px; root.search(root.query); }
+                }
+                Chip {
+                    label: "YouTube";
+                    active: root.search-videos;
+                    selected => { root.search-videos = true; results.content-y = 0px; root.search(root.query); }
+                }
+            }
+            if root.page == 1 && root.search-status != "": Text {
+                text: root.search-status;
+                color: Theme.current.secondary;
+                wrap: word-wrap;
+            }
+            if (root.page == 2 ? root.downloaded.length == 0 : root.songs.length == 0 && root.search-status == ""): Text {
                 text: root.page == 2 ? "Chưa có bài tải xuống" : "Không tìm thấy bài hát trong nguồn hiện tại";
                 color: Theme.current.secondary;
                 wrap: word-wrap;

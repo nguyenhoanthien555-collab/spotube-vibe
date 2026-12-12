@@ -1,11 +1,13 @@
 mod catalog;
+mod desktop;
 mod player;
 
 use catalog::Song;
+use desktop::DesktopSource;
 use player::{Command, Media, Update};
 use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 use sora_mobile_core::{
-    downloads::{DownloadedTrack, Downloads, PlaybackSource},
+    downloads::{AudioFormat, DownloadedTrack, Downloads, PlaybackSource},
     queue::{Next, Previous, Queue, Repeat, Track},
     settings::Settings,
 };
@@ -23,6 +25,8 @@ slint::include_modules!();
 #[derive(Default)]
 struct State {
     catalog: Vec<Song>,
+    desktop: Option<DesktopSource>,
+    desktop_home: Vec<Song>,
     visible: Vec<Song>,
     home_rows: Rc<VecModel<SongRow>>,
     search_rows: Rc<VecModel<SongRow>>,
@@ -39,15 +43,35 @@ struct State {
     cover_for: String,
     covers: HashMap<String, slint::Image>,
     catalog_generation: u64,
+    desktop_generation: u64,
+    search_generation: u64,
 }
 
 impl State {
-    fn song(&self, id: &str) -> Option<&Song> {
-        self.catalog
+    fn home(&self) -> &[Song] {
+        if self.desktop_home.is_empty() {
+            &self.catalog
+        } else {
+            &self.desktop_home
+        }
+    }
+
+    fn song(&self, id: &str) -> Option<Song> {
+        self.desktop_home
             .iter()
             .chain(&self.visible)
+            .chain(&self.catalog)
             .chain(catalog::builtin())
             .find(|song| song.track.id == id)
+            .cloned()
+            .or_else(|| {
+                let track = self
+                    .queue
+                    .tracks()
+                    .iter()
+                    .find(|track| track.id == id && track.source == "sora-pc")?;
+                self.desktop.as_ref()?.song(track.clone())
+            })
     }
 
     fn download_action(&self, id: &str, has_url: bool) -> (&'static str, bool) {
@@ -78,7 +102,7 @@ impl State {
             Next::ExtendRadio => {
                 let current = self.queue.current()?;
                 let track = self
-                    .catalog
+                    .home()
                     .iter()
                     .map(|song| &song.track)
                     .filter(|candidate| self.can_play(candidate, downloads))
@@ -101,6 +125,8 @@ impl State {
 
 enum Event {
     Catalog(u64, String, Result<Vec<Song>, String>),
+    DesktopHome(u64, Option<DesktopSource>, Result<Vec<Song>, String>),
+    DesktopSearch(u64, Result<Vec<Song>, String>),
     DownloadFinished(String, Result<(), String>),
     Cover(String, Option<image::RgbaImage>),
 }
@@ -206,7 +232,7 @@ fn update_catalog_rows(state: &State, songs: &[Song], model: &VecModel<SongRow>)
 }
 
 fn refresh_catalog(ui: &SoraWindow, state: &mut State) {
-    update_catalog_rows(state, &state.catalog, &state.home_rows);
+    update_catalog_rows(state, state.home(), &state.home_rows);
     update_catalog_rows(state, &state.visible, &state.search_rows);
     render_current_download(ui, state);
 }
@@ -333,12 +359,29 @@ fn transfer(downloads: &Downloads, song: Song) -> Result<(), Box<dyn std::error:
         .get("content-length")
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse().ok());
-    downloads.save(
-        song.track,
-        song.format,
-        response.body_mut().as_reader(),
-        size,
-    )?;
+    let format = song
+        .format
+        .or_else(|| {
+            let mime = response
+                .headers()
+                .get("content-type")?
+                .to_str()
+                .ok()?
+                .split(';')
+                .next()?;
+            match mime.trim() {
+                "audio/mpeg" | "audio/mp3" => Some(AudioFormat::Mp3),
+                "audio/aac" => Some(AudioFormat::Aac),
+                "audio/mp4" | "audio/x-m4a" | "audio/m4a" => Some(AudioFormat::M4a),
+                "audio/webm" => Some(AudioFormat::Webm),
+                "audio/ogg" | "application/ogg" => Some(AudioFormat::Ogg),
+                "audio/flac" => Some(AudioFormat::Flac),
+                "audio/wav" | "audio/x-wav" => Some(AudioFormat::Wav),
+                _ => None,
+            }
+        })
+        .ok_or("Nguồn nhạc trả về định dạng tải xuống chưa hỗ trợ")?;
+    downloads.save(song.track, format, response.body_mut().as_reader(), size)?;
     Ok(())
 }
 
@@ -365,6 +408,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     ui.set_volume(f32::from(settings.volume));
     ui.set_speed(i32::from(settings.speed));
     ui.set_offline(settings.offline);
+    ui.set_desktop_url(settings.desktop_url.as_str().into());
     ui.set_version(env!("CARGO_PKG_VERSION").into());
     let state = Rc::new(RefCell::new(State {
         catalog: catalog::builtin().to_vec(),
@@ -534,8 +578,76 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     {
-        let state = state.clone();
-        ui.on_search(move |query| filter_catalog(&mut state.borrow_mut(), query.as_str()));
+        let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
+        ui.on_connect_desktop(move |address| {
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            let address = address.trim();
+            let mut state = state.borrow_mut();
+            state.desktop_generation += 1;
+            let generation = state.desktop_generation;
+            let events = events.clone();
+            if address.is_empty() {
+                let _ = events.send(Event::DesktopHome(generation, None, Ok(Vec::new())));
+                return;
+            }
+            let source = match DesktopSource::parse(address) {
+                Ok(source) => source,
+                Err(error) => {
+                    ui.set_status(error.to_string().into());
+                    return;
+                }
+            };
+            if state.settings.offline {
+                ui.set_status("Tắt Offline để kết nối nguồn Sora PC".into());
+                return;
+            }
+            ui.set_status("Đang kết nối nguồn Sora PC…".into());
+            std::thread::spawn(move || {
+                let result = source.home().map_err(|error| error.to_string());
+                let _ = events.send(Event::DesktopHome(generation, Some(source), result));
+            });
+        });
+    }
+    {
+        let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
+        let debounce = Timer::default();
+        ui.on_search(move |query| {
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            let mut state = state.borrow_mut();
+            let query = query.trim().to_owned();
+            filter_catalog(&mut state, &query);
+            state.search_generation += 1;
+            let generation = state.search_generation;
+            debounce.stop();
+            ui.set_search_status("".into());
+            let Some(source) = state
+                .desktop
+                .clone()
+                .filter(|_| !state.settings.offline && !query.is_empty())
+            else {
+                return;
+            };
+            ui.set_search_status("Đang tìm trên nguồn Sora PC…".into());
+            let videos = ui.get_search_videos();
+            let events = events.clone();
+            debounce.start(
+                TimerMode::SingleShot,
+                Duration::from_millis(250),
+                move || {
+                    let (events, source, query) = (events.clone(), source.clone(), query.clone());
+                    std::thread::spawn(move || {
+                        let result = source
+                            .search(&query, videos)
+                            .map_err(|error| error.to_string());
+                        let _ = events.send(Event::DesktopSearch(generation, result));
+                    });
+                },
+            );
+        });
     }
     {
         let (state, ui, downloads, controls) = (
@@ -548,7 +660,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             let mut state = state.borrow_mut();
             let ui = ui.unwrap();
             let songs = if ui.get_page() == 0 {
-                &state.catalog
+                state.home()
             } else {
                 &state.visible
             };
@@ -678,7 +790,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     .map(|entry| entry.track.clone())
             } else {
                 let songs = if ui.get_page() == 0 {
-                    &state.catalog
+                    state.home()
                 } else {
                     &state.visible
                 };
@@ -770,7 +882,6 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             if !state.download_action(&id, song.download_url.is_some()).1 {
                 return;
             }
-            let song = song.clone();
             state.downloading.insert(song.track.id.clone());
             let ui = ui.unwrap();
             ui.set_status(format!("Đang tải {}…", song.track.title).into());
@@ -837,7 +948,9 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                                 });
                             }
                             state.catalog = songs;
-                            filter_catalog(&mut state, ui.get_query().as_str());
+                            if state.desktop.is_none() || ui.get_query().trim().is_empty() {
+                                filter_catalog(&mut state, ui.get_query().as_str());
+                            }
                             catalog_changed = true;
                             ui.set_status(
                                 if ui.get_page() == 3 {
@@ -854,6 +967,59 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 Event::Catalog(..) => {}
+                Event::DesktopHome(generation, source, result)
+                    if generation == state.desktop_generation =>
+                {
+                    match result {
+                        Ok(songs) => {
+                            state.desktop = source;
+                            state.desktop_home = songs;
+                            state.settings.desktop_url = state
+                                .desktop
+                                .as_ref()
+                                .map_or("", DesktopSource::address)
+                                .to_owned();
+                            ui.set_desktop_url(state.settings.desktop_url.as_str().into());
+                            ui.set_desktop_connected(state.desktop.is_some());
+                            save_settings(&ui, &state);
+                            catalog_changed = true;
+                            let weak = ui.as_weak();
+                            slint::invoke_from_event_loop(move || {
+                                if let Some(ui) = weak.upgrade() {
+                                    ui.invoke_search(ui.get_query());
+                                }
+                            })
+                            .ok();
+                            ui.set_status(
+                                if state.desktop.is_some() {
+                                    "Đã kết nối nguồn Sora PC"
+                                } else {
+                                    ""
+                                }
+                                .into(),
+                            );
+                        }
+                        Err(error) => ui.set_status(
+                            format!("Không kết nối được nguồn Sora PC: {error}").into(),
+                        ),
+                    }
+                }
+                Event::DesktopHome(..) => {}
+                Event::DesktopSearch(generation, result)
+                    if generation == state.search_generation && !state.settings.offline =>
+                {
+                    match result {
+                        Ok(songs) => {
+                            state.visible = songs;
+                            update_catalog_rows(&state, &state.visible, &state.search_rows);
+                            ui.set_search_status("".into());
+                        }
+                        Err(error) => ui.set_search_status(
+                            format!("Không tìm được trên nguồn Sora PC: {error}").into(),
+                        ),
+                    }
+                }
+                Event::DesktopSearch(..) => {}
                 Event::Cover(address, Some(artwork)) => {
                     let pixels = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
                         artwork.as_raw(),
@@ -941,6 +1107,9 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     {
         ui.set_catalog_url(address.trim().into());
         ui.invoke_connect(address.trim().into());
+    }
+    if !ui.get_offline() && !ui.get_desktop_url().trim().is_empty() {
+        ui.invoke_connect_desktop(ui.get_desktop_url());
     }
     ui.run()?;
     Ok(())

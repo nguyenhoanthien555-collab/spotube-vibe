@@ -2,6 +2,11 @@
 
 - **Thời gian hoàn thành**: `2026-12-10 03:58 (+07:00)`
 
+### Kiểm tra Search với nguồn Sora PC (`2026-12-12 12:41 (+07:00)`)
+
+- APK Android kết nối backend Sora chạy cục bộ trong môi trường thử cô lập. Đã xác nhận truy vấn “Adele Hello” trả kết quả từ `/api/search`. Bài **Monkeys Spinning Monkeys** của Kevin MacLeod phát từ `/api/stream`, hiện ngay trong **Đã tải** sau khi lưu và phát lại sau khi mở app với Wi-Fi, dữ liệu di động và chuyển tiếp cổng đều đã tắt.
+- Đã tái hiện riêng lỗi backend trả HTTP 200 nhưng thiếu dữ liệu âm thanh. Đang kiểm tra phát ở lần tải đầu, hỗ trợ định dạng iOS và các màn thư viện PC.
+
 ### Kiểm tra lại thao tác Android trong Orca (`2026-12-12 12:31 (+07:00)`)
 
 - Đã tái hiện trên APK 0.1.0 đã giao. Search tìm được “Bossa” trong danh mục có sẵn nhưng không tìm được “Adele”, trong khi nguồn YouTube Music của PC trả về “Hello”. Home cũ chỉ có một dãy cuộn ngang.
