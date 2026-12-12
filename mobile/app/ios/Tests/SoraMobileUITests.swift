@@ -41,6 +41,7 @@ final class SoraMobileUITests: XCTestCase {
             line.text.hasPrefix("Offline ")
         })
         tap(offline, in: app)
+        try waitForText("Offline đang bật")
         attachScreenshot("Offline and playback settings")
 
         app.terminate()
@@ -122,8 +123,13 @@ final class SoraMobileUITests: XCTestCase {
                 return line
             }
             point(in: app, x: 0.76, y: 0.72).press(
-                forDuration: 0.05, thenDragTo: point(in: app, x: 0.76, y: 0.43)
+                forDuration: 0.1,
+                thenDragTo: point(in: app, x: 0.76, y: 0.43),
+                withVelocity: .slow,
+                thenHoldForDuration: 0.6
             )
+            // Let Slint settle the viewport before reading a button's position.
+            RunLoop.current.run(until: Date().addingTimeInterval(1))
         }
         return try waitForLine("settings control", timeout: 3, matches: matches)
     }
