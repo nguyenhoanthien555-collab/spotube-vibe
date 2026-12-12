@@ -2503,6 +2503,10 @@ function renderSettingsView() {
       <div class="setting-panel">
         <h3>Phát trên điện thoại</h3>
         <div class="setting-desc" id="mobile-playback-status">Kết nối Sora Mobile khi hai thiết bị cùng Wi-Fi.</div>
+        <label class="setting-row" for="mobile-playback-edit">
+          <span>Cho phép sửa playlist cục bộ từ điện thoại</span>
+          <input id="mobile-playback-edit" type="checkbox">
+        </label>
         <div class="setting-row">
           <input id="mobile-playback-address" class="modal-input" readonly hidden aria-label="Địa chỉ kết nối Sora Mobile" style="min-width:0;flex:1">
           <button class="secondary-btn" id="mobile-playback-copy" hidden>Sao chép</button>
@@ -2575,12 +2579,15 @@ function renderSettingsView() {
   const mobileToggle = $("#mobile-playback-toggle");
   const mobileCopy = $("#mobile-playback-copy");
   const mobileStatus = $("#mobile-playback-status");
-  if (mobileAddress && mobileToggle && mobileCopy && mobileStatus) {
+  const mobileEdit = $("#mobile-playback-edit");
+  if (mobileAddress && mobileToggle && mobileCopy && mobileStatus && mobileEdit) {
     const desktop = window.pywebview?.api;
-    const updateMobilePlayback = (address, error = "") => {
+    const updateMobilePlayback = ({ address, error, playlist_editing }) => {
       mobileAddress.hidden = !address;
       mobileAddress.value = address || "";
       mobileCopy.hidden = !address;
+      mobileEdit.disabled = Boolean(address);
+      if (typeof playlist_editing === "boolean") mobileEdit.checked = playlist_editing;
       mobileToggle.textContent = address ? "Tắt kết nối" : "Bật kết nối";
       mobileStatus.textContent = error || (address
         ? "Mở Settings trên điện thoại và dán địa chỉ vào mục Máy chủ Sora PC."
@@ -2588,25 +2595,24 @@ function renderSettingsView() {
     };
     if (desktop?.mobile_playback_status) {
       desktop.mobile_playback_status().then(updateMobilePlayback).catch(() => {
-        updateMobilePlayback("", "Chưa kiểm tra được kết nối điện thoại.");
+        updateMobilePlayback({ error: "Chưa kiểm tra được kết nối điện thoại." });
       });
     }
     mobileToggle.addEventListener("click", async () => {
       if (!desktop?.start_mobile_playback) {
-        updateMobilePlayback("", "Mở Settings trong ứng dụng Sora PC để bật.");
+        updateMobilePlayback({ error: "Mở Settings trong ứng dụng Sora PC để bật." });
         return;
       }
       mobileToggle.disabled = true;
       try {
         if (mobileAddress.value) {
           await desktop.stop_mobile_playback();
-          updateMobilePlayback("");
+          updateMobilePlayback({});
         } else {
-          const response = await desktop.start_mobile_playback();
-          updateMobilePlayback(response.address, response.error);
+          updateMobilePlayback(await desktop.start_mobile_playback(mobileEdit.checked));
         }
       } catch {
-        updateMobilePlayback(mobileAddress.value, "Chưa thay đổi được kết nối điện thoại.");
+        updateMobilePlayback({ address: mobileAddress.value, error: "Chưa thay đổi được kết nối điện thoại." });
       } finally {
         mobileToggle.disabled = false;
       }

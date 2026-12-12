@@ -1,5 +1,6 @@
 use crate::catalog::{self, Song};
 use serde::Deserialize;
+use serde_json::json;
 use sora_mobile_core::{lyrics::Lyrics, queue::Track};
 use std::{collections::HashSet, io, net::Ipv4Addr, time::Duration};
 use url::Url;
@@ -142,6 +143,14 @@ pub enum LibraryContent {
         subtitle: String,
         songs: Vec<Song>,
     },
+}
+
+pub enum PlaylistChange {
+    Create(String, String),
+    Rename(String, String),
+    Add(String, Track),
+    Remove(String, String),
+    Delete(String),
 }
 
 impl DesktopSource {
@@ -335,8 +344,45 @@ impl DesktopSource {
         Ok(response
             .local_items
             .into_iter()
-            .filter(|item| valid_collection_id(&item.id))
+            .filter(|item| item.id.starts_with("localpl_") && valid_collection_id(&item.id))
             .collect())
+    }
+
+    pub fn playlist_editing(&self) -> bool {
+        #[derive(Deserialize)]
+        struct Access {
+            editable: bool,
+        }
+        local_pairing(&self.0)
+            && self
+                .get_with_timeout::<Access>(self.endpoint("api/mobile/playlist-access"), Duration::from_secs(4))
+                .is_ok_and(|access| access.editable)
+    }
+
+    pub fn change_playlist(&self, change: PlaylistChange) -> Result<(), ureq::Error> {
+        let body = match change {
+            PlaylistChange::Create(title, request_id) => json!({"action": "create", "title": title, "request_id": request_id}),
+            PlaylistChange::Rename(id, title) => json!({"action": "rename", "playlist_id": id, "title": title}),
+            PlaylistChange::Delete(id) => json!({"action": "delete", "playlist_id": id}),
+            PlaylistChange::Remove(id, track_id) => json!({"action": "remove", "playlist_id": id, "track_id": track_id}),
+            PlaylistChange::Add(id, track) => json!({
+                "action": "add", "playlist_id": id, "track": {
+                    "id": track.id, "title": track.title, "artist": track.artist,
+                    "album": track.album, "duration": track.duration, "thumbnail": track.thumbnail,
+                }
+            }),
+        };
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(8)))
+            .max_redirects(0)
+            .build()
+            .into();
+        agent.post(self.endpoint("api/mobile/edit-playlist").as_str()).send_json(&body)?;
+        Ok(())
+    }
+
+    pub fn can_add_to_playlist(track: &Track) -> bool {
+        track.source == "sora-pc" && is_video_id(&track.id)
     }
 
     pub fn lyrics(&self, track: &Track) -> Result<Lyrics, Box<dyn std::error::Error>> {

@@ -1,5 +1,10 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Quản lý playlist cục bộ của PC trên mobile (`2026-12-13 00:46 (+07:00)`)
+
+- Sora PC có tùy chọn cấp quyền sửa playlist cục bộ trong mục **Phát trên điện thoại**. Đã bật và tắt quyền qua Settings trong PyWebView với dữ liệu thử riêng. Liên kết chỉ nghe giữ quyền đọc. Kiểm thử xác nhận máy chủ từ chối ghi với link sai, link đã tắt, dữ liệu quá lớn và yêu cầu gửi trực tiếp ngoài kết nối đã cấp quyền.
+- Hub có tạo, đổi tên, bỏ bài và xác nhận xóa playlist cục bộ của PC. Nút **+** trong Now Playing thêm bài hiện tại. Đã xác nhận thao tác tạo và đổi tên, thêm “Romantic Lover”, quay lại thấy bài vừa thêm, rồi bỏ bài và xóa playlist thử ở chiều rộng 329 dp trên Android 15 trong Orca. Hai playlist thử khác vẫn hiện sau khi xóa. Gửi lại cùng yêu cầu tạo trả về cùng playlist. Đạt 15 kiểm thử lõi Rust và 7 kiểm thử Python.
+
 ### Gợi ý trong Hàng đợi khi phát từ Search (`2026-12-13 00:29 (+07:00)`)
 
 - Khi chọn một bài từ Search, Sora phát ngay và lấy gợi ý theo cùng API với bản PC. Gợi ý vào cuối Hàng đợi, sau các bài đã thêm bằng nút **+**. Khi chuyển bài, sửa hàng đợi hoặc bật Offline, phản hồi của yêu cầu cũ không thay đổi hàng đợi hiện tại.
@@ -43,7 +48,7 @@
 | --- | --- |
 | Home và Search | Đã kiểm tra trên Android trong Orca. Home cuộn ngang và dọc. Search giữ truy vấn và bộ lọc, có YouTube Music, YouTube chỉ nhạc và tìm trong Sora. Tab YouTube Music tìm được album, nghệ sĩ và playlist từ nguồn Sora PC. |
 | Phát trực tuyến, tải và Offline | Đã kiểm tra phát trong Now Playing bằng nguồn Sora PC và tải sang thư viện trong phiên đang mở. Tệp đã tải phát được khi ngắt mạng và mở lại app. |
-| Thư viện | Đã mở playlist, bài đã thích, album và nghệ sĩ từ PC trong Orca. Đăng nhập Google qua máy chủ có cấu hình OAuth đã được kiểm tra bằng dữ liệu mô phỏng. Đã kiểm tra tải theo nhóm từ playlist PC. Tạo/sửa playlist, thích bài và nhập tệp còn thiếu. |
+| Thư viện | Đã mở playlist, bài đã thích, album và nghệ sĩ từ PC trong Orca. Đã kiểm tra ghi vào playlist cục bộ khi PC cấp quyền và tải bài theo nhóm. Đăng nhập Google qua máy chủ có cấu hình OAuth đã được kiểm tra bằng dữ liệu mô phỏng. Chỉnh playlist YouTube Music, thích bài và nhập tệp còn thiếu. |
 | Hàng đợi và lời bài hát | Hàng đợi, trộn bài, lặp và lưu phiên có kiểm thử Rust. Đã kiểm tra gợi ý từ PC khi phát một bài trong Search, cùng thao tác thêm và đổi thứ tự. Đã kiểm tra lời đồng bộ, tự cuộn và bấm để tua trên Android trong Orca. Dịch và chỉnh lời còn thiếu. |
 | Settings và hiệu ứng | Settings có 22 preset. Đã kiểm tra đổi theme, âm lượng, tốc độ và Offline. Ảnh nền cá nhân, EQ, crossfade, reverb, visualizer và tải trước theo Deck 2 còn thiếu. |
 | Điểm riêng của PC | Thống kê nghe, khay Windows, Discord RPC và self-updater của bản PC chưa có chức năng tương ứng trên mobile. |

@@ -10,7 +10,7 @@ import socket
 import threading
 
 import uvicorn
-from starlette.responses import Response
+from starlette.responses import JSONResponse, Response
 
 _LAN_RANGES = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
 _READ = {
@@ -26,6 +26,9 @@ _READ = {
 _TRACK = re.compile(r"/api/(?:stream|radio)/[A-Za-z0-9_-]{11}")
 _COLLECTION = re.compile(r"/api/(?:playlist|album|artist)/(?!localpl_)[A-Za-z0-9_-]{1,160}")
 _LOCAL_PLAYLIST = re.compile(r"/api/playlist/(localpl_[A-Za-z0-9_-]{1,150})")
+_PLAYLIST_ACCESS = "/api/mobile/playlist-access"
+_PLAYLIST_CHANGE = "/api/mobile/edit-playlist"
+PLAYLIST_EDITOR_SCOPE = "sora_playlist_editor"
 
 
 def _is_lan(value: str) -> bool:
@@ -37,10 +40,11 @@ def _is_lan(value: str) -> bool:
 
 
 class PlaybackBridge:
-    def __init__(self, app, token: str) -> None:
+    def __init__(self, app, token: str, *, playlist_editing: bool = False) -> None:
         self.app = app
         self.token = token
         self.enabled = True
+        self.playlist_editing = playlist_editing
 
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] != "http":
@@ -48,19 +52,41 @@ class PlaybackBridge:
         path = scope.get("path", "")
         prefix, separator, remainder = path.removeprefix("/m/").partition("/")
         resource = "/" + remainder
-        local_playlist = _LOCAL_PLAYLIST.fullmatch(resource)
         if not (
             self.enabled
-            and scope.get("method") in ("GET", "HEAD")
             and _is_lan((scope.get("client") or ("",))[0])
             and path.startswith("/m/")
             and separator
             and prefix.isascii()
             and hmac.compare_digest(self.token, prefix)
-            and (resource in _READ or _TRACK.fullmatch(resource) or _COLLECTION.fullmatch(resource) or local_playlist)
         ):
             await Response(status_code=404)(scope, receive, send)
             return
+
+        method = scope.get("method")
+        if method == "GET" and resource == _PLAYLIST_ACCESS:
+            await JSONResponse(
+                {"editable": self.playlist_editing}, headers={"Cache-Control": "private, no-store"},
+            )(scope, receive, send)
+            return
+
+        local_playlist = _LOCAL_PLAYLIST.fullmatch(resource)
+        edit = self.playlist_editing and method == "POST" and resource == _PLAYLIST_CHANGE
+        read = method in ("GET", "HEAD") and (
+            resource in _READ or _TRACK.fullmatch(resource) or _COLLECTION.fullmatch(resource) or local_playlist
+        )
+        if not (edit or read):
+            await Response(status_code=404)(scope, receive, send)
+            return
+        if edit:
+            headers = dict(scope.get("headers", ()))
+            body_size = headers.get(b"content-length", b"")
+            if not body_size.isdigit() or len(body_size) > 4 or not 0 < int(body_size) <= 8192:
+                await Response(status_code=413)(scope, receive, send)
+                return
+            if headers.get(b"content-type", b"").split(b";", 1)[0].lower() != b"application/json":
+                await Response(status_code=415)(scope, receive, send)
+                return
 
         async def send_private(message):
             if message["type"] == "http.response.start":
@@ -74,7 +100,7 @@ class PlaybackBridge:
 
         if local_playlist:
             resource = f"/api/mobile/playlist/{local_playlist[1]}"
-        request = {**scope, "path": resource, "raw_path": resource.encode("ascii")}
+        request = {**scope, "path": resource, "raw_path": resource.encode("ascii"), PLAYLIST_EDITOR_SCOPE: edit}
         await self.app(request, receive, send_private)
 
 
@@ -86,11 +112,11 @@ class MobileBridge:
         self._bridge: PlaybackBridge | None = None
         self._url = ""
 
-    def address(self) -> str:
+    def status(self) -> dict[str, str | bool]:
         with self._lock:
-            return self._url
+            return {"address": self._url, "playlist_editing": bool(self._bridge and self._bridge.playlist_editing)}
 
-    def start(self) -> str:
+    def start(self, *, playlist_editing: bool = False) -> str:
         with self._lock:
             if self._url:
                 return self._url
@@ -101,7 +127,7 @@ class MobileBridge:
                 listener.bind((address, 0))
                 listener.listen()
                 port = listener.getsockname()[1]
-                bridge = PlaybackBridge(self.app, token)
+                bridge = PlaybackBridge(self.app, token, playlist_editing=playlist_editing)
                 server = uvicorn.Server(uvicorn.Config(
                     bridge, lifespan="off", access_log=False, log_level="warning",
                     proxy_headers=False, ws="none", timeout_graceful_shutdown=3,

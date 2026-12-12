@@ -6,7 +6,7 @@ mod player;
 mod youtube;
 
 use catalog::Song;
-use desktop::{Collection, DesktopSource, LibraryContent, LibraryKind};
+use desktop::{Collection, DesktopSource, LibraryContent, LibraryKind, PlaylistChange};
 #[cfg(any(target_os = "android", target_os = "ios"))]
 use google_account::BrowserReturn;
 use google_account::{AccountStatus, GoogleClient, GoogleFlow, GoogleSession};
@@ -39,6 +39,8 @@ struct State {
     google_flow: Option<String>,
     google_generation: u64,
     pending_external: Option<Track>,
+    playlist_track: Option<Track>,
+    playlist_create: Option<(String, String)>,
     desktop_home: Vec<Song>,
     visible: Vec<Song>,
     search_collections: Vec<Collection>,
@@ -184,6 +186,9 @@ enum Event {
     Catalog(u64, String, Result<Vec<Song>, String>),
     DesktopConnection(u64, Result<Option<DesktopSource>, String>),
     DesktopCatalog(u64, Result<Vec<Song>, String>),
+    PlaylistAccess(u64, bool),
+    PlaylistChoices(u64, Result<Vec<Collection>, String>),
+    PlaylistChanged(u64, u64, i32, Result<(), ureq::Error>),
     Search(u64, Result<SearchResults, String>),
     SearchRadio(u64, Vec<Track>),
     Library(u64, Result<LibraryContent, String>),
@@ -470,6 +475,8 @@ fn render_collections(state: &State, collections: &[Collection], model: &VecMode
 
 fn fetch_library(ui: &SoraWindow, state: &mut State, sender: &mpsc::Sender<Event>) {
     let id = state.library_id.clone();
+    ui.set_library_playlists(matches!(state.library_kind, Some(LibraryKind::Playlists)));
+    ui.set_playlist_local(id.as_ref().is_some_and(|id| id.starts_with("localpl_")));
     state.library_generation += 1;
     let generation = state.library_generation;
     state.library_songs.clear();
@@ -548,6 +555,7 @@ fn render_track(ui: &SoraWindow, state: &State) {
     ui.set_playing_id(id.into());
     ui.set_playing_title(track.map_or("", |track| &track.title).into());
     ui.set_playing_artist(track.map_or("", |track| &track.artist).into());
+    ui.set_playing_playlist_eligible(track.is_some_and(DesktopSource::can_add_to_playlist));
     render_lyrics(ui, track.and_then(|track| track.lyrics.as_ref()));
     render_current_download(ui, state);
 }
@@ -972,6 +980,8 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             let address = address.trim();
             let mut state = state.borrow_mut();
             state.desktop_generation += 1;
+            ui.set_playlist_busy(false);
+            state.playlist_track = None;
             let generation = state.desktop_generation;
             let events = events.clone();
             if address.is_empty() {
@@ -1001,6 +1011,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     .is_ok()
                     && connected
                 {
+                    let _ = events.send(Event::PlaylistAccess(generation, source.playlist_editing()));
                     let result = source.home().map_err(|error| error.to_string());
                     let _ = events.send(Event::DesktopCatalog(generation, result));
                 }
@@ -1306,6 +1317,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             let mut state = state.borrow_mut();
             state.library_generation += 1;
             state.library_id = None;
+            ui.set_playlist_local(false);
             if let Some(kind) = state.library_kind {
                 ui.set_library_title(kind.title().into());
             }
@@ -1327,6 +1339,72 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             if let Some(ui) = weak.upgrade() {
                 fetch_library(&ui, &mut state.borrow_mut(), &events);
             }
+        });
+    }
+    {
+        let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
+        ui.on_load_playlist_choices(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut state = state.borrow_mut();
+            let (Some(source), Some(track)) = (state.desktop.clone(), state.queue.current().cloned()) else {
+                return;
+            };
+            if !ui.get_playlist_editable() || ui.get_playlist_busy() || state.settings.offline {
+                return;
+            }
+            ui.set_playlist_track_title(track.title.as_str().into());
+            state.playlist_track = Some(track);
+            ui.set_playlist_choices(ModelRc::default());
+            ui.set_playlist_busy(true);
+            let (generation, events) = (state.desktop_generation, events.clone());
+            std::thread::spawn(move || {
+                let result = source.local_playlists().map_err(|error| error.to_string());
+                let _ = events.send(Event::PlaylistChoices(generation, result));
+            });
+        });
+    }
+    {
+        let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
+        ui.on_submit_playlist(move |action, value| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut state = state.borrow_mut();
+            let Some(source) = state.desktop.clone() else { return };
+            if !ui.get_playlist_editable() || ui.get_playlist_busy() || state.settings.offline {
+                return;
+            }
+            let value = value.trim().to_owned();
+            if matches!(action, 1 | 2) && value.chars().count() > 120 {
+                ui.set_playlist_notice("Tên playlist tối đa 120 ký tự.".into());
+                return;
+            }
+            let local_id = state.library_id.clone().filter(|id| id.starts_with("localpl_"));
+            let change = match (action, local_id) {
+                (1, _) if !value.is_empty() => {
+                    let request_id = match &state.playlist_create {
+                        Some((name, request_id)) if name == &value => request_id.clone(),
+                        _ => format!("{:032x}", fastrand::u128(..)),
+                    };
+                    state.playlist_create = Some((value.clone(), request_id.clone()));
+                    PlaylistChange::Create(value, request_id)
+                }
+                (2, Some(id)) if !value.is_empty() => PlaylistChange::Rename(id, value),
+                (3, Some(id)) => PlaylistChange::Delete(id),
+                (4, _) if value.starts_with("localpl_") => {
+                    let Some(track) = state.playlist_track.clone() else { return };
+                    PlaylistChange::Add(value, track)
+                }
+                (5, Some(id)) => PlaylistChange::Remove(id, value),
+                _ => return,
+            };
+            ui.set_playlist_notice("".into());
+            ui.set_playlist_busy(true);
+            let (generation, events) = (state.desktop_generation, events.clone());
+            let library_generation = state.library_generation;
+            std::thread::spawn(move || {
+                let _ = events.send(Event::PlaylistChanged(
+                    generation, library_generation, action, source.change_playlist(change),
+                ));
+            });
         });
     }
     {
@@ -1650,6 +1728,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     match result {
                         Ok(source) => {
                             state.desktop = source;
+                            ui.set_playlist_editable(false);
                             state.search_radio_generation = None;
                             state.google_generation += 1;
                             state.google_flow = None;
@@ -1711,6 +1790,60 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 Event::DesktopConnection(..) => {}
+                Event::PlaylistAccess(generation, editable) if generation == state.desktop_generation => {
+                    ui.set_playlist_editable(editable);
+                }
+                Event::PlaylistChoices(generation, result) if generation == state.desktop_generation => {
+                    ui.set_playlist_busy(false);
+                    match result {
+                        Ok(choices) => {
+                            let model = Rc::new(VecModel::default());
+                            render_collections(&state, &choices, &model);
+                            ui.set_playlist_choices(ModelRc::from(model));
+                        }
+                        Err(_) => ui.set_playlist_notice("Không tải được playlist cục bộ từ Sora PC".into()),
+                    }
+                }
+                Event::PlaylistChanged(generation, library_generation, action, result)
+                    if generation == state.desktop_generation =>
+                {
+                    ui.set_playlist_busy(false);
+                    if result.is_ok() {
+                        if action == 1 {
+                            state.playlist_create = None;
+                        }
+                        if ui.get_page() == 9 {
+                            ui.set_page(if action == 3 { 7 } else { ui.get_playlist_return_page() });
+                        }
+                        let library_visible = matches!(ui.get_page(), 7 | 8);
+                        let returning_to_library = action == 4
+                            && ui.get_page() == 5
+                            && matches!(ui.get_return_page(), 7 | 8);
+                        if library_generation == state.library_generation && (library_visible || returning_to_library) {
+                            if action == 3 {
+                                state.library_id = None;
+                                ui.set_library_title("Playlists".into());
+                                ui.set_page(7);
+                            }
+                            fetch_library(&ui, &mut state, &cover_events);
+                        }
+                        ui.set_status(match action {
+                            1 => "Đã tạo playlist trên PC",
+                            2 => "Đã đổi tên playlist",
+                            3 => "Đã xóa playlist",
+                            4 => "Đã thêm bài vào playlist",
+                            _ => "Đã bỏ bài khỏi playlist",
+                        }.into());
+                    } else {
+                        let error = "Chưa lưu được. Kiểm tra kết nối và quyền sửa playlist trên Sora PC.";
+                        if ui.get_page() == 9 {
+                            ui.set_playlist_notice(error.into());
+                        } else {
+                            ui.set_status(error.into());
+                        }
+                    }
+                }
+                Event::PlaylistAccess(..) | Event::PlaylistChoices(..) | Event::PlaylistChanged(..) => {}
                 Event::DesktopCatalog(generation, Ok(songs)) if generation == state.desktop_generation => {
                     let urls = songs.iter().take(12).map(|song| song.track.thumbnail.clone());
                     request_covers(&mut state, &cover_events, urls);

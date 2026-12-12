@@ -235,16 +235,21 @@ class AppState:
                     }
             return None
 
-    def create_local_playlist(self, title: str, description: str = "") -> dict[str, Any]:
+    def create_local_playlist(self, title: str, description: str = "", *, request_id: str | None = None) -> dict[str, Any]:
         with self._lock:
+            pls = list(self.state.get("localPlaylists") or [])
+            playlist_id = f"localpl_{request_id or uuid.uuid4().hex[:10]}"
+            if request_id:
+                for playlist in pls:
+                    if playlist["id"] == playlist_id:
+                        return playlist
             pl = {
-                "id": f"localpl_{uuid.uuid4().hex[:10]}",
+                "id": playlist_id,
                 "title": title.strip() or "Playlist mới",
                 "description": description.strip(),
                 "createdAt": int(time.time()),
                 "tracks": [],
             }
-            pls = list(self.state.get("localPlaylists") or [])
             pls.insert(0, pl)
             self.state["localPlaylists"] = pls
             self._save_unlocked(self.state)

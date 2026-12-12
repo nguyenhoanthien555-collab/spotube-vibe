@@ -13,12 +13,13 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
 from .app_state import AppState, extract_local_cover
 from .audio_engine import MIME_MAP, AudioEngine
 from .discord_rpc import DiscordRPCService
 from .lyrics_service import LyricsService
+from .mobile_bridge import PLAYLIST_EDITOR_SCOPE
 from .mobile_google import router as mobile_google_router
 from .spotube_sync import clear_ytmusic_cookies, save_ytmusic_cookies
 from .stats_service import StatsService
@@ -124,6 +125,28 @@ class PlaylistTrackBody(BaseModel):
 class PlaylistRemoveTrackBody(BaseModel):
     trackId: str
     setVideoId: str = ""
+
+
+class MobilePlaylistTrack(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(pattern=r"^[A-Za-z0-9_-]{11}$")
+    title: str = Field(min_length=1, max_length=300)
+    artist: str = Field(default="", max_length=300)
+    album: str = Field(default="", max_length=300)
+    duration: int = Field(default=0, ge=0, le=86400)
+    thumbnail: str = Field(default="", max_length=1200)
+
+
+class MobilePlaylistChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["create", "rename", "add", "remove", "delete"]
+    playlist_id: str | None = Field(default=None, pattern=r"^localpl_[A-Za-z0-9_-]{1,150}$")
+    request_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    title: str = Field(default="", max_length=120)
+    track: MobilePlaylistTrack | None = None
+    track_id: str = Field(default="", pattern=r"^[A-Za-z0-9_-]{11}$")
 
 
 class StatsRecordBody(BaseModel):
@@ -362,6 +385,37 @@ def api_mobile_local_playlist(playlist_id: str) -> dict[str, Any]:
         tracks.append(track)
     subtitle = " • ".join(filter(None, ("Playlist cục bộ", playlist["description"], f"{len(tracks)} bài phát được")))
     return {"title": playlist["title"], "subtitle": subtitle, "tracks": tracks}
+
+
+@app.post("/api/mobile/edit-playlist")
+def api_mobile_edit_playlist(request: Request, body: MobilePlaylistChange) -> dict[str, str]:
+    if not request.scope.get(PLAYLIST_EDITOR_SCOPE):
+        raise HTTPException(status_code=404, detail="Playlist editing unavailable")
+    title = body.title.strip()
+    if body.action == "create" and title and body.request_id:
+        playlist = state_store.create_local_playlist(title, request_id=body.request_id)
+        return {"id": playlist["id"]}
+
+    playlist_id = body.playlist_id
+    if not playlist_id:
+        raise HTTPException(status_code=422, detail="Missing playlist")
+    match body.action:
+        case "rename" if title:
+            changed = state_store.edit_local_playlist(playlist_id, title) is not None
+        case "add" if body.track:
+            track = body.track.model_dump()
+            if not track["thumbnail"].startswith("https://"):
+                track["thumbnail"] = ""
+            changed = state_store.add_track_to_local_playlist(playlist_id, track)
+        case "remove" if body.track_id:
+            changed = state_store.remove_track_from_local_playlist(playlist_id, body.track_id)
+        case "delete":
+            changed = state_store.delete_local_playlist(playlist_id)
+        case _:
+            raise HTTPException(status_code=422, detail="Missing playlist edit details")
+    if not changed:
+        raise HTTPException(status_code=404, detail="Playlist or track not found")
+    return {"id": playlist_id}
 
 
 @app.post("/api/playlists/create")

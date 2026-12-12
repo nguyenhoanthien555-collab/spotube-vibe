@@ -4,7 +4,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import Response
 from fastapi.testclient import TestClient
 
-from backend.mobile_bridge import PlaybackBridge
+from backend.mobile_bridge import PLAYLIST_EDITOR_SCOPE, PlaybackBridge
 
 
 class PlaybackBridgeTests(unittest.TestCase):
@@ -37,6 +37,11 @@ class PlaybackBridgeTests(unittest.TestCase):
         def logout():
             self.fail("The mobile bridge reached the PC account mutation")
 
+        @app.post("/api/mobile/edit-playlist")
+        def edit(request: Request):
+            self.assertTrue(request.scope.get(PLAYLIST_EDITOR_SCOPE))
+            return {"id": "localpl_mock"}
+
         self.bridge = PlaybackBridge(app, "test-key")
         self.client = TestClient(self.bridge, client=("192.168.0.8", 54230))
 
@@ -67,3 +72,21 @@ class PlaybackBridgeTests(unittest.TestCase):
         })
         self.assertEqual(self.client.get("/m/wrong/api/radio/abcdefghijk").status_code, 404)
         self.assertEqual(self.client.post(route).status_code, 404)
+
+    def test_playlist_edits_require_an_editor_link_and_a_small_json_request(self):
+        resource = "/api/mobile/edit-playlist"
+        route = "/m/test-key" + resource
+        body = {"action": "create", "title": "Mobile mix"}
+        status = "/m/test-key/api/mobile/playlist-access"
+        self.assertFalse(self.client.get(status).json()["editable"])
+        self.assertEqual(self.client.post(route, json=body).status_code, 404)
+        editor = PlaybackBridge(self.bridge.app, "test-key", playlist_editing=True)
+        client = TestClient(editor, client=("192.168.0.8", 54300))
+        self.assertTrue(client.get(status).json()["editable"])
+        self.assertEqual(client.post(resource, json=body).status_code, 404)
+        self.assertEqual(client.post(route.replace("test-key", "bad-key"), json=body).status_code, 404)
+        self.assertEqual(client.post(route, content="{}", headers={"Content-Type": "text/plain"}).status_code, 415)
+        self.assertEqual(client.post(route, json={"title": "x" * 8192}).status_code, 413)
+        self.assertEqual(client.post(route, json=body).json(), {"id": "localpl_mock"})
+        editor.enabled = False
+        self.assertEqual(client.post(route, json=body).status_code, 404)

@@ -105,9 +105,12 @@ component LyricSegment inherits Rectangle {
 component TrackRow inherits Rectangle {
     in property <SongRow> song;
     in property <bool> collection;
+    in property <bool> editing;
+    in property <bool> allow-remove: true;
     callback play();
     callback enqueue();
     callback download();
+    callback remove();
 
     height: 68px;
     Rectangle {
@@ -139,7 +142,7 @@ component TrackRow inherits Rectangle {
                 }
                 TouchArea { width: parent.width; height: parent.height; clicked => { root.play(); } }
             }
-            if root.song.download-label != "": Chip {
+            if !root.editing && root.song.download-label != "": Chip {
                 label: root.song.download-label;
                 width: root.song.download-label == "Tải" ? 44px : 68px;
                 enabled: root.song.can-download;
@@ -151,11 +154,18 @@ component TrackRow inherits Rectangle {
                 description: "Phát " + root.song.title;
                 activated => { root.play(); }
             }
-            if !root.song.needs-source && !root.collection: Chip {
+            if !root.editing && !root.song.needs-source && !root.collection: Chip {
                 label: "+";
                 width: 44px;
                 accessible-label: "Thêm phát kế tiếp " + root.song.title;
                 selected => { root.enqueue(); }
+            }
+            if root.editing: Chip {
+                label: "×";
+                width: 44px;
+                enabled: root.allow-remove;
+                accessible-label: "Bỏ khỏi playlist " + root.song.title;
+                selected => { root.remove(); }
             }
         }
     }
@@ -283,6 +293,18 @@ export component SoraWindow inherits Window {
     in property <string> library-subtitle;
     in property <string> library-status;
     in property <int> library-download-count;
+    in property <bool> library-playlists;
+    in property <bool> playlist-local;
+    in property <bool> playlist-editable;
+    in property <bool> playlist-busy;
+    in property <bool> playing-playlist-eligible;
+    in property <[SongRow]> playlist-choices;
+    in property <string> playlist-track-title;
+    in-out property <string> playlist-notice;
+    out property <int> playlist-return-page;
+    property <int> playlist-mode;
+    property <bool> editing-playlist;
+    property <string> playlist-name;
     in property <int> queue-current: -1;
     in property <bool> shuffle;
     in property <int> repeat;
@@ -339,7 +361,7 @@ export component SoraWindow inherits Window {
     in property <int> cover-count;
     in property <string> saved-storage;
     in property <string> version;
-    property <int> return-page: 0;
+    out property <int> return-page: 0;
     in-out property <int> collection-return-page: 7;
     out property <int> settings-return-page: 0;
     property <bool> keyboard-open: root.virtual-keyboard-size.height > 0px;
@@ -357,6 +379,8 @@ export component SoraWindow inherits Window {
     callback back-from-collection();
     callback refresh-library();
     callback download-library();
+    callback load-playlist-choices();
+    callback submit-playlist(int, string);
     callback play-catalog(int);
     callback play-download(int);
     callback download(string);
@@ -389,7 +413,18 @@ export component SoraWindow inherits Window {
     function navigate(destination: int) {
         blur.focus();
         root.source-needed-title = "";
+        root.editing-playlist = false;
         root.page = destination;
+    }
+
+    function open-playlist-editor(mode: int) {
+        blur.focus();
+        root.playlist-return-page = root.page;
+        root.playlist-mode = mode;
+        root.playlist-name = mode == 2 ? root.library-title : "";
+        root.playlist-notice = "";
+        root.page = 9;
+        if mode == 4 { root.load-playlist-choices(); }
     }
 
     pure function timestamp(milliseconds: float) -> string {
@@ -415,8 +450,10 @@ export component SoraWindow inherits Window {
                 label: "‹";
                 width: 44px;
                 accessible-label: "Quay lại";
+                enabled: root.page != 9 || !root.playlist-busy;
                 selected => {
-                    if root.page == 8 {
+                    if root.page == 9 { root.navigate(root.playlist-return-page); }
+                    else if root.page == 8 {
                         root.navigate(root.collection-return-page);
                         if root.page == 7 { root.back-from-collection(); }
                     }
@@ -744,6 +781,23 @@ export component SoraWindow inherits Window {
                 label: root.offline ? "Cài đặt nguồn nhạc" : "Thử lại";
                 selected => { if root.offline { root.open-detail(3); } else { root.refresh-library(); } }
             }
+            if root.page == 7 && root.library-playlists && root.playlist-editable && !root.offline: Chip {
+                label: "+ Tạo playlist";
+                enabled: !root.playlist-busy;
+                selected => { root.open-playlist-editor(1); }
+            }
+            if root.page == 8 && root.playlist-local && root.playlist-editable && !root.offline: HorizontalLayout {
+                spacing: 6px;
+                Chip { label: "Đổi tên"; horizontal-stretch: 1; enabled: !root.playlist-busy; selected => { root.open-playlist-editor(2); } }
+                Chip {
+                    label: root.editing-playlist ? "Xong" : "Sửa bài";
+                    horizontal-stretch: 1;
+                    enabled: !root.playlist-busy && (root.editing-playlist || root.library-tracks.length > 0);
+                    active: root.editing-playlist;
+                    selected => { root.editing-playlist = !root.editing-playlist; }
+                }
+                Chip { label: "Xóa playlist"; horizontal-stretch: 1; enabled: !root.playlist-busy; selected => { root.open-playlist-editor(3); } }
+            }
             if root.library-download-count > 0: Chip {
                 label: "Tải tất cả (" + root.library-download-count + ")";
                 selected => { root.download-library(); }
@@ -765,11 +819,70 @@ export component SoraWindow inherits Window {
                 vertical-stretch: 1;
                 for track[i] in root.library-tracks: TrackRow {
                     song: track;
+                    editing: root.editing-playlist && root.playlist-editable && !root.offline;
+                    allow-remove: !root.playlist-busy;
                     play => { root.play-catalog(i); }
                     enqueue => { root.enqueue(i, false); }
                     download => { root.download(track.id); }
+                    remove => { root.submit-playlist(5, track.id); }
                 }
             }
+        }
+
+        if root.page == 9: VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 10px;
+            Text {
+                text: root.playlist-mode == 1 ? "Tạo playlist" : root.playlist-mode == 2 ? "Đổi tên playlist" : root.playlist-mode == 3 ? "Xóa playlist" : "Thêm vào playlist";
+                font-size: 27px;
+                font-weight: 800;
+                color: Theme.current.text;
+            }
+            if root.playlist-mode <= 2: LineEdit {
+                text <=> root.playlist-name;
+                placeholder-text: "Tên playlist";
+                enabled: !root.playlist-busy;
+                accepted(value) => { blur.focus(); root.submit-playlist(root.playlist-mode, value); }
+            }
+            if root.playlist-mode == 3: Text {
+                text: "Xóa “" + root.library-title + "” khỏi thư viện Sora PC?";
+                color: Theme.current.secondary;
+                wrap: word-wrap;
+            }
+            if root.playlist-mode == 4: Text {
+                text: root.playlist-track-title;
+                color: Theme.current.secondary;
+                wrap: word-wrap;
+            }
+            if root.playlist-notice != "" || root.playlist-busy: Text {
+                text: root.playlist-notice != "" ? root.playlist-notice : "Đang kết nối Sora PC…";
+                color: Theme.current.secondary;
+                wrap: word-wrap;
+            }
+            if root.playlist-mode <= 3: HorizontalLayout {
+                spacing: 6px;
+                Chip { label: "Hủy"; horizontal-stretch: 1; enabled: !root.playlist-busy; selected => { root.navigate(root.playlist-return-page); } }
+                Chip {
+                    label: root.playlist-mode == 3 ? "Xóa playlist" : "Lưu";
+                    horizontal-stretch: 1;
+                    enabled: !root.playlist-busy && (root.playlist-mode == 3 || root.playlist-name != "");
+                    selected => { blur.focus(); root.submit-playlist(root.playlist-mode, root.playlist-name); }
+                }
+            }
+            if root.playlist-mode == 4 && root.playlist-choices.length == 0 && !root.playlist-busy && root.playlist-notice == "": Text {
+                text: "Chưa có playlist cục bộ trên Sora PC.";
+                color: Theme.current.secondary;
+                wrap: word-wrap;
+            }
+            if root.playlist-mode == 4: ListView {
+                vertical-stretch: 1;
+                for item in root.playlist-choices: HubLink {
+                    label: item.title;
+                    icon: @image-url("icons/library.svg");
+                    selected => { if !root.playlist-busy { root.submit-playlist(4, item.id); } }
+                }
+            }
+            if root.playlist-mode <= 3: Rectangle { vertical-stretch: 1; }
         }
 
         if root.page == 5: VerticalLayout {
@@ -815,6 +928,13 @@ export component SoraWindow inherits Window {
                     selected => { root.follow-lyrics = !root.follow-lyrics; }
                 }
                 Rectangle { horizontal-stretch: 1; }
+                if root.playlist-editable && root.playing-playlist-eligible && !root.offline: Chip {
+                    label: "+";
+                    width: 44px;
+                    enabled: !root.playlist-busy;
+                    accessible-label: "Thêm vào playlist";
+                    selected => { root.open-playlist-editor(4); }
+                }
                 if root.current-download-label != "": Chip {
                     label: root.can-download-current ? "Tải bài" : root.current-download-label;
                     accessible-label: self.label + " · " + root.playing-title;

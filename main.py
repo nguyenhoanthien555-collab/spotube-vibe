@@ -261,12 +261,13 @@ class DesktopBridge:
         self._window = window
         self._tray = tray
 
-    def mobile_playback_status(self) -> str:
-        return self._mobile_bridge.address()
+    def mobile_playback_status(self) -> dict:
+        return self._mobile_bridge.status()
 
-    def start_mobile_playback(self) -> dict:
+    def start_mobile_playback(self, playlist_editing: bool = False) -> dict:
         try:
-            return {"address": self._mobile_bridge.start()}
+            self._mobile_bridge.start(playlist_editing=playlist_editing is True)
+            return self._mobile_bridge.status()
         except OSError:
             return {"error": "Không mở được kết nối mạng nội bộ. Kiểm tra Wi-Fi trên máy tính."}
 
