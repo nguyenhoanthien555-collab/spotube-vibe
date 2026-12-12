@@ -6,6 +6,7 @@
 
 - Mobile tự lấy lời qua API của Sora PC đã kết nối, dùng đúng độ lệch của bài. Khi phát từ danh mục không kết nối PC, app có thể tìm lời theo tên bài, nghệ sĩ và thời lượng qua LRCLIB. Now Playing có chế độ Synced, Plain, theo dòng đang phát và bấm dòng để tua.
 - Orca đã phát âm thanh thật và lấy lời mẫu từ LyricsService của PC. Lời tự cuộn, dòng 65 giây với độ lệch 0,5 giây tua đến vị trí hiển thị 1:04 khi bấm. Đã tải bài, tắt Wi-Fi và dữ liệu di động rồi mở lại Sora để xác nhận âm thanh và lời đã lưu trong hàng đợi vẫn sử dụng được.
+- Bản có cả Google và lời đồng bộ đã build cho iPhone ARM64. XCTest iPhone 16 Simulator đạt kiểm tra mở Thư viện, cài đặt, tải và phát Offline. Thao tác đăng nhập Google thật và luồng lời đồng bộ trên iPhone thật chưa được kiểm thử. [Kết quả và gói iOS](https://github.com/nguyenhoanthien555-collab/spotube-vibe/actions/runs/48990582560)
 
 ### Đăng nhập Google trên Sora Mobile
 
