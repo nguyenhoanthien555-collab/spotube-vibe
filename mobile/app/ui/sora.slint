@@ -12,6 +12,7 @@ export struct SongRow {
     artist: string,
     download-label: string,
     can-download: bool,
+    browser-only: bool,
     artwork: image,
     has-art: bool,
 }
@@ -114,7 +115,7 @@ component TrackRow inherits Rectangle {
             Rectangle {
                 horizontal-stretch: 1;
                 accessible-role: button;
-                accessible-label: "Phát " + root.song.title;
+                accessible-label: (root.song.browser-only ? "Mở " : "Phát ") + root.song.title;
                 accessible-action-default => { root.play(); }
                 HorizontalLayout {
                     spacing: 8px;
@@ -134,7 +135,12 @@ component TrackRow inherits Rectangle {
                 enabled: root.song.can-download;
                 selected => { root.download(); }
             }
-            Chip {
+            if root.song.browser-only: Chip {
+                label: "Mở";
+                accessible-label: "Mở " + root.song.title + " trên YouTube";
+                selected => { root.play(); }
+            }
+            if !root.song.browser-only: Chip {
                 label: "+";
                 accessible-label: "Thêm phát kế tiếp " + root.song.title;
                 selected => { root.enqueue(); }
@@ -248,8 +254,9 @@ export component SoraWindow inherits Window {
     in-out property <string> catalog-url;
     in-out property <string> desktop-url;
     in property <bool> desktop-connected;
+    in property <string> desktop-status;
     in-out property <string> query;
-    in-out property <bool> search-videos;
+    in-out property <int> search-scope;
     in property <string> search-status;
     in-out property <bool> plain-mode;
     in-out property <float> volume: 85;
@@ -323,6 +330,7 @@ export component SoraWindow inherits Window {
             catalog-url <=> root.catalog-url;
             desktop-url <=> root.desktop-url;
             desktop-connected: root.desktop-connected;
+            desktop-status: root.desktop-status;
             volume <=> root.volume;
             speed: root.speed;
             offline: root.offline;
@@ -449,23 +457,30 @@ export component SoraWindow inherits Window {
                 color: Theme.current.text; font-weight: 800; font-size: 27px;
             }
             if root.page == 1: LineEdit {
-                placeholder-text: root.desktop-connected ? "Tên bài, nghệ sĩ hoặc link YouTube" : "Tìm bài hát hoặc nghệ sĩ";
+                placeholder-text: "Tên bài, nghệ sĩ hoặc link YouTube";
                 text <=> root.query;
                 edited(value) => { results.content-y = 0px; root.search(value); }
                 accepted(value) => { root.search(value); search-done.focus(); }
             }
             search-done := FocusScope { height: 0px; }
-            if root.page == 1 && root.desktop-connected: HorizontalLayout {
+            if root.page == 1: HorizontalLayout {
                 spacing: 6px;
                 Chip {
                     label: "YouTube Music";
-                    active: !root.search-videos;
-                    selected => { root.search-videos = false; results.content-y = 0px; root.search(root.query); }
+                    active: !root.offline && root.search-scope == 0;
+                    enabled: !root.offline;
+                    selected => { root.search-scope = 0; results.content-y = 0px; root.search(root.query); }
                 }
                 Chip {
                     label: "YouTube";
-                    active: root.search-videos;
-                    selected => { root.search-videos = true; results.content-y = 0px; root.search(root.query); }
+                    active: !root.offline && root.search-scope == 1;
+                    enabled: !root.offline;
+                    selected => { root.search-scope = 1; results.content-y = 0px; root.search(root.query); }
+                }
+                Chip {
+                    label: "Trong Sora";
+                    active: root.offline || root.search-scope == 2;
+                    selected => { root.search-scope = 2; results.content-y = 0px; root.search(root.query); }
                 }
             }
             if root.page == 1 && root.search-status != "": Text {
@@ -474,7 +489,7 @@ export component SoraWindow inherits Window {
                 wrap: word-wrap;
             }
             if (root.page == 2 ? root.downloaded.length == 0 : root.songs.length == 0 && root.search-status == ""): Text {
-                text: root.page == 2 ? "Chưa có bài tải xuống" : "Không tìm thấy bài hát trong nguồn hiện tại";
+                text: root.page == 2 ? "Chưa có bài tải xuống" : root.query == "" ? "Nhập từ khóa hoặc dán link YouTube." : "Không tìm thấy kết quả phù hợp.";
                 color: Theme.current.secondary;
                 wrap: word-wrap;
             }

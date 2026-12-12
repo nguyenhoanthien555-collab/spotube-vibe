@@ -16,6 +16,7 @@ sora-mobile-core = { path = ".." }
 slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-18"] }
 ureq = { version = "3", features = ["json"] }
 url = { version = "2", features = ["serde"] }
+webbrowser = "1.2.8"
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"

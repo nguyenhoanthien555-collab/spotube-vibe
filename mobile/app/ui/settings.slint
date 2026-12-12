@@ -26,6 +26,7 @@ export component SettingsPage inherits VerticalLayout {
     in-out property <string> catalog-url;
     in-out property <string> desktop-url;
     in property <bool> desktop-connected;
+    in property <string> desktop-status;
     in-out property <float> volume;
     in property <int> speed;
     in property <bool> offline;
@@ -148,11 +149,12 @@ export component SettingsPage inherits VerticalLayout {
                         enabled: !root.desktop-url.is-empty;
                         selected => { root.connect-desktop(root.desktop-url); }
                     }
-                    if root.desktop-connected: Chip {
+                    if !root.desktop-url.is-empty: Chip {
                         label: "Ngắt kết nối";
                         selected => { root.connect-desktop(""); }
                     }
                 }
+                if !root.desktop-status.is-empty: SettingDescription { text: root.desktop-status; }
             }
             SettingCard {
                 heading: "Audio Pro, Crossfade & Visualizer";

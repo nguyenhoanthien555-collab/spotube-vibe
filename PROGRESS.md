@@ -2,6 +2,11 @@
 
 - **Thời gian hoàn thành**: `2026-12-10 03:58 (+07:00)`
 
+### Search trực tiếp trên YouTube Music và YouTube (`2026-12-12 13:03 (+07:00)`)
+
+- Android trong Orca đã tìm “Adele Hello” trên YouTube Music và “rust programming tutorial” trên YouTube khi không còn đường nối PC. Đã cuộn danh sách, kiểm tra ảnh bìa và mở được video bằng YouTube. Tìm Trong Sora gồm danh mục đã kết nối và bài tải, còn Offline chỉ tìm bài đã lưu.
+- Với máy chủ Sora đã kết nối, kết quả hỗ trợ phát và tải trong Sora theo nguồn của PC. Đã xác minh API trả đủ tệp M4A khi yêu cầu định dạng cho iOS và trả HTTP 502 khi nguồn không có dữ liệu. Ba bài kiểm thử backend và 12 bài kiểm thử lõi Rust đạt. Vẫn đang kiểm tra phát YouTube trong app khi không có PC, thư viện đồng bộ và độ mượt trên thiết bị thật.
+
 ### Kiểm tra Search với nguồn Sora PC (`2026-12-12 12:41 (+07:00)`)
 
 - APK Android kết nối backend Sora chạy cục bộ trong môi trường thử cô lập. Đã xác nhận truy vấn “Adele Hello” trả kết quả từ `/api/search`. Bài **Monkeys Spinning Monkeys** của Kevin MacLeod phát từ `/api/stream`, hiện ngay trong **Đã tải** sau khi lưu và phát lại sau khi mở app với Wi-Fi, dữ liệu di động và chuyển tiếp cổng đều đã tắt.
