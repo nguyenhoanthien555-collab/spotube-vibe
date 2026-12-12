@@ -2,6 +2,18 @@
 
 - **Thời gian hoàn thành**: `2026-12-10 03:58 (+07:00)`
 
+### Đối chiếu Sora Mobile với Sora PC (`2026-12-12`)
+
+| Hạng mục | Kết quả trên mobile |
+| --- | --- |
+| Home và Search | Đã kiểm tra trên Android trong Orca. Home cuộn ngang và dọc. Search giữ truy vấn, có YouTube Music, YouTube chỉ nhạc và tìm trong Sora. Search PC còn chế độ tìm album, nghệ sĩ và playlist theo từ khóa. |
+| Phát trực tuyến, tải và Offline | Đã kiểm tra phát YouTube trong Android, phát từ Sora PC và tải sang thư viện trên điện thoại trong phiên đang mở. Đã kiểm tra phát tệp đã tải sau khi ngắt mạng và mở lại app. Bản nhúng của YouTube dùng để phát trực tuyến. |
+| Thư viện | Đã mở playlist, bài đã thích, album và nghệ sĩ từ PC trong Orca. Các thao tác tạo/sửa playlist, thích bài, đăng nhập trực tiếp trên điện thoại, nhập tệp và tải theo lô còn thiếu. |
+| Hàng đợi và lời bài hát | Hàng đợi, trộn bài, lặp và lưu phiên có kiểm thử Rust. Lời có sẵn trong danh mục hỗ trợ highlight và bấm để tua. Lấy lời tự động, dịch và chỉnh lời từ nguồn PC còn thiếu. |
+| Settings và hiệu ứng | Settings có 22 preset. Đã kiểm tra đổi theme, âm lượng, tốc độ và Offline. Ảnh nền cá nhân, EQ, crossfade, reverb, visualizer và tải trước theo Deck 2 còn thiếu. |
+| Điểm riêng của PC | Thống kê nghe, khay Windows, Discord RPC và self-updater của bản PC chưa có chức năng tương ứng trên mobile. |
+| Thiết bị và hiệu năng | Đã kiểm tra trên Android 15 x86-64 trong Orca, đo thời gian hiện kết quả đầu của Search và cuộn danh sách hàng trăm bài. Kết quả hiệu năng trên điện thoại thật và phát YouTube từ iPhone thật chưa được xác minh. |
+
 ### Hiển thị sớm kết quả YouTube đã xác nhận là nhạc (`2026-12-12 14:02 (+07:00)`)
 
 - Search hiển thị các kết quả đã xác nhận theo thứ tự YouTube và nối thêm phần còn lại vào cùng danh sách. Hai lượt đo “Adele Hello” trên cùng giả lập Orca cho kết quả đầu tiên lần lượt sau 7,9 giây trên bản trước và 4,7 giây trên bản mới.
