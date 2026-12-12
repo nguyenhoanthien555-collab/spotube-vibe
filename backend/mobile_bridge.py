@@ -23,7 +23,7 @@ _READ = {
     "/api/library/albums",
     "/api/library/artists",
 }
-_AUDIO = re.compile(r"/api/stream/[A-Za-z0-9_-]{11}")
+_TRACK = re.compile(r"/api/(?:stream|radio)/[A-Za-z0-9_-]{11}")
 _COLLECTION = re.compile(r"/api/(?:playlist|album|artist)/(?!localpl_)[A-Za-z0-9_-]{1,160}")
 _LOCAL_PLAYLIST = re.compile(r"/api/playlist/(localpl_[A-Za-z0-9_-]{1,150})")
 
@@ -57,7 +57,7 @@ class PlaybackBridge:
             and separator
             and prefix.isascii()
             and hmac.compare_digest(self.token, prefix)
-            and (resource in _READ or _AUDIO.fullmatch(resource) or _COLLECTION.fullmatch(resource) or local_playlist)
+            and (resource in _READ or _TRACK.fullmatch(resource) or _COLLECTION.fullmatch(resource) or local_playlist)
         ):
             await Response(status_code=404)(scope, receive, send)
             return

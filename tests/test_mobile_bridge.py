@@ -16,6 +16,11 @@ class PlaybackBridgeTests(unittest.TestCase):
             self.assertEqual(request.headers["Range"], "bytes=1-2")
             return Response(b"ab", status_code=206, headers={"Content-Range": "bytes 1-2/3"})
 
+        @app.get("/api/radio/abcdefghijk")
+        def radio(mode: str):
+            self.assertEqual(mode, "hybrid")
+            return {"tracks": [{"id": "lmnopqrstuv"}]}
+
         @app.get("/api/local-stream")
         def forbidden():
             self.fail("The mobile bridge reached the local-file endpoint")
@@ -54,3 +59,11 @@ class PlaybackBridgeTests(unittest.TestCase):
         self.assertEqual(response.json()["tracks"], [{"id": "abcdefghijk"}])
         self.assertEqual(self.client.get("/m/test-key/api/mobile/playlist/localpl_mix").status_code, 404)
         self.assertEqual(self.client.post("/m/test-key/api/playlist/localpl_mix").status_code, 404)
+
+    def test_delivers_music_radio_to_a_paired_phone(self):
+        route = "/m/test-key/api/radio/abcdefghijk"
+        self.assertEqual(self.client.get(route, params={"mode": "hybrid"}).json(), {
+            "tracks": [{"id": "lmnopqrstuv"}],
+        })
+        self.assertEqual(self.client.get("/m/wrong/api/radio/abcdefghijk").status_code, 404)
+        self.assertEqual(self.client.post(route).status_code, 404)

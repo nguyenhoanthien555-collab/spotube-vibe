@@ -1,5 +1,10 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Gợi ý trong Hàng đợi khi phát từ Search (`2026-12-13 00:29 (+07:00)`)
+
+- Khi chọn một bài từ Search, Sora phát ngay và lấy gợi ý theo cùng API với bản PC. Gợi ý vào cuối Hàng đợi, sau các bài đã thêm bằng nút **+**. Khi chuyển bài, sửa hàng đợi hoặc bật Offline, phản hồi của yêu cầu cũ không thay đổi hàng đợi hiện tại.
+- Đã thử “Lovers Rock” trên Android 15 trong Orca. Đã thêm “Romantic Lover” trong lúc chờ, kiểm tra gợi ý xếp sau, đổi thứ tự bằng nút mũi tên, bỏ bài chờ và chuyển sang bài đã tải trước khi phản hồi về. Đã xác nhận Hàng đợi và bài đang chọn được khôi phục sau khi đóng và mở app. Đạt 15 kiểm thử lõi Rust và 6 kiểm thử Python.
+
 ### Bộ lọc Search của Sora PC trên mobile (`2026-12-13 00:16 (+07:00)`)
 
 - Tab YouTube Music có bộ lọc Bài hát, Album, Nghệ sĩ và Playlist. Ba bộ lọc bộ sưu tập dùng API của Sora PC. Mở kết quả trong app để phát hoặc tải bài và quay lại đúng truy vấn, đúng bộ lọc. Khi cần kết nối, nút Kết nối PC đưa tới thẳng ô địa chỉ.
@@ -39,7 +44,7 @@
 | Home và Search | Đã kiểm tra trên Android trong Orca. Home cuộn ngang và dọc. Search giữ truy vấn và bộ lọc, có YouTube Music, YouTube chỉ nhạc và tìm trong Sora. Tab YouTube Music tìm được album, nghệ sĩ và playlist từ nguồn Sora PC. |
 | Phát trực tuyến, tải và Offline | Đã kiểm tra phát trong Now Playing bằng nguồn Sora PC và tải sang thư viện trong phiên đang mở. Tệp đã tải phát được khi ngắt mạng và mở lại app. |
 | Thư viện | Đã mở playlist, bài đã thích, album và nghệ sĩ từ PC trong Orca. Đăng nhập Google qua máy chủ có cấu hình OAuth đã được kiểm tra bằng dữ liệu mô phỏng. Đã kiểm tra tải theo nhóm từ playlist PC. Tạo/sửa playlist, thích bài và nhập tệp còn thiếu. |
-| Hàng đợi và lời bài hát | Hàng đợi, trộn bài, lặp và lưu phiên có kiểm thử Rust. Đã kiểm tra lấy lời tự động, hiện dòng đồng bộ, tự cuộn và bấm để tua trên Android trong Orca. Dịch và chỉnh lời còn thiếu. |
+| Hàng đợi và lời bài hát | Hàng đợi, trộn bài, lặp và lưu phiên có kiểm thử Rust. Đã kiểm tra gợi ý từ PC khi phát một bài trong Search, cùng thao tác thêm và đổi thứ tự. Đã kiểm tra lời đồng bộ, tự cuộn và bấm để tua trên Android trong Orca. Dịch và chỉnh lời còn thiếu. |
 | Settings và hiệu ứng | Settings có 22 preset. Đã kiểm tra đổi theme, âm lượng, tốc độ và Offline. Ảnh nền cá nhân, EQ, crossfade, reverb, visualizer và tải trước theo Deck 2 còn thiếu. |
 | Điểm riêng của PC | Thống kê nghe, khay Windows, Discord RPC và self-updater của bản PC chưa có chức năng tương ứng trên mobile. |
 | Thiết bị và hiệu năng | Đã kiểm tra trên Android 15 x86-64 trong Orca, đo thời gian hiện kết quả đầu của Search và cuộn danh sách hàng trăm bài. Một lượt cuộn Search ghi nhận 51 khoảng khung hình, trung bình 22,9 ms và một khoảng 101 ms. Hiệu năng trên điện thoại thật và phát YouTube từ iPhone thật chưa được xác minh. |

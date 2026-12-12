@@ -26,6 +26,8 @@ Home có sẵn bốn bản thu đầy đủ của Kevin MacLeod. Các bài phát
 
 Trong tab **YouTube Music**, chuyển giữa **Bài hát**, **Album**, **Nghệ sĩ** và **Playlist**. Ba bộ lọc bộ sưu tập dùng nguồn Sora PC và mở danh sách bài ngay trong app. Quay lại để giữ từ khóa và bộ lọc đang dùng.
 
+Khi phát một bài tìm thấy trên YouTube Music hoặc YouTube qua Sora PC, app phát bài đã chọn trước rồi xếp thêm các bài gợi ý từ PC vào cuối **Hàng đợi**. Những bài đã xếp thủ công giữ nguyên vị trí.
+
 Nếu PC và điện thoại cùng Wi-Fi, trên **Sora PC** mở **Settings → Phát trên điện thoại → Bật kết nối**. Sao chép địa chỉ vào **Settings → Máy chủ Sora PC** trên điện thoại. Giữ Sora PC mở trong khi nghe hoặc tải qua mạng. **Tắt kết nối** trên PC vô hiệu hóa địa chỉ cũ. Nếu đã có máy chủ Sora qua HTTPS, có thể dùng địa chỉ đó trong cùng ô. Sora dùng `/api/home`, `/api/search` và `/api/stream` để lấy danh mục, tìm kiếm, phát và lưu bài từ nguồn PC.
 
 Nhạc trong danh mục Sora do Kevin MacLeod sáng tác và phát hành theo giấy phép CC BY 4.0. App phát và tải các tệp gốc của tác giả. [Monkeys Spinning Monkeys](https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1400011) · [Bossa Antigua](https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1700069) · [Carefree](https://www.incompetech.com/music/royalty-free/index.html?isrc=USUAN1400037) · [Casa Bossa Nova](https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1600012) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)

@@ -129,6 +129,12 @@ struct CollectionResponse {
     error: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct RadioResponse {
+    tracks: Vec<Track>,
+    error: Option<String>,
+}
+
 pub enum LibraryContent {
     Collections(Vec<Collection>, bool),
     Tracks {
@@ -239,6 +245,27 @@ impl DesktopSource {
             .append_pair("q", query)
             .append_pair("filter", filter);
         url
+    }
+
+    pub fn search_radio(&self, seed: &Track) -> Result<Vec<Track>, Box<dyn std::error::Error>> {
+        if !is_video_id(&seed.id) {
+            return Ok(Vec::new());
+        }
+        let mut url = self.endpoint(&format!("api/radio/{}", seed.id));
+        url.query_pairs_mut()
+            .append_pair("mode", "hybrid")
+            .append_pair("limit", "18")
+            .append_pair("title", &seed.title)
+            .append_pair("artist", &seed.artist);
+        let response: RadioResponse = self.get(url)?;
+        if let Some(error) = response.error.filter(|error| !error.is_empty()) {
+            return Err(io::Error::other(error).into());
+        }
+        Ok(response
+            .tracks
+            .into_iter()
+            .filter_map(|track| self.song(track).map(|song| song.track))
+            .collect())
     }
     pub fn home(&self) -> Result<Vec<Song>, Box<dyn std::error::Error>> {
         let response: HomeResponse = self.get(self.endpoint("api/home"))?;

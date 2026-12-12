@@ -63,6 +63,7 @@ struct State {
     opening: bool,
     streaming: bool,
     playback_generation: u64,
+    search_radio_generation: Option<u64>,
     cover_for: String,
     covers: HashMap<String, slint::Image>,
     cover_order: VecDeque<String>,
@@ -184,6 +185,7 @@ enum Event {
     DesktopConnection(u64, Result<Option<DesktopSource>, String>),
     DesktopCatalog(u64, Result<Vec<Song>, String>),
     Search(u64, Result<SearchResults, String>),
+    SearchRadio(u64, Vec<Track>),
     Library(u64, Result<LibraryContent, String>),
     Google(u64, AccountUpdate),
     Lyrics(u64, String, Result<Lyrics, String>),
@@ -404,6 +406,19 @@ fn search_catalog(
         .map_err(|error| error.to_string())
 }
 
+fn request_search_radio(state: &mut State, sender: &mpsc::Sender<Event>) {
+    let (Some(source), Some(seed)) = (state.desktop.clone(), state.queue.current().cloned()) else {
+        return;
+    };
+    let generation = state.playback_generation;
+    state.search_radio_generation = Some(generation);
+    let sender = sender.clone();
+    std::thread::spawn(move || {
+        let tracks = source.search_radio(&seed).unwrap_or_default();
+        let _ = sender.send(Event::SearchRadio(generation, tracks));
+    });
+}
+
 fn update_catalog_rows(state: &State, songs: &[Song], model: &VecModel<SongRow>) {
     update_rows(
         model,
@@ -619,6 +634,7 @@ fn play(
     state.opening = false;
     state.streaming = false;
     state.playback_generation += 1;
+    state.search_radio_generation = None;
     ui.set_elapsed(0.0);
     ui.set_duration(0.0);
     ui.set_playing(false);
@@ -861,6 +877,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             ui.set_lyrics_status("".into());
             ui.set_lyrics_retry(false);
             if state.settings.offline {
+                state.search_radio_generation = None;
                 state.google_generation += 1;
                 state.google_flow = None;
                 ui.set_google_confirming(false);
@@ -1157,11 +1174,12 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     {
-        let (state, ui, downloads, controls) = (
+        let (state, ui, downloads, controls, events) = (
             state.clone(),
             ui.as_weak(),
             downloads.clone(),
             controls.clone(),
+            events.clone(),
         );
         ui.unwrap().on_play_catalog(move |index| {
             let mut state = state.borrow_mut();
@@ -1181,6 +1199,19 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             {
                 ui.set_source_needed_title(song.track.title.as_str().into());
                 state.pending_external = Some(song.track.clone());
+                return;
+            }
+            if ui.get_page() == 1
+                && SearchScope::from_ui(ui.get_search_scope()) != SearchScope::Local
+                && !state.settings.offline
+                && song.track.source == "sora-pc"
+            {
+                let seed = song.track.clone();
+                state.pending_external = None;
+                ui.set_source_needed_title("".into());
+                state.queue.replace(vec![seed], 0);
+                play(&ui, &mut state, &downloads, &controls);
+                request_search_radio(&mut state, &events);
                 return;
             }
             let tracks = songs
@@ -1393,12 +1424,18 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     .is_some_and(|to| state.queue.move_upcoming(index, to)),
             };
             if changed {
+                state.search_radio_generation = None;
                 save_queue(&ui.unwrap(), &state);
             }
         });
     }
     {
-        let (state, ui) = (state.clone(), ui.as_weak());
+        let (state, ui, downloads, controls) = (
+            state.clone(),
+            ui.as_weak(),
+            downloads.clone(),
+            controls.clone(),
+        );
         ui.unwrap().on_enqueue(move |index, local| {
             let ui = ui.unwrap();
             let mut state = state.borrow_mut();
@@ -1415,10 +1452,15 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     .map(|entry| entry.track.clone())
             };
             if let Some(track) = track {
+                let start = state.queue.current().is_none() && state.can_play(&track, &downloads);
                 state.queue.enqueue(track, true);
-                save_queue(&ui, &state);
-                if !state.loaded {
-                    render_track(&ui, &state);
+                if start {
+                    play(&ui, &mut state, &downloads, &controls);
+                } else {
+                    save_queue(&ui, &state);
+                    if !state.loaded {
+                        render_track(&ui, &state);
+                    }
                 }
             }
         });
@@ -1608,6 +1650,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     match result {
                         Ok(source) => {
                             state.desktop = source;
+                            state.search_radio_generation = None;
                             state.google_generation += 1;
                             state.google_flow = None;
                             ui.set_google_confirming(false);
@@ -1650,6 +1693,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                                 state.queue.replace(vec![song.track], 0);
                                 ui.set_source_needed_title("".into());
                                 play(&ui, &mut state, &downloads, &controls);
+                                request_search_radio(&mut state, &cover_events);
                             }
                             catalog_changed = true;
                             let weak = ui.as_weak();
@@ -1802,6 +1846,14 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 Event::Search(..) => {}
+                Event::SearchRadio(generation, tracks) => {
+                    if state.search_radio_generation == Some(generation) {
+                        state.search_radio_generation = None;
+                        if state.queue.append_recommendations(tracks) {
+                            save_queue(&ui, &state);
+                        }
+                    }
+                }
                 Event::Library(generation, result)
                     if generation == state.library_generation && !state.settings.offline =>
                 {

@@ -91,6 +91,21 @@ fn edits_upcoming_tracks_without_moving_the_active_track() {
 }
 
 #[test]
+fn appends_radio_once_after_manually_queued_tracks() {
+    let mut queue = Queue::default();
+    let input = tracks();
+    queue.replace(vec![input[0].clone()], 0);
+    queue.enqueue(input[1].clone(), true);
+    let mut recommendations = input.clone();
+    recommendations.push(input[2].clone());
+    assert!(queue.append_recommendations(recommendations.clone()));
+    assert!(!queue.append_recommendations(recommendations));
+    assert_eq!(queue.current_index(), Some(0));
+    assert_eq!(queue.tracks(), input);
+    assert_eq!(queue.next(true, 0), Next::Play(1));
+}
+
+#[test]
 fn persists_queue_selection_reorder_and_modes_between_sessions() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("queue.json");

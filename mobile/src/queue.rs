@@ -1,6 +1,6 @@
 use crate::lyrics::Lyrics;
 use serde::{Deserialize, Serialize};
-use std::{fs::File, io, path::Path};
+use std::{collections::HashSet, fs::File, io, path::Path};
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Track {
@@ -188,6 +188,17 @@ impl Queue {
         } else {
             self.queue.push(track);
         }
+    }
+
+    pub fn append_recommendations(&mut self, tracks: Vec<Track>) -> bool {
+        let mut seen: HashSet<_> = self.queue.iter().map(|track| track.id.clone()).collect();
+        let previous_len = self.queue.len();
+        self.queue.extend(
+            tracks
+                .into_iter()
+                .filter(|track| !track.id.is_empty() && seen.insert(track.id.clone())),
+        );
+        self.queue.len() != previous_len
     }
 
     pub fn remove_upcoming(&mut self, index: usize) -> Option<Track> {
