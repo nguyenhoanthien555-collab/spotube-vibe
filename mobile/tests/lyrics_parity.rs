@@ -1,4 +1,34 @@
-use sora_mobile_core::lyrics::Lyrics;
+use sora_mobile_core::{lyrics::Lyrics, queue::Queue};
+
+#[test]
+fn saves_lyrics_for_the_selected_track_and_restores_them_offline() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("queue.json");
+    let song = serde_json::from_str(r#"{"id":"current","title":"Selected"}"#).unwrap();
+    let lyrics = Lyrics::from_lrc("[00:07.50] Example", String::new(), "Fixture".into());
+    let mut queue = Queue::default();
+    queue.replace(vec![song], 0);
+    assert!(!queue.save_current_lyrics("previous", lyrics.clone()));
+    assert!(queue.current().unwrap().lyrics.is_none());
+    assert!(queue.save_current_lyrics("current", lyrics.clone()));
+    queue.save(&path).unwrap();
+    assert_eq!(
+        Queue::read(&path).unwrap().current().unwrap().lyrics,
+        Some(lyrics)
+    );
+}
+
+#[test]
+fn reads_lrclib_timestamps_and_repeats_in_playback_order() {
+    let lyrics = Lyrics::from_lrc(
+        "[ar:An artist]\n[00:45.500][00:08.25] A repeated line\n[00:99.20] Invalid\n[00:12:50] Another line\n",
+        String::new(),
+        "LRCLIB".into(),
+    );
+    let times: Vec<f64> = lyrics.synced.iter().map(|line| line.time).collect();
+    assert_eq!(times, [8.25, 12.5, 45.5]);
+    assert_eq!(lyrics.synced[0].text, lyrics.synced[2].text);
+}
 
 #[test]
 fn uses_pc_highlight_lead_and_track_offset() {

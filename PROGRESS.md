@@ -2,6 +2,11 @@
 
 - **Thời gian hoàn thành**: `2026-12-10 03:58 (+07:00)`
 
+### Lời bài hát trong Now Playing
+
+- Mobile tự lấy lời qua API của Sora PC đã kết nối, dùng đúng độ lệch của bài. Khi phát từ danh mục không kết nối PC, app có thể tìm lời theo tên bài, nghệ sĩ và thời lượng qua LRCLIB. Now Playing có chế độ Synced, Plain, theo dòng đang phát và bấm dòng để tua.
+- Orca đã phát âm thanh thật và lấy lời mẫu từ LyricsService của PC. Lời tự cuộn, dòng 65 giây với độ lệch 0,5 giây tua đến vị trí hiển thị 1:04 khi bấm. Đã tải bài, tắt Wi-Fi và dữ liệu di động rồi mở lại Sora để xác nhận âm thanh và lời đã lưu trong hàng đợi vẫn sử dụng được.
+
 ### Đăng nhập Google trên Sora Mobile
 
 - Settings kiểm tra được phiên YouTube Music của Sora PC. Với máy chủ đã bật Google OAuth, Sora Mobile mở màn cấp quyền của Google rồi trở về app để xác nhận; có mã xác nhận dự phòng. Có thể đổi tài khoản và đăng xuất. Google OAuth cấp quyền đọc Playlists và Liked Songs theo tài khoản. Thư viện Albums và Artists của YouTube Music dùng phiên Sora PC như trước.
@@ -14,8 +19,8 @@
 | --- | --- |
 | Home và Search | Đã kiểm tra trên Android trong Orca. Home cuộn ngang và dọc. Search giữ truy vấn, có YouTube Music, YouTube chỉ nhạc và tìm trong Sora. Search PC còn chế độ tìm album, nghệ sĩ và playlist theo từ khóa. |
 | Phát trực tuyến, tải và Offline | Đã kiểm tra phát YouTube trong Android, phát từ Sora PC và tải sang thư viện trên điện thoại trong phiên đang mở. Đã kiểm tra phát tệp đã tải sau khi ngắt mạng và mở lại app. Bản nhúng của YouTube dùng để phát trực tuyến. |
-| Thư viện | Đã mở playlist, bài đã thích, album và nghệ sĩ từ PC trong Orca. Các thao tác tạo/sửa playlist, thích bài, đăng nhập trực tiếp trên điện thoại, nhập tệp và tải theo lô còn thiếu. |
-| Hàng đợi và lời bài hát | Hàng đợi, trộn bài, lặp và lưu phiên có kiểm thử Rust. Lời có sẵn trong danh mục hỗ trợ highlight và bấm để tua. Lấy lời tự động, dịch và chỉnh lời từ nguồn PC còn thiếu. |
+| Thư viện | Đã mở playlist, bài đã thích, album và nghệ sĩ từ PC trong Orca. Đã triển khai đăng nhập Google qua máy chủ có cấu hình OAuth và kiểm tra bằng dữ liệu mô phỏng. Tạo/sửa playlist, thích bài, nhập tệp và tải theo lô còn thiếu. |
+| Hàng đợi và lời bài hát | Hàng đợi, trộn bài, lặp và lưu phiên có kiểm thử Rust. Đã kiểm tra lấy lời tự động, hiện dòng đồng bộ, tự cuộn và bấm để tua trên Android trong Orca. Dịch và chỉnh lời còn thiếu. |
 | Settings và hiệu ứng | Settings có 22 preset. Đã kiểm tra đổi theme, âm lượng, tốc độ và Offline. Ảnh nền cá nhân, EQ, crossfade, reverb, visualizer và tải trước theo Deck 2 còn thiếu. |
 | Điểm riêng của PC | Thống kê nghe, khay Windows, Discord RPC và self-updater của bản PC chưa có chức năng tương ứng trên mobile. |
 | Thiết bị và hiệu năng | Đã kiểm tra trên Android 15 x86-64 trong Orca, đo thời gian hiện kết quả đầu của Search và cuộn danh sách hàng trăm bài. Một lượt cuộn Search ghi nhận 51 khoảng khung hình, trung bình 22,9 ms và một khoảng 101 ms. Hiệu năng trên điện thoại thật và phát YouTube từ iPhone thật chưa được xác minh. |

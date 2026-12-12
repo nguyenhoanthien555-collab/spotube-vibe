@@ -157,6 +157,18 @@ impl Queue {
         self.queue.get(self.current_index)
     }
 
+    pub fn save_current_lyrics(&mut self, id: &str, lyrics: Lyrics) -> bool {
+        let Some(index) = self.current_index() else {
+            return false;
+        };
+        let track = &mut self.queue[index];
+        if track.id != id {
+            return false;
+        }
+        track.lyrics = Some(lyrics);
+        true
+    }
+
     pub fn replace(&mut self, tracks: Vec<Track>, start: usize) {
         self.current_index = start.min(tracks.len().saturating_sub(1));
         self.queue = tracks;

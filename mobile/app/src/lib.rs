@@ -1,6 +1,7 @@
 mod catalog;
 mod desktop;
 mod google_account;
+mod lyrics;
 mod player;
 mod youtube;
 
@@ -13,6 +14,7 @@ use player::{Command, Media, Update};
 use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 use sora_mobile_core::{
     downloads::{AudioFormat, DownloadedTrack, Downloads, PlaybackSource},
+    lyrics::Lyrics,
     queue::{Next, Previous, Queue, Repeat, Track},
     settings::Settings,
 };
@@ -67,6 +69,7 @@ struct State {
     catalog_generation: u64,
     desktop_generation: u64,
     search_generation: u64,
+    lyrics_attempt: Option<(u64, String)>,
 }
 
 impl State {
@@ -171,6 +174,7 @@ enum Event {
     Search(u64, Result<Vec<Song>, String>),
     Library(u64, Result<LibraryContent, String>),
     Google(u64, AccountUpdate),
+    Lyrics(u64, String, Result<Lyrics, String>),
     DownloadFinished(String, Result<(), String>),
     Cover(u64, String, Option<image::RgbaImage>),
 }
@@ -494,23 +498,76 @@ fn save_queue(ui: &SoraWindow, state: &State) {
 
 fn render_track(ui: &SoraWindow, state: &State) {
     let track = state.queue.current();
-    let lyrics = track.and_then(|track| track.lyrics.as_ref());
-    ui.set_playing_id(track.map_or("", |track| &track.id).into());
+    let id = track.map_or("", |track| &track.id);
+    if ui.get_playing_id().as_str() != id {
+        ui.set_lyrics_status("".into());
+        ui.set_lyrics_retry(false);
+    }
+    ui.set_playing_id(id.into());
     ui.set_playing_title(track.map_or("", |track| &track.title).into());
     ui.set_playing_artist(track.map_or("", |track| &track.artist).into());
-    ui.set_plain_lyrics(lyrics.map_or("", |lyrics| &lyrics.plain).into());
-    ui.set_lyric_rows(ModelRc::new(VecModel::from(lyrics.map_or_else(
-        Vec::new,
-        |lyrics| {
+    render_lyrics(ui, track.and_then(|track| track.lyrics.as_ref()));
+    render_current_download(ui, state);
+}
+
+fn render_lyrics(ui: &SoraWindow, lyrics: Option<&Lyrics>) {
+    let rows = lyrics.map_or_else(Vec::new, |lyrics| {
+        lyrics
+            .synced
+            .iter()
+            .map(|line| slint::SharedString::from(line.text.as_str()))
+            .collect()
+    });
+    let plain = lyrics.map_or_else(String::new, |lyrics| {
+        if lyrics.plain.is_empty() {
             lyrics
                 .synced
                 .iter()
-                .map(|line| slint::SharedString::from(line.text.as_str()))
-                .collect()
-        },
-    ))));
-    ui.set_active_lyric(-1);
-    render_current_download(ui, state);
+                .map(|line| line.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else {
+            lyrics.plain.clone()
+        }
+    });
+    ui.set_plain_lyrics(plain.into());
+    ui.set_lyric_rows(ModelRc::new(VecModel::from(rows)));
+    ui.set_active_lyric(
+        lyrics
+            .and_then(|lyrics| lyrics.active_line(f64::from(ui.get_elapsed()) / 1000.0))
+            .map_or(-1, |index| index as i32),
+    );
+}
+
+fn request_lyrics(ui: &SoraWindow, state: &mut State, sender: &mpsc::Sender<Event>) {
+    let Some(track) = state.queue.current() else {
+        return;
+    };
+    if ui.get_page() != 5
+        || state.settings.offline
+        || track
+            .lyrics
+            .as_ref()
+            .is_some_and(|lyrics| !lyrics.is_empty())
+    {
+        return;
+    }
+    let generation = state.desktop_generation;
+    if state
+        .lyrics_attempt
+        .as_ref()
+        .is_some_and(|(prior_generation, id)| *prior_generation == generation && *id == track.id)
+    {
+        return;
+    }
+    state.lyrics_attempt = Some((generation, track.id.clone()));
+    ui.set_lyrics_status("Đang tải lời bài hát…".into());
+    ui.set_lyrics_retry(false);
+    let (track, source, sender) = (track.clone(), state.desktop.clone(), sender.clone());
+    std::thread::spawn(move || {
+        let result = lyrics::lookup(source.as_ref(), &track);
+        let _ = sender.send(Event::Lyrics(generation, track.id, result));
+    });
 }
 
 fn render_current_download(ui: &SoraWindow, state: &State) {
@@ -531,7 +588,6 @@ fn play(
     controls: &mpsc::Sender<Command>,
 ) {
     save_queue(ui, state);
-    render_track(ui, state);
     state.loaded = false;
     state.opening = false;
     state.streaming = false;
@@ -539,6 +595,7 @@ fn play(
     ui.set_elapsed(0.0);
     ui.set_duration(0.0);
     ui.set_playing(false);
+    render_track(ui, state);
     let Some(track) = state.queue.current() else {
         return;
     };
@@ -760,6 +817,9 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             let mut state = state.borrow_mut();
             state.settings.offline = !state.settings.offline;
             ui.set_offline(state.settings.offline);
+            state.lyrics_attempt = None;
+            ui.set_lyrics_status("".into());
+            ui.set_lyrics_retry(false);
             if state.settings.offline {
                 state.google_generation += 1;
                 state.google_flow = None;
@@ -1306,6 +1366,17 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     {
+        let (state, events, weak) = (state.clone(), events.clone(), ui.as_weak());
+        ui.on_retry_lyrics(move || {
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            let mut state = state.borrow_mut();
+            state.lyrics_attempt = None;
+            request_lyrics(&ui, &mut state, &events);
+        });
+    }
+    {
         let controls = controls.clone();
         ui.on_seek(move |elapsed| {
             let _ = controls.send(Command::Seek(elapsed as u32));
@@ -1539,6 +1610,32 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 Event::Google(..) => {}
+                Event::Lyrics(generation, id, lyrics)
+                    if generation == state.desktop_generation && !state.settings.offline
+                        && state.queue.current().is_some_and(|track| track.id == id) =>
+                {
+                    match lyrics {
+                        Ok(lyrics) if !lyrics.is_empty() => {
+                            ui.set_lyrics_status("".into());
+                            ui.set_lyrics_retry(false);
+                            if state.queue.save_current_lyrics(&id, lyrics) {
+                                render_lyrics(&ui, state.queue.current().and_then(|track| track.lyrics.as_ref()));
+                                if let Err(error) = state.queue.save(&state.queue_path) {
+                                    ui.set_lyrics_status(format!("Không lưu được lời bài hát: {error}").into());
+                                }
+                            }
+                        }
+                        Ok(_) => {
+                            ui.set_lyrics_status("Chưa có lời cho bài này".into());
+                            ui.set_lyrics_retry(false);
+                        }
+                        Err(_) => {
+                            ui.set_lyrics_status("Không tải được lời bài hát".into());
+                            ui.set_lyrics_retry(true);
+                        }
+                    }
+                }
+                Event::Lyrics(..) => {}
                 Event::Search(generation, result)
                     if generation == state.search_generation && !state.settings.offline =>
                 {
@@ -1663,6 +1760,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         if catalog_changed {
             refresh_catalog(&ui, &mut state);
         }
+        request_lyrics(&ui, &mut state, &cover_events);
         for (generation, status) in playback.borrow_mut().drain() {
             if generation != state.playback_generation {
                 continue;

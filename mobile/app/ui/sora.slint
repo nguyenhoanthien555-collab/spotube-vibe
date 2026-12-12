@@ -247,6 +247,8 @@ export component SoraWindow inherits Window {
     in property <[string]> lyric-rows;
     in property <string> plain-lyrics;
     in property <int> active-lyric: -1;
+    in property <string> lyrics-status;
+    in property <bool> lyrics-retry;
     in property <image> artwork;
     in property <bool> has-art;
     in property <string> playing-id;
@@ -274,6 +276,7 @@ export component SoraWindow inherits Window {
     in-out property <int> search-scope;
     in property <string> search-status;
     in-out property <bool> plain-mode;
+    property <bool> follow-lyrics: true;
     in-out property <float> volume: 85;
     in property <int> speed: 100;
     in property <bool> offline;
@@ -308,6 +311,7 @@ export component SoraWindow inherits Window {
     callback queue-edit(int, int);
     callback queue-mode(bool);
     callback seek-lyric(int);
+    callback retry-lyrics();
     callback change-volume(float);
     callback commit-volume();
     callback change-speed(int);
@@ -676,6 +680,11 @@ export component SoraWindow inherits Window {
                     badge: root.repeat == 2 ? "1" : "";
                     activated => { root.queue-mode(false); }
                 }
+                if !root.plain-mode && root.lyric-rows.length > 0: Chip {
+                    label: "Theo lời";
+                    active: root.follow-lyrics;
+                    selected => { root.follow-lyrics = !root.follow-lyrics; }
+                }
                 Rectangle { horizontal-stretch: 1; }
                 if root.current-download-label != "": Chip {
                     label: root.can-download-current ? "Tải bài" : root.current-download-label;
@@ -685,7 +694,7 @@ export component SoraWindow inherits Window {
                     selected => { root.download(root.playing-id); }
                 }
             }
-            ScrollView {
+            lyrics-scroll := ScrollView {
                 vertical-stretch: 1;
                 VerticalLayout {
                     spacing: 5px;
@@ -701,11 +710,23 @@ export component SoraWindow inherits Window {
                     Text { text: root.playing-title; color: Theme.current.text; font-weight: 700; font-size: 22px; horizontal-alignment: center; wrap: word-wrap; }
                     Text { text: root.playing-artist; color: Theme.current.secondary; horizontal-alignment: center; }
                     if root.plain-mode || root.lyric-rows.length == 0: Text {
-                        text: root.plain-lyrics == "" ? "Chưa có lời cho bài này" : root.plain-lyrics;
+                        text: root.plain-lyrics != "" ? root.plain-lyrics
+                            : root.lyrics-status != "" ? root.lyrics-status : "Chưa có lời cho bài này";
                         color: Theme.current.secondary; wrap: word-wrap; font-size: 17px;
                     }
-                    for line[i] in (!root.plain-mode ? root.lyric-rows : []): Rectangle {
+                    if root.lyrics-retry: Chip { label: "Tải lại lời"; selected => { root.retry-lyrics(); } }
+                    for line[i] in (!root.plain-mode ? root.lyric-rows : []): lyric := Rectangle {
+                        property <bool> highlighted: i == root.active-lyric;
+                        changed highlighted => {
+                            if self.highlighted && root.follow-lyrics {
+                                lyrics-scroll.content-y = -clamp(
+                                    self.y + self.height / 2 - lyrics-scroll.visible-height / 2,
+                                    0px,
+                                    max(0px, lyrics-scroll.content-height - lyrics-scroll.visible-height));
+                            }
+                        }
                         border-radius: 8px;
+                        background: self.highlighted ? Theme.current.hover : transparent;
                         VerticalLayout {
                             padding: 10px;
                             Text { text: line; color: i == root.active-lyric ? Theme.current.text : i < root.active-lyric ? Theme.current.secondary : Theme.current.muted; font-size: 22px; font-weight: 700; wrap: word-wrap; }

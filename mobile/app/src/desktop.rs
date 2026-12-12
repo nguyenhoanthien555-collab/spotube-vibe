@@ -1,6 +1,6 @@
 use crate::catalog::{self, Song};
 use serde::Deserialize;
-use sora_mobile_core::queue::Track;
+use sora_mobile_core::{lyrics::Lyrics, queue::Track};
 use std::{collections::HashSet, io, time::Duration};
 use url::Url;
 
@@ -253,12 +253,30 @@ impl DesktopSource {
             .collect())
     }
 
+    pub fn lyrics(&self, track: &Track) -> Result<Lyrics, Box<dyn std::error::Error>> {
+        let mut url = self.endpoint("api/lyrics");
+        url.query_pairs_mut()
+            .append_pair("track_id", &track.id)
+            .append_pair("title", &track.title)
+            .append_pair("artist", &track.artist)
+            .append_pair("duration", &track.duration.to_string());
+        self.get_with_timeout(url, Duration::from_secs(24))
+    }
+
     fn get<T: serde::de::DeserializeOwned>(
         &self,
         url: Url,
     ) -> Result<T, Box<dyn std::error::Error>> {
+        self.get_with_timeout(url, Duration::from_secs(12))
+    }
+
+    fn get_with_timeout<T: serde::de::DeserializeOwned>(
+        &self,
+        url: Url,
+        timeout: Duration,
+    ) -> Result<T, Box<dyn std::error::Error>> {
         let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(12)))
+            .timeout_global(Some(timeout))
             .max_redirects(0)
             .build()
             .into();
