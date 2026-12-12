@@ -2,9 +2,9 @@
 
 - **Thời gian hoàn thành**: `2026-12-10 03:58 (+07:00)`
 
-### Kiểm thử Sora trên iPhone 16 Simulator (`2026-12-12 09:42 (+07:00)`)
+### Kiểm thử Sora trên iPhone 16 Simulator (`2026-12-12 09:53 (+07:00)`)
 
-- XCTest xác nhận phát trực tuyến **Bossa Antigua**, tải bài vào **Đã tải** ngay trong phiên đang mở và đổi theme **Liquid Glass**. Sau khi bật Offline và mở lại, Sora từ chối bài chưa tải và phát được bản đã lưu. [Kết quả và ảnh iOS](https://github.com/nguyenhoanthien555-collab/spotube-vibe/actions/runs/48919691185)
+- XCTest xác nhận phát trực tuyến **Bossa Antigua**, tải bài vào **Đã tải** ngay trong phiên đang mở và đổi theme **Liquid Glass**. Sau khi bật Offline và mở lại, Sora từ chối bài chưa tải và phát được bản đã lưu. Kiểm tra dữ liệu xác nhận tệp có đủ 9.069.455 byte và Sora lưu đúng theme, tốc độ 1,5× và chế độ Offline. [Kết quả và ảnh iOS](https://github.com/nguyenhoanthien555-collab/spotube-vibe/actions/runs/48921009178)
 - Gói ARM64 dành cho iPhone đã build thành công và cần ký Apple trước khi cài lên máy thật. 12 kiểm thử lõi Rust đạt.
 
 ### Settings của Sora Mobile (`2026-12-11 21:43 (+07:00)`)
