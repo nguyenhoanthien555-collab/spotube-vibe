@@ -2,6 +2,14 @@
 
 - **Thời gian hoàn thành**: `2026-12-10 03:58 (+07:00)`
 
+### Settings của Sora Mobile (`2026-12-11 21:43 (+07:00)`)
+
+- Bánh răng mở Settings theo các nhóm của bản PC. Đã đưa 22 preset màu và nhóm chủ đề từ giao diện PC sang mobile. Ô nhập và các widget đổi phối màu theo preset sáng hoặc tối.
+- Âm lượng, tốc độ, chế độ Offline và Auto-Radio hoạt động và lưu qua lần mở lại. Auto-Radio thêm bài trong danh mục đang mở, ưu tiên cùng nghệ sĩ. Settings cũng hiển thị dung lượng bài tải, phiên bản và thao tác dọn ảnh bìa trong bộ nhớ.
+- Android trong Orca đã xác nhận mở Settings, đổi theme, kết nối nguồn, giữ tùy chọn sau khi mở lại, chặn bài trực tuyến khi bật Offline, phát tệp đã tải ở `1.5×` và thêm bài khi chuyển ở cuối hàng đợi. 12 kiểm thử Rust và Clippy đạt. Đã kiểm tra biên dịch riêng phần AVPlayer cho iOS ARM64.
+- `2026-12-12 08:37 (+07:00)` đã xác nhận Sora khởi chạy trên iPhone 16 Simulator và kiểm tra hai gói iOS ARM64 có Settings mới. Gói iPhone thật cần chữ ký Apple và provisioning để cài. [Kết quả build iOS](https://github.com/nguyenhoanthien555-collab/spotube-vibe/actions/runs/48804695628)
+- Các tính năng phụ thuộc YouTube Music, thư viện ảnh nền, DSP, tải trước, cập nhật trong app và tích hợp Windows vẫn cần triển khai trên mobile.
+
 ### Danh mục nhạc có sẵn trên Sora Mobile (`2026-12-11 20:57 (+07:00)`)
 
 - Home hiển thị bốn bản thu đầy đủ của Kevin MacLeod theo giấy phép CC BY 4.0. Vẫn có thể kết nối nguồn HTTPS riêng và quay lại danh mục Sora trong Nguồn nhạc.
