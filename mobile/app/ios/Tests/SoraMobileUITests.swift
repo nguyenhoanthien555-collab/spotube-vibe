@@ -1,0 +1,146 @@
+import Vision
+import XCTest
+
+final class SoraMobileUITests: XCTestCase {
+    private let track = "Bossa Antigua"
+
+    @MainActor
+    func testDownloadAndPlayOfflineAfterRelaunch() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier: "app.soravibe.mobile")
+        app.launch()
+
+        try waitForText(track)
+        // The second card on the iPhone 16 Home shelf has icon-only Play.
+        point(in: app, x: 0.71, y: 0.37).tap()
+        try waitForText(track, where: { $0.midY < 0.2 })
+        try waitForPlayback(second: 2)
+
+        point(in: app, x: 0.54, y: 0.475).tap()
+        point(in: app, x: 0.60, y: 0.92).tap()
+        try waitForText("Downloads & Offline")
+        try waitForText(track, timeout: 60, where: { $0.midY > 0.65 })
+        attachScreenshot("Downloaded without restarting")
+
+        point(in: app, x: 0.91, y: 0.11).tap()
+        try waitForText("Settings")
+        let theme = try waitForText("Liquid Glass", where: { $0.midX > 0.33 })
+        tap(theme, in: app)
+        try waitForText("Liquid Glass", where: { $0.midX < 0.33 })
+        attachScreenshot("Settings and Liquid Glass")
+
+        let speed = try scrollToText(in: app, matches: { line in
+            line.text.replacingOccurrences(of: " ", with: "").range(
+                of: #"^1[,.]5[×xX]?$"#, options: .regularExpression
+            ) != nil
+        })
+        tap(speed, in: app)
+        let offline = try scrollToText(in: app, matches: { line in
+            line.text.hasPrefix("Offline ")
+        })
+        tap(offline, in: app)
+        attachScreenshot("Offline and playback settings")
+
+        app.terminate()
+        app.launch()
+        try waitForText(track, where: { $0.midY > 0.45 })
+        point(in: app, x: 0.32, y: 0.37).tap()
+        try waitForText("Offline", where: { $0.midY < 0.3 })
+
+        point(in: app, x: 0.60, y: 0.92).tap()
+        try waitForText("Downloads & Offline")
+        let downloaded = try waitForText(track, where: { $0.midY > 0.65 })
+        tap(downloaded, in: app)
+        try waitForPlayback(second: 4)
+        attachScreenshot("Playing the saved track in Offline mode")
+    }
+
+    private struct Line {
+        let text: String
+        // Vision uses normalized coordinates with the origin at the bottom left.
+        let bounds: CGRect
+    }
+
+    @MainActor
+    private func lines() throws -> [Line] {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        let screenshot = XCUIScreen.main.screenshot()
+        try VNImageRequestHandler(data: screenshot.pngRepresentation).perform([request])
+        return (request.results ?? []).compactMap { observation in
+            observation.topCandidates(1).first.map {
+                Line(text: $0.string, bounds: observation.boundingBox)
+            }
+        }
+    }
+
+    @MainActor
+    @discardableResult
+    private func waitForText(
+        _ text: String, timeout: TimeInterval = 15, where position: (CGRect) -> Bool = { _ in true }
+    ) throws -> Line {
+        try waitForLine(text, timeout: timeout) { line in
+            line.text.localizedCaseInsensitiveContains(text) && position(line.bounds)
+        }
+    }
+
+    @MainActor
+    private func waitForPlayback(second: Int) throws {
+        try waitForLine("player elapsed time of at least \(second) seconds", timeout: 45) { line in
+            // The elapsed time is on the left of the player, away from duration and status-bar time.
+            guard line.bounds.midX < 0.15, (0.12 ... 0.29).contains(line.bounds.midY) else {
+                return false
+            }
+            let parts = line.text.split(separator: ":").compactMap { Int($0) }
+            return parts.count == 2 && parts[0] * 60 + parts[1] >= second
+        }
+    }
+
+    @MainActor
+    @discardableResult
+    private func waitForLine(
+        _ description: String, timeout: TimeInterval, matches: (Line) -> Bool
+    ) throws -> Line {
+        let deadline = Date().addingTimeInterval(timeout)
+        var visible: [Line] = []
+        repeat {
+            visible = try lines()
+            if let line = visible.first(where: matches) { return line }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        } while Date() < deadline
+        attachScreenshot("Missing \(description)")
+        return try XCTUnwrap(nil as Line?, "Expected \(description). Visible: \(visible.map(\.text))")
+    }
+
+    @MainActor
+    private func scrollToText(in app: XCUIApplication, matches: (Line) -> Bool) throws -> Line {
+        for _ in 0..<5 {
+            if let line = try lines().first(where: { $0.bounds.midY > 0.20 && matches($0) }) {
+                return line
+            }
+            point(in: app, x: 0.76, y: 0.72).press(
+                forDuration: 0.05, thenDragTo: point(in: app, x: 0.76, y: 0.43)
+            )
+        }
+        return try waitForLine("settings control", timeout: 3, matches: matches)
+    }
+
+    @MainActor
+    private func tap(_ line: Line, in app: XCUIApplication) {
+        point(in: app, x: line.bounds.midX, y: 1 - line.bounds.midY).tap()
+    }
+
+    @MainActor
+    private func point(in app: XCUIApplication, x: CGFloat, y: CGFloat) -> XCUICoordinate {
+        app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y))
+    }
+
+    @MainActor
+    private func attachScreenshot(_ name: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+}

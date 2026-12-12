@@ -80,8 +80,11 @@ jobs:
           devices = (device for runtime in sorted(runtimes, reverse=True) for device in runtimes[runtime]
                      if device["name"] == "iPhone 16" and "iOS" in runtime)
           print(next(devices)["udid"])')
+          echo "SORA_IOS_SIMULATOR=$device" >> "$GITHUB_ENV"
           xcrun simctl boot "$device"
           xcrun simctl bootstatus "$device" -b
+          xcrun simctl status_bar "$device" override --time '9:41' --dataNetwork wifi \
+            --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState unplugged --batteryLevel 100
           xcrun simctl install "$device" "$RUNNER_TEMP/sora-ios/Build/Products/Debug-iphonesimulator/SoraMobile.app"
           launch=$(xcrun simctl launch --stderr="$RUNNER_TEMP/sora-ios-stderr.txt" "$device" app.soravibe.mobile)
           echo "$launch"
@@ -99,6 +102,42 @@ jobs:
           name: Sora-iOS-Simulator-Screenshot
           path: ${{ runner.temp }}/sora-deliverables/Sora-iPhone.png
           if-no-files-found: error
+
+      - name: Test Settings, downloads and playback on iPhone Simulator
+        if: matrix.destination == 'Simulator'
+        timeout-minutes: 15
+        run: |
+          xcrun simctl terminate "$SORA_IOS_SIMULATOR" app.soravibe.mobile
+          xcodebuild -project mobile/app/ios/SoraMobile.xcodeproj -scheme SoraMobile \
+            -configuration Debug -destination "id=$SORA_IOS_SIMULATOR" \
+            -derivedDataPath "$RUNNER_TEMP/sora-ios" -parallel-testing-enabled NO \
+            -resultBundlePath "$RUNNER_TEMP/Sora-iOS-UI.xcresult" \
+            ARCHS=arm64 CODE_SIGN_IDENTITY=- test
+          sandbox=$(xcrun simctl get_app_container "$SORA_IOS_SIMULATOR" app.soravibe.mobile data)
+          python3 - "$sandbox" <<'PY'
+          import json
+          from pathlib import Path
+          import sys
+
+          settings_path, = Path(sys.argv[1]).rglob('settings.json')
+          settings = json.loads(settings_path.read_text())
+          expected = {'theme': 'liquid-glass', 'speed': 150, 'offline': True}
+          assert all(settings[key] == value for key, value in expected.items()), settings
+          metadata_path, = (settings_path.parent / 'downloads').glob('*.download/track.json')
+          metadata = json.loads(metadata_path.read_text())
+          assert metadata['track']['id'] == 'sora-cc-usuan1700069', metadata
+          audio = metadata_path.with_name('audio.mp3')
+          assert audio.stat().st_size == metadata['bytes'] > 0, metadata
+          print(f'Settings persisted: {expected}; Bossa Antigua: {metadata["bytes"]:,} bytes')
+          PY
+
+      - name: Upload Simulator UI test results
+        if: ${{ always() && matrix.destination == 'Simulator' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Sora-iOS-UI-Results
+          path: ${{ runner.temp }}/Sora-iOS-UI.xcresult
+          if-no-files-found: warn
 
       - name: Build iPhone app for signing
         if: matrix.destination == 'Device'

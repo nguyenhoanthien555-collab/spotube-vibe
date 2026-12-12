@@ -6,6 +6,9 @@ targets:
     type: application
     platform: iOS
     deploymentTarget: '15.0'
+    scheme:
+      testTargets:
+        - SoraMobileUITests
     sources:
       - path: Assets.xcassets
         buildPhase: resources
@@ -32,3 +35,14 @@ targets:
         script: /bin/bash "$SRCROOT/build.bash"
         outputFiles:
           - $(TARGET_BUILD_DIR)/$(EXECUTABLE_PATH)
+  SoraMobileUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: '15.0'
+    sources: Tests
+    dependencies:
+      - target: SoraMobile
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: app.soravibe.mobile.uitests
+      GENERATE_INFOPLIST_FILE: YES
+      SWIFT_VERSION: '5.0'
