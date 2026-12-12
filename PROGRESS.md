@@ -2,6 +2,11 @@
 
 - **Thời gian hoàn thành**: `2026-12-10 03:58 (+07:00)`
 
+### Đóng gói APK Sora 0.1.0 (`2026-12-12 11:32 (+07:00)`)
+
+- Đã build `Sora-Android-0.1.0.apk` từ `d6e4146`. Gói 23.843.534 byte gồm ARM64 và x86-64, yêu cầu Android 8.0 trở lên và dùng lại khóa ký phát triển của bản trước. Đã xác minh chữ ký v2/v3 và căn chỉnh ELF 16 KiB cho cả hai kiến trúc.
+- Đã cài đè APK trên Android 15 x86-64 trong Orca, kiểm tra mã SHA-256 của app đã cài khớp với gói và phát lại **Bossa Antigua** trong thư viện tải xuống có sẵn. 12 kiểm thử Rust đạt.
+
 ### Kiểm thử Sora trên iPhone 16 Simulator (`2026-12-12 09:53 (+07:00)`)
 
 - XCTest xác nhận phát trực tuyến **Bossa Antigua**, tải bài vào **Đã tải** ngay trong phiên đang mở và đổi theme **Liquid Glass**. Sau khi bật Offline và mở lại, Sora từ chối bài chưa tải và phát được bản đã lưu. Kiểm tra dữ liệu xác nhận tệp có đủ 9.069.455 byte và Sora lưu đúng theme, tốc độ 1,5× và chế độ Offline. [Kết quả và ảnh iOS](https://github.com/nguyenhoanthien555-collab/spotube-vibe/actions/runs/48921009178)
