@@ -80,18 +80,34 @@ jobs:
           devices = (device for runtime in sorted(runtimes, reverse=True) for device in runtimes[runtime]
                      if device["name"] == "iPhone 16" and "iOS" in runtime)
           print(next(devices)["udid"])')
+          echo "SORA_IOS_SIMULATOR=$device" >> "$GITHUB_ENV"
           xcodebuild -project mobile/app/ios/SoraMobile.xcodeproj -scheme SoraMobile \
             -configuration Debug -destination "id=$device" \
             -derivedDataPath "$RUNNER_TEMP/sora-ios" -parallel-testing-enabled NO \
             -resultBundlePath "$RUNNER_TEMP/Sora-iOS-UI.xcresult" \
             ARCHS=arm64 CODE_SIGN_IDENTITY=- test
-          sandbox=$(xcrun simctl get_app_container "$device" app.soravibe.mobile data)
-          python3 - "$sandbox" <<'PY'
+
+      - name: Verify Simulator settings and downloaded file on disk
+        if: matrix.destination == 'Simulator'
+        run: |
+          python3 - "$SORA_IOS_SIMULATOR" <<'PY'
           import json
           from pathlib import Path
+          import plistlib
           import sys
 
-          settings_path = Path(sys.argv[1]) / 'Library/Application Support/Sora/settings.json'
+          # XCTest may shut down the device before returning. Read its stored data directly.
+          device = Path.home() / 'Library/Developer/CoreSimulator/Devices' / sys.argv[1]
+          container_dir = device / 'data/Containers/Data/Application'
+          for marker in container_dir.glob('*/.com.apple.mobile_container_manager.metadata.plist'):
+              with marker.open('rb') as handle:
+                  if plistlib.load(handle).get('MCMMetadataIdentifier') == 'app.soravibe.mobile':
+                      settings_path = marker.parent / 'Library/Application Support/Sora/settings.json'
+                      if settings_path.is_file():
+                          break
+          else:
+              raise SystemExit(f'Sora settings were not found in {container_dir}')
+
           settings = json.loads(settings_path.read_text())
           expected = {'theme': 'liquid-glass', 'speed': 150, 'offline': True}
           assert all(settings[key] == value for key, value in expected.items()), settings
