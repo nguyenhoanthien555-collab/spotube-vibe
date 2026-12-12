@@ -2,6 +2,10 @@
 
 - **Thời gian hoàn thành**: `2026-12-10 03:58 (+07:00)`
 
+### Trình phát YouTube trong Sora trên iPhone
+
+- Trình phát trên iPhone mở video đã chọn bằng iframe YouTube trong WKWebView, có nút Quay lại để trở về đúng kết quả tìm kiếm. Mã điều khiển của iOS đã qua kiểm tra biên dịch cho ARM64. Đã thêm kiểm tra màn Thư viện và luồng quay lại vào XCTest.
+
 ### Thư viện Sora PC trên Android và iOS (`2026-12-12 13:52 (+07:00)`)
 
 - Hub Thư viện mở Playlists, Liked Songs, Albums và Artists từ máy chủ Sora PC đã kết nối. Có lối tắt đến Đã tải và Hàng đợi. Khi kết nối trong Settings rồi quay lại, app tự tải mục thư viện đang mở.

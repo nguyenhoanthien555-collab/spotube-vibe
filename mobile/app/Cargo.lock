@@ -4396,12 +4396,14 @@ dependencies = [
 name = "sora-mobile"
 version = "0.1.0"
 dependencies = [
+ "block2 0.6.2",
  "fastrand",
  "image",
  "jni 0.21.1",
  "ndk-context",
  "objc2 0.6.5",
  "objc2-av-foundation",
+ "objc2-core-foundation",
  "objc2-core-media",
  "objc2-foundation 0.3.2",
  "serde",

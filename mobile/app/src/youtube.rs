@@ -9,6 +9,9 @@ use std::{
 };
 use url::Url;
 
+#[cfg(target_os = "ios")]
+mod ios;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SearchScope {
     Music,
@@ -47,57 +50,15 @@ pub fn is_external(track: &Track) -> bool {
 }
 
 pub fn open(song: &Song) -> io::Result<()> {
+    #[cfg(target_os = "ios")]
+    return ios::open(&song.track.id, &song.track.title);
+
     #[cfg(target_os = "android")]
     if open_android(&song.track.id, &song.track.title).is_ok() {
         return Ok(());
     }
-    #[cfg(target_os = "ios")]
-    if open_ios(song.stream_url.as_str()).is_ok() {
-        return Ok(());
-    }
+    #[cfg(not(target_os = "ios"))]
     webbrowser::open(song.stream_url.as_str())
-}
-
-#[cfg(target_os = "ios")]
-#[link(name = "SafariServices", kind = "framework")]
-unsafe extern "C" {}
-
-#[cfg(target_os = "ios")]
-fn open_ios(url: &str) -> io::Result<()> {
-    use objc2::{
-        MainThreadMarker, class, msg_send,
-        rc::Retained,
-        runtime::{AnyObject, Bool},
-    };
-    use objc2_foundation::{NSString, NSURL};
-
-    let _main = MainThreadMarker::new()
-        .ok_or_else(|| io::Error::other("Cần mở trình phát trên luồng chính"))?;
-    let url = NSURL::URLWithString(&NSString::from_str(url))
-        .ok_or_else(|| io::Error::other("Địa chỉ YouTube không hợp lệ"))?;
-    // These UIKit and SafariServices selectors use the current application's key window.
-    unsafe {
-        let application: Retained<AnyObject> = msg_send![class!(UIApplication), sharedApplication];
-        let window: Option<Retained<AnyObject>> = msg_send![&*application, keyWindow];
-        let window = window.ok_or_else(|| io::Error::other("Không tìm thấy cửa sổ Sora"))?;
-        let controller: Option<Retained<AnyObject>> = msg_send![&*window, rootViewController];
-        let mut controller =
-            controller.ok_or_else(|| io::Error::other("Không tìm thấy màn hình Sora"))?;
-        while let Some(presented) = {
-            let presented: Option<Retained<AnyObject>> =
-                msg_send![&*controller, presentedViewController];
-            presented
-        } {
-            controller = presented;
-        }
-        let safari = objc2::runtime::AnyClass::get(c"SFSafariViewController")
-            .ok_or_else(|| io::Error::other("Thiết bị không hỗ trợ trình phát Safari"))?;
-        let allocated: objc2::rc::Allocated<AnyObject> = msg_send![safari, alloc];
-        let browser: Retained<AnyObject> = msg_send![allocated, initWithURL: &*url];
-        let _: () = msg_send![&*controller, presentViewController: &*browser, animated: Bool::YES,
-            completion: std::ptr::null::<core::ffi::c_void>()];
-    }
-    Ok(())
 }
 
 #[cfg(target_os = "android")]
