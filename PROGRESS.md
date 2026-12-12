@@ -2,6 +2,11 @@
 
 - **Thời gian hoàn thành**: `2026-12-10 03:58 (+07:00)`
 
+### Hiển thị sớm kết quả YouTube đã xác nhận là nhạc (`2026-12-12 14:02 (+07:00)`)
+
+- Search hiển thị các kết quả đã xác nhận theo thứ tự YouTube và nối thêm phần còn lại vào cùng danh sách. Hai lượt đo “Adele Hello” trên cùng giả lập Orca cho kết quả đầu tiên lần lượt sau 7,9 giây trên bản trước và 4,7 giây trên bản mới.
+- Trên APK mới đã xác nhận truy vấn video hướng dẫn lập trình trả danh sách trống và MV Adele phát âm thanh 48 kHz trong trình phát nhúng. Đã kiểm tra chữ ký APK, căn chỉnh và 12 kiểm thử lõi Rust.
+
 ### Trình phát YouTube trong Sora trên iPhone
 
 - Trình phát trên iPhone mở video đã chọn bằng iframe YouTube trong WKWebView, có nút Quay lại để trở về đúng kết quả tìm kiếm. Mã điều khiển của iOS đã qua kiểm tra biên dịch cho ARM64. Đã thêm kiểm tra màn Thư viện và luồng quay lại vào XCTest.

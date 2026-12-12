@@ -4,7 +4,7 @@ use sora_mobile_core::queue::Track;
 use std::{
     collections::{HashMap, HashSet},
     io::{self, BufRead, BufReader, Read},
-    sync::{LazyLock, Mutex},
+    sync::{LazyLock, Mutex, mpsc},
     time::Duration,
 };
 use url::Url;
@@ -111,7 +111,11 @@ fn open_android(id: &str, title: &str) -> jni::errors::Result<()> {
     result
 }
 
-pub fn search(query: &str, scope: SearchScope) -> Result<Vec<Song>, Box<dyn std::error::Error>> {
+pub fn search(
+    query: &str,
+    scope: SearchScope,
+    preview: impl FnOnce(Vec<Song>),
+) -> Result<Vec<Song>, Box<dyn std::error::Error>> {
     if scope == SearchScope::Local || query.trim().is_empty() {
         return Ok(Vec::new());
     }
@@ -151,7 +155,7 @@ pub fn search(query: &str, scope: SearchScope) -> Result<Vec<Song>, Box<dyn std:
         .ok_or_else(|| io::Error::other("Nguồn tìm kiếm trả dữ liệu chưa hỗ trợ"))?;
     let songs = parse_results(contents, scope);
     Ok(if scope == SearchScope::Videos {
-        only_music_videos(songs)
+        only_music_videos(songs, preview)
     } else {
         songs
     })
@@ -161,31 +165,45 @@ pub fn is_watch_link(query: &str) -> bool {
     link_id(query).is_some()
 }
 
-fn only_music_videos(mut candidates: Vec<Song>) -> Vec<Song> {
+fn only_music_videos(mut candidates: Vec<Song>, preview: impl FnOnce(Vec<Song>)) -> Vec<Song> {
     candidates.truncate(24);
-    let keep = std::thread::scope(|scope| {
+    std::thread::scope(|scope| {
         let count = candidates.len();
-        let candidates = &candidates;
-        let checks = (0..count.min(8))
-            .map(|worker| {
-                scope.spawn(move || {
-                    (worker..count)
-                        .step_by(8)
-                        .filter(|&index| music_category(&candidates[index].track.id) == Some(true))
-                        .collect::<Vec<_>>()
-                })
-            })
-            .collect::<Vec<_>>();
-        checks
-            .into_iter()
-            .flat_map(|check| check.join().unwrap_or_default())
-            .collect::<HashSet<_>>()
-    });
-    candidates
-        .into_iter()
-        .enumerate()
-        .filter_map(|(index, song)| keep.contains(&index).then_some(song))
-        .collect()
+        let workers = count.min(8);
+        let (send, receive) = mpsc::channel();
+        for worker in 0..workers {
+            let (send, candidates) = (send.clone(), &candidates);
+            scope.spawn(move || {
+                for index in (worker..count).step_by(workers) {
+                    let is_music = music_category(&candidates[index].track.id) == Some(true);
+                    if send.send((index, is_music)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(send);
+        let mut checked = vec![None; count];
+        let mut songs = Vec::new();
+        let mut next = 0;
+        let mut preview = Some(preview);
+        for (index, is_music) in receive {
+            checked[index] = Some(is_music);
+            while let Some(keep) = checked.get(next).copied().flatten() {
+                if keep {
+                    songs.push(candidates[next].clone());
+                }
+                next += 1;
+            }
+            if next < count
+                && !songs.is_empty()
+                && let Some(preview) = preview.take()
+            {
+                preview(songs.clone());
+            }
+        }
+        songs
+    })
 }
 
 fn music_category(id: &str) -> Option<bool> {

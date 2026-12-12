@@ -172,13 +172,15 @@ fn row(track: &Track, download_label: &str, can_download: bool) -> SongRow {
 }
 
 fn update_rows(model: &VecModel<SongRow>, rows: Vec<SongRow>) {
-    if model.row_count() != rows.len() || model.iter().zip(&rows).any(|(old, new)| old.id != new.id)
-    {
+    let previous_count = model.row_count();
+    if previous_count > rows.len() || model.iter().zip(&rows).any(|(old, new)| old.id != new.id) {
         model.set_vec(rows);
         return;
     }
     for (index, row) in rows.into_iter().enumerate() {
-        if model.row_data(index).as_ref() != Some(&row) {
+        if index >= previous_count {
+            model.push(row);
+        } else if model.row_data(index).as_ref() != Some(&row) {
             model.set_row_data(index, row);
         }
     }
@@ -304,6 +306,7 @@ fn search_catalog(
     source: Option<&DesktopSource>,
     query: &str,
     scope: SearchScope,
+    preview: impl FnOnce(Vec<Song>),
 ) -> Result<Vec<Song>, String> {
     if let Some(source) =
         source.filter(|_| scope == SearchScope::Music && !youtube::is_watch_link(query))
@@ -314,14 +317,16 @@ fn search_catalog(
             }
         }
     }
-    let songs = youtube::search(query, scope).map_err(|error| error.to_string())?;
-    Ok(match source {
+    let from_source = |songs: Vec<Song>| match source {
         Some(source) => songs
             .into_iter()
             .filter_map(|song| source.song(song.track))
             .collect(),
         None => songs,
-    })
+    };
+    youtube::search(query, scope, |songs| preview(from_source(songs)))
+        .map(from_source)
+        .map_err(|error| error.to_string())
 }
 
 fn update_catalog_rows(state: &State, songs: &[Song], model: &VecModel<SongRow>) {
@@ -830,7 +835,9 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 move || {
                     let (events, source, query) = (events.clone(), source.clone(), query.clone());
                     std::thread::spawn(move || {
-                        let result = search_catalog(source.as_ref(), &query, scope);
+                        let result = search_catalog(source.as_ref(), &query, scope, |songs| {
+                            let _ = events.send(Event::Search(generation, Ok(songs)));
+                        });
                         let _ = events.send(Event::Search(generation, result));
                     });
                 },
