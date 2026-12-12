@@ -4,6 +4,7 @@
 
 - Tab YouTube Music có bộ lọc Bài hát, Album, Nghệ sĩ và Playlist. Ba bộ lọc bộ sưu tập dùng API của Sora PC. Mở kết quả trong app để phát hoặc tải bài và quay lại đúng truy vấn, đúng bộ lọc. Khi cần kết nối, nút Kết nối PC đưa tới thẳng ô địa chỉ.
 - Đã thử trên Android 15 trong Orca với truy vấn “TV Girl”, mở album “Who Really Cares”, nghệ sĩ và playlist rồi phát “Cigarettes out the Window” trong trình phát Sora. Đã kiểm tra bộ lọc và cuộn ở 329 dp. Tab YouTube trả kết quả nhạc cho “Lovers Rock TV Girl” và trả danh sách trống cho truy vấn hướng dẫn Python.
+- Đã kiểm tra cuộn sâu, mở playlist rồi quay lại. Kết quả hiện đúng vị trí cũ, chỉ có một ảnh bìa được tải thêm trong lúc mở playlist. Một lượt cuộn trên giả lập ghi nhận trung vị 16,6 ms giữa các khung hình và khoảng dài nhất 36 ms.
 
 ### Playlist PC và tải theo nhóm (`2026-12-13 00:06 (+07:00)`)
 

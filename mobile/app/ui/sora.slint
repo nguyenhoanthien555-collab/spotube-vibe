@@ -328,6 +328,7 @@ export component SoraWindow inherits Window {
     in-out property <int> search-scope;
     in-out property <int> search-filter;
     property <bool> search-collections: !root.offline && root.search-scope == 0 && root.search-filter > 0;
+    property <length> search-offset;
     in property <string> search-status;
     in-out property <bool> plain-mode;
     property <bool> follow-lyrics: true;
@@ -599,7 +600,7 @@ export component SoraWindow inherits Window {
             if root.page == 1: LineEdit {
                 placeholder-text: "Tên bài, nghệ sĩ hoặc link YouTube";
                 text <=> root.query;
-                edited(value) => { results.content-y = 0px; root.search(value); }
+                edited(value) => { root.search-offset = 0px; results.content-y = 0px; root.search(value); }
                 accepted(value) => { root.search(value); blur.focus(); }
             }
             if root.page == 1: HorizontalLayout {
@@ -609,20 +610,20 @@ export component SoraWindow inherits Window {
                     horizontal-stretch: 1;
                     active: !root.offline && root.search-scope == 0;
                     enabled: !root.offline;
-                    selected => { root.search-scope = 0; results.content-y = 0px; root.search(root.query); }
+                    selected => { root.search-scope = 0; root.search-offset = 0px; results.content-y = 0px; root.search(root.query); }
                 }
                 Chip {
                     label: "YouTube";
                     horizontal-stretch: 1;
                     active: !root.offline && root.search-scope == 1;
                     enabled: !root.offline;
-                    selected => { root.search-scope = 1; results.content-y = 0px; root.search(root.query); }
+                    selected => { root.search-scope = 1; root.search-offset = 0px; results.content-y = 0px; root.search(root.query); }
                 }
                 Chip {
                     label: "Trong Sora";
                     horizontal-stretch: 1;
                     active: root.offline || root.search-scope == 2;
-                    selected => { root.search-scope = 2; results.content-y = 0px; root.search(root.query); }
+                    selected => { root.search-scope = 2; root.search-offset = 0px; results.content-y = 0px; root.search(root.query); }
                 }
             }
             if root.page == 1 && root.search-scope == 0 && !root.offline: HorizontalLayout {
@@ -631,7 +632,7 @@ export component SoraWindow inherits Window {
                     label: label;
                     horizontal-stretch: 1;
                     active: root.search-filter == index;
-                    selected => { root.search-filter = index; results.content-y = 0px; root.search(root.query); }
+                    selected => { root.search-filter = index; root.search-offset = 0px; results.content-y = 0px; root.search(root.query); }
                 }
             }
             if root.page == 1 && root.search-status != "": Text {
@@ -650,12 +651,17 @@ export component SoraWindow inherits Window {
             }
             results := ListView {
                 vertical-stretch: 1;
+                content-y: root.page == 1 ? root.search-offset : 0px;
                 for item[i] in (root.page == 2 ? root.downloaded : root.songs): TrackRow {
                     song: item;
                     collection: root.page == 1 && root.search-collections;
                     play => {
                         if root.page == 2 { root.play-download(i); }
-                        else if root.search-collections { blur.focus(); root.open-search-collection(item.id); }
+                        else if root.search-collections {
+                            root.search-offset = results.content-y;
+                            blur.focus();
+                            root.open-search-collection(item.id);
+                        }
                         else { blur.focus(); root.play-catalog(i); }
                     }
                     enqueue => { root.enqueue(i, root.page == 2); }
