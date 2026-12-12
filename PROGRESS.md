@@ -2,6 +2,12 @@
 
 - **Thời gian hoàn thành**: `2026-12-10 03:58 (+07:00)`
 
+### Đăng nhập Google trên Sora Mobile
+
+- Settings kiểm tra được phiên YouTube Music của Sora PC. Với máy chủ đã bật Google OAuth, Sora Mobile mở màn cấp quyền của Google rồi trở về app để xác nhận; có mã xác nhận dự phòng. Có thể đổi tài khoản và đăng xuất. Google OAuth cấp quyền đọc Playlists và Liked Songs theo tài khoản. Thư viện Albums và Artists của YouTube Music dùng phiên Sora PC như trước.
+- Máy chủ Sora cần một OAuth client loại **Web application**, YouTube Data API v3 và URL callback HTTPS đã đăng ký. Cấu hình môi trường `SORA_GOOGLE_CLIENT_ID`, `SORA_GOOGLE_CLIENT_SECRET` và `SORA_GOOGLE_REDIRECT_URI`. URL callback kết thúc bằng `/api/mobile/google/callback`, ví dụ `https://sora.example/api/mobile/google/callback`. Giữ dữ liệu phiên trong thư mục `data/` của dịch vụ, ngoài repo, và cấu hình proxy để bảo vệ dịch vụ Sora. [Cấu hình OAuth của Google](https://developers.google.com/identity/protocols/oauth2/web-server)
+- Kiểm thử máy chủ dùng phản hồi Google mô phỏng để xác minh PKCE, mã dùng một lần, phiên gắn đúng điện thoại, lọc nhạc trong Liked Songs và đăng xuất. APK Android đã qua luồng mở trình duyệt hệ thống, bấm Quay lại Sora, giữ phiên sau khi mở lại, mở playlist Google cùng playlist cục bộ PC, lọc nội dung Đã thích và đăng xuất trong Orca. Đã kiểm tra biên dịch phần trình duyệt xác thực iOS ARM64. Chưa có thông tin OAuth của dự án để xác nhận với tài khoản Google thật.
+
 ### Đối chiếu Sora Mobile với Sora PC (`2026-12-12`)
 
 | Hạng mục | Kết quả trên mobile |

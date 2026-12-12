@@ -23,6 +23,9 @@ targets:
         CFBundleDisplayName: Sora
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleURLTypes:
+          - CFBundleURLName: app.soravibe.mobile.google-return
+            CFBundleURLSchemes: [app.soravibe.mobile]
         UILaunchScreen: {}
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false

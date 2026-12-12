@@ -19,6 +19,7 @@ from .app_state import AppState, extract_local_cover
 from .audio_engine import MIME_MAP, AudioEngine
 from .discord_rpc import DiscordRPCService
 from .lyrics_service import LyricsService
+from .mobile_google import router as mobile_google_router
 from .spotube_sync import clear_ytmusic_cookies, save_ytmusic_cookies
 from .stats_service import StatsService
 from .updater import apply_update, check_for_updates, get_local_info
@@ -33,6 +34,7 @@ CACHE_DIR = DATA_DIR / "music_cache"
 DOWNLOADS_DIR = Path.home() / "Music" / "Sora"
 
 app = FastAPI(title="Sora Backend")
+app.include_router(mobile_google_router)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -46,6 +48,8 @@ async def _no_stale_static_cache(request: Request, call_next):
     response = await call_next(request)
     if request.url.path.startswith("/static/"):
         response.headers["Cache-Control"] = "no-cache, must-revalidate"
+    elif request.url.path.startswith("/api/mobile/google/"):
+        response.headers["Cache-Control"] = "no-store"
     return response
 
 

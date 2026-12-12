@@ -92,6 +92,8 @@ pub struct Collection {
 struct CollectionsResponse {
     #[serde(default)]
     items: Vec<Collection>,
+    #[serde(default, rename = "localItems")]
+    local_items: Vec<Collection>,
     authenticated: bool,
     error: Option<String>,
 }
@@ -142,7 +144,7 @@ impl DesktopSource {
         self.0.as_str()
     }
 
-    fn endpoint(&self, path: &str) -> Url {
+    pub(crate) fn endpoint(&self, path: &str) -> Url {
         self.0.join(path).expect("relative Sora endpoint")
     }
 
@@ -240,6 +242,15 @@ impl DesktopSource {
                 .collect(),
             response.authenticated,
         ))
+    }
+
+    pub fn local_playlists(&self) -> Result<Vec<Collection>, Box<dyn std::error::Error>> {
+        let response: CollectionsResponse = self.get(self.endpoint("api/library/playlists"))?;
+        Ok(response
+            .local_items
+            .into_iter()
+            .filter(|item| valid_collection_id(&item.id))
+            .collect())
     }
 
     fn get<T: serde::de::DeserializeOwned>(

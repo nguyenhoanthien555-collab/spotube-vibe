@@ -327,6 +327,19 @@ fn watch_url(id: &str, scope: SearchScope) -> Url {
     url
 }
 
+pub(crate) fn library_music(mut track: Track) -> Option<Song> {
+    if !valid_id(&track.id) || track.title.is_empty() {
+        return None;
+    }
+    track.source = "youtube-web".into();
+    Some(Song {
+        stream_url: watch_url(&track.id, SearchScope::Videos),
+        track,
+        download_url: None,
+        format: None,
+    })
+}
+
 fn external_song(
     id: &str,
     title: &str,

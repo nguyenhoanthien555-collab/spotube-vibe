@@ -1,10 +1,14 @@
 mod catalog;
 mod desktop;
+mod google_account;
 mod player;
 mod youtube;
 
 use catalog::Song;
 use desktop::{Collection, DesktopSource, LibraryContent, LibraryKind};
+#[cfg(any(target_os = "android", target_os = "ios"))]
+use google_account::BrowserReturn;
+use google_account::{AccountStatus, GoogleClient, GoogleFlow, GoogleSession};
 use player::{Command, Media, Update};
 use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 use sora_mobile_core::{
@@ -28,6 +32,10 @@ slint::include_modules!();
 struct State {
     catalog: Vec<Song>,
     desktop: Option<DesktopSource>,
+    google: Option<GoogleSession>,
+    google_path: PathBuf,
+    google_flow: Option<String>,
+    google_generation: u64,
     desktop_home: Vec<Song>,
     visible: Vec<Song>,
     library_songs: Vec<Song>,
@@ -62,6 +70,13 @@ struct State {
 }
 
 impl State {
+    fn google_account(&self) -> Option<&GoogleSession> {
+        let source = self.desktop.as_ref()?;
+        self.google
+            .as_ref()
+            .filter(|account| account.for_source(source))
+    }
+
     fn home(&self) -> &[Song] {
         if self.desktop_home.is_empty() {
             &self.catalog
@@ -155,8 +170,47 @@ enum Event {
     DesktopHome(u64, Option<DesktopSource>, Result<Vec<Song>, String>),
     Search(u64, Result<Vec<Song>, String>),
     Library(u64, Result<LibraryContent, String>),
+    Google(u64, AccountUpdate),
     DownloadFinished(String, Result<(), String>),
     Cover(u64, String, Option<image::RgbaImage>),
+}
+
+enum AccountUpdate {
+    Status(AccountStatus),
+    Start(Result<GoogleFlow, ureq::Error>),
+    Claim(Result<GoogleSession, ureq::Error>),
+    Logout(Result<(), ureq::Error>),
+}
+
+fn refresh_account(ui: &SoraWindow, state: &mut State, sender: &mpsc::Sender<Event>) {
+    if state.settings.offline || state.google_flow.is_some() {
+        return;
+    }
+    let Some(source) = state.desktop.clone() else {
+        return;
+    };
+    state.google_generation += 1;
+    let generation = state.google_generation;
+    let account = state.google_account().cloned();
+    let sender = sender.clone();
+    ui.set_account_busy(true);
+    std::thread::spawn(move || {
+        let status = GoogleClient::new(source).status(account.as_ref());
+        let _ = sender.send(Event::Google(generation, AccountUpdate::Status(status)));
+    });
+}
+
+fn store_google_account(ui: &SoraWindow, state: &mut State, account: Option<GoogleSession>) {
+    if GoogleSession::save(&state.google_path, account.as_ref()).is_err() {
+        ui.set_account_notice("Không lưu được phiên Google trên thiết bị.".into());
+    }
+    state.google = account;
+    ui.set_google_name(
+        state
+            .google_account()
+            .map_or("", |account| &account.name)
+            .into(),
+    );
 }
 
 fn row(track: &Track, download_label: &str, can_download: bool) -> SongRow {
@@ -392,10 +446,21 @@ fn fetch_library(ui: &SoraWindow, state: &mut State, sender: &mpsc::Sender<Event
     ui.set_library_status("Đang tải thư viện…".into());
     ui.set_library_loading(true);
     let sender = sender.clone();
+    let google = state.google_account().cloned();
     std::thread::spawn(move || {
-        let result = source
-            .library(kind, id.as_deref())
-            .map_err(|error| error.to_string());
+        let google_id = id
+            .as_deref()
+            .and_then(|value| value.strip_prefix("google:"));
+        let result = match (google, kind, id.is_none(), google_id) {
+            (Some(account), LibraryKind::Playlists, true, _)
+            | (Some(account), LibraryKind::Liked, _, _)
+            | (Some(account), LibraryKind::Playlists, false, Some(_)) => GoogleClient::new(source)
+                .library(&account, kind, google_id)
+                .map_err(|error| error.to_string()),
+            _ => source
+                .library(kind, id.as_deref())
+                .map_err(|error| error.to_string()),
+        };
         let _ = sender.send(Event::Library(generation, result));
     });
 }
@@ -562,6 +627,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         Queue::default()
     });
     let settings_path = data_directory.join("settings.json");
+    let google_path = data_directory.join("google_session.json");
     let settings = Settings::read(&settings_path).unwrap_or_else(|error| {
         ui.set_status(format!("Không đọc được cài đặt: {error}").into());
         Settings::default()
@@ -584,6 +650,8 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         queue_path,
         settings,
         settings_path,
+        google: GoogleSession::read(&google_path).unwrap_or_default(),
+        google_path,
         ..State::default()
     }));
     let (events, updates) = mpsc::channel();
@@ -692,6 +760,14 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             let mut state = state.borrow_mut();
             state.settings.offline = !state.settings.offline;
             ui.set_offline(state.settings.offline);
+            if state.settings.offline {
+                state.google_generation += 1;
+                state.google_flow = None;
+                ui.set_google_confirming(false);
+                ui.set_account_busy(false);
+            } else {
+                refresh_account(&ui, &mut state, &events);
+            }
             if state.settings.offline && state.streaming && state.loaded {
                 state.playback_generation += 1;
                 state.loaded = false;
@@ -842,6 +918,107 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     });
                 },
             );
+        });
+    }
+    {
+        let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
+        ui.on_refresh_account(move || {
+            if let Some(ui) = weak.upgrade() {
+                refresh_account(&ui, &mut state.borrow_mut(), &events);
+            }
+        });
+    }
+    {
+        let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
+        ui.on_google_sign_in(move || {
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            let mut state = state.borrow_mut();
+            let Some(source) = state.desktop.clone() else {
+                return;
+            };
+            if state.settings.offline || ui.get_account_busy() || !ui.get_google_available() {
+                return;
+            }
+            state.google_generation += 1;
+            let (generation, sender) = (state.google_generation, events.clone());
+            ui.set_account_busy(true);
+            ui.set_account_notice("".into());
+            std::thread::spawn(move || {
+                let result = GoogleClient::new(source).start();
+                let _ = sender.send(Event::Google(generation, AccountUpdate::Start(result)));
+            });
+        });
+    }
+    {
+        let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
+        ui.on_google_confirm(move |code| {
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            let mut state = state.borrow_mut();
+            let (Some(source), Some(flow)) = (state.desktop.clone(), state.google_flow.clone())
+            else {
+                return;
+            };
+            if state.settings.offline || ui.get_account_busy() {
+                return;
+            }
+            let code = code.trim().to_owned();
+            if code.len() != 12 || !code.bytes().all(|b| b.is_ascii_hexdigit()) {
+                ui.set_account_notice("Nhập đủ 12 ký tự trong mã Google.".into());
+                return;
+            }
+            state.google_generation += 1;
+            let (generation, sender) = (state.google_generation, events.clone());
+            ui.set_account_busy(true);
+            ui.set_account_notice("".into());
+            std::thread::spawn(move || {
+                let client = GoogleClient::new(source);
+                let result = client.claim(flow, code);
+                let _ = sender.send(Event::Google(generation, AccountUpdate::Claim(result)));
+            });
+        });
+    }
+    {
+        let (state, weak) = (state.clone(), ui.as_weak());
+        ui.on_google_cancel(move || {
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            let mut state = state.borrow_mut();
+            state.google_generation += 1;
+            state.google_flow = None;
+            ui.set_google_confirming(false);
+            ui.set_google_code("".into());
+            ui.set_account_notice("".into());
+            ui.set_account_busy(false);
+        });
+    }
+    {
+        let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
+        ui.on_google_logout(move || {
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            let mut state = state.borrow_mut();
+            let (Some(source), Some(account)) =
+                (state.desktop.clone(), state.google_account().cloned())
+            else {
+                return;
+            };
+            if state.settings.offline || ui.get_account_busy() {
+                return;
+            }
+            state.google_generation += 1;
+            let (generation, sender) = (state.google_generation, events.clone());
+            ui.set_account_busy(true);
+            ui.set_account_notice("".into());
+            std::thread::spawn(move || {
+                let result = GoogleClient::new(source).logout(&account);
+                let _ = sender.send(Event::Google(generation, AccountUpdate::Logout(result)));
+            });
         });
     }
     {
@@ -1173,6 +1350,19 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         let Some(ui) = weak.upgrade() else {
             return;
         };
+        if ui.get_google_confirming() && !ui.get_account_busy()
+            && let Some(result) = google_account::take_browser_return()
+        {
+            match result {
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                BrowserReturn::Code(code) => {
+                    ui.set_google_code(code.as_str().into());
+                    ui.invoke_google_confirm(code.into());
+                }
+                #[cfg(target_os = "ios")]
+                BrowserReturn::Cancelled => ui.invoke_google_cancel(),
+            }
+        }
         let mut state = state.borrow_mut();
         let mut catalog_changed = false;
         let cover = state.queue.current().map_or("", |track| &track.thumbnail);
@@ -1229,6 +1419,16 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     match result {
                         Ok(songs) => {
                             state.desktop = source;
+                            state.google_generation += 1;
+                            state.google_flow = None;
+                            ui.set_google_confirming(false);
+                            ui.set_google_code("".into());
+                            ui.set_google_available(false);
+                            ui.set_pc_authenticated(false);
+                            ui.set_account_busy(false);
+                            ui.set_account_notice("".into());
+                            ui.set_google_name(state.google_account().map_or("", |account| &account.name).into());
+                            refresh_account(&ui, &mut state, &cover_events);
                             state.library_generation += 1;
                             state.library_songs.clear();
                             state.library_collections.clear();
@@ -1269,6 +1469,76 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 Event::DesktopHome(..) => {}
+                Event::Google(generation, update) if generation == state.google_generation => {
+                    ui.set_account_busy(false);
+                    let mut library_changed = false;
+                    match update {
+                        AccountUpdate::Status(status) => {
+                            ui.set_google_available(status.available);
+                            ui.set_pc_authenticated(status.pc_authenticated);
+                            match status.account {
+                                Some(Ok(name)) => ui.set_google_name(name.into()),
+                                Some(Err(ureq::Error::StatusCode(401))) => {
+                                    store_google_account(&ui, &mut state, None);
+                                    ui.set_account_notice("Phiên Google đã hết hạn. Đăng nhập lại để mở thư viện.".into());
+                                    library_changed = true;
+                                }
+                                _ => {}
+                            }
+                        }
+                        AccountUpdate::Start(Ok(flow)) if google_account::valid_login_url(&flow.authorization_url) => {
+                            if google_account::open_browser(&flow.authorization_url).is_ok() {
+                                state.google_flow = Some(flow.flow);
+                                ui.set_google_confirming(true);
+                                ui.set_google_code("".into());
+                            } else {
+                                ui.set_account_notice("Không mở được trình duyệt để đăng nhập Google.".into());
+                            }
+                        }
+                        AccountUpdate::Start(_) => {
+                            ui.set_account_notice("Không bắt đầu được đăng nhập Google. Kiểm tra cấu hình máy chủ Sora.".into());
+                        }
+                        AccountUpdate::Claim(Ok(account)) => {
+                            state.google_flow = None;
+                            ui.set_google_confirming(false);
+                            ui.set_google_code("".into());
+                            let old = state.google_account().cloned();
+                            store_google_account(&ui, &mut state, Some(account));
+                            if let (Some(old), Some(source)) = (old, state.desktop.clone()) {
+                                std::thread::spawn(move || {
+                                    let _ = GoogleClient::new(source).logout(&old);
+                                });
+                            }
+                            library_changed = true;
+                        }
+                        AccountUpdate::Claim(Err(ureq::Error::StatusCode(400))) => {
+                            ui.set_account_notice("Mã xác nhận chưa đúng hoặc đã hết hạn.".into());
+                        }
+                        AccountUpdate::Claim(Err(_)) => {
+                            ui.set_account_notice("Không xác nhận được với máy chủ Sora. Thử lại khi có mạng.".into());
+                        }
+                        AccountUpdate::Logout(Ok(())) => {
+                            store_google_account(&ui, &mut state, None);
+                            library_changed = true;
+                        }
+                        AccountUpdate::Logout(Err(_)) => {
+                            ui.set_account_notice("Không kết nối được để đăng xuất. Thử lại khi có mạng.".into());
+                        }
+                    }
+                    if library_changed
+                        && (matches!(ui.get_page(), 7 | 8)
+                            || (ui.get_page() == 3 && matches!(ui.get_settings_return_page(), 7 | 8)))
+                    {
+                        if state.library_id.take().is_some() {
+                            ui.set_page(7);
+                            if let Some(kind) = state.library_kind {
+                                ui.set_library_title(kind.title().into());
+                            }
+                        }
+                        fetch_library(&ui, &mut state, &cover_events);
+                    }
+                }
+                Event::Google(..) => {}
                 Event::Search(generation, result)
                     if generation == state.search_generation && !state.settings.offline =>
                 {

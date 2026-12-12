@@ -263,6 +263,13 @@ export component SoraWindow inherits Window {
     in-out property <string> desktop-url;
     in property <bool> desktop-connected;
     in property <string> desktop-status;
+    in property <bool> google-available;
+    in property <bool> google-confirming;
+    in property <bool> pc-authenticated;
+    in property <bool> account-busy;
+    in property <string> google-name;
+    in property <string> account-notice;
+    in-out property <string> google-code;
     in-out property <string> query;
     in-out property <int> search-scope;
     in property <string> search-status;
@@ -279,6 +286,11 @@ export component SoraWindow inherits Window {
     property <bool> keyboard-open: root.virtual-keyboard-size.height > 0px;
     callback connect(string);
     callback connect-desktop(string);
+    callback refresh-account();
+    callback google-sign-in();
+    callback google-confirm(string);
+    callback google-cancel();
+    callback google-logout();
     callback search(string);
     callback open-library(int);
     callback open-collection(string);
@@ -348,6 +360,13 @@ export component SoraWindow inherits Window {
             desktop-url <=> root.desktop-url;
             desktop-connected: root.desktop-connected;
             desktop-status: root.desktop-status;
+            google-available: root.google-available;
+            google-confirming: root.google-confirming;
+            google-code <=> root.google-code;
+            google-name: root.google-name;
+            pc-authenticated: root.pc-authenticated;
+            account-busy: root.account-busy;
+            account-notice: root.account-notice;
             volume <=> root.volume;
             speed: root.speed;
             offline: root.offline;
@@ -357,6 +376,11 @@ export component SoraWindow inherits Window {
             version: root.version;
             connect(url) => { root.connect(url); }
             connect-desktop(url) => { root.connect-desktop(url); }
+            refresh-account => { root.refresh-account(); }
+            google-sign-in => { root.google-sign-in(); }
+            google-confirm(code) => { root.google-confirm(code); }
+            google-cancel => { root.google-cancel(); }
+            google-logout => { root.google-logout(); }
             change-volume(value) => { root.change-volume(value); }
             commit-volume => { root.commit-volume(); }
             change-speed(value) => { root.change-speed(value); }

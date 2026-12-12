@@ -27,6 +27,13 @@ export component SettingsPage inherits VerticalLayout {
     in-out property <string> desktop-url;
     in property <bool> desktop-connected;
     in property <string> desktop-status;
+    in property <bool> google-available;
+    in property <bool> google-confirming;
+    in property <bool> pc-authenticated;
+    in property <bool> account-busy;
+    in property <string> google-name;
+    in property <string> account-notice;
+    in-out property <string> google-code;
     in-out property <float> volume;
     in property <int> speed;
     in property <bool> offline;
@@ -36,6 +43,11 @@ export component SettingsPage inherits VerticalLayout {
     in property <string> version;
     callback connect(string);
     callback connect-desktop(string);
+    callback refresh-account();
+    callback google-sign-in();
+    callback google-confirm(string);
+    callback google-cancel();
+    callback google-logout();
     callback change-volume(float);
     callback commit-volume();
     callback change-speed(int);
@@ -46,7 +58,10 @@ export component SettingsPage inherits VerticalLayout {
     callback clear-covers();
 
     spacing: 10px;
-    Text { text: "Settings"; color: Theme.current.text; font-size: 29px; font-weight: 800; }
+    Text {
+        text: "Settings"; color: Theme.current.text; font-size: 29px; font-weight: 800;
+        dismiss-keyboard := FocusScope { width: 0px; height: 0px; }
+    }
     ScrollView {
         vertical-stretch: 1;
         VerticalLayout {
@@ -116,7 +131,49 @@ export component SettingsPage inherits VerticalLayout {
             }
             SettingCard {
                 heading: "Tài khoản YouTube Music";
-                SettingDescription { text: "Đồng bộ tài khoản và thư viện hiện có trên Sora PC."; }
+                if !root.google-confirming: SettingDescription {
+                    text: !root.google-name.is-empty ? "Google · " + root.google-name
+                        : root.pc-authenticated ? "Đang dùng thư viện của tài khoản đã đăng nhập trên Sora PC."
+                        : root.desktop-connected ? "Chưa đăng nhập Google."
+                        : "Kết nối máy chủ Sora để mở thư viện Google.";
+                }
+                if root.google-available && !root.google-confirming: Chip {
+                    label: root.google-name.is-empty ? "Đăng nhập Google" : "Đổi tài khoản Google";
+                    enabled: !root.account-busy && !root.offline;
+                    selected => { dismiss-keyboard.focus(); root.google-sign-in(); }
+                }
+                if root.google-confirming: SettingDescription {
+                    text: "Hoàn tất cấp quyền và chọn Quay lại Sora. Nếu app chưa nhận, nhập mã từ trình duyệt.";
+                }
+                if root.google-confirming: LineEdit {
+                    placeholder-text: "Mã xác nhận Google";
+                    text <=> root.google-code;
+                    accepted => { dismiss-keyboard.focus(); root.google-confirm(root.google-code); }
+                }
+                if root.google-confirming: HorizontalLayout {
+                    spacing: 8px;
+                    Chip {
+                        label: "Xác nhận";
+                        enabled: root.google-code != "" && !root.account-busy && !root.offline;
+                        selected => { dismiss-keyboard.focus(); root.google-confirm(root.google-code); }
+                    }
+                    Chip { label: "Hủy"; enabled: !root.account-busy; selected => { root.google-cancel(); } }
+                }
+                if !root.google-name.is-empty && !root.google-confirming: Chip {
+                    label: "Đăng xuất Google";
+                    enabled: !root.account-busy && !root.offline;
+                    selected => { root.google-logout(); }
+                }
+                if root.desktop-connected && !root.google-confirming: Chip {
+                    label: "Cập nhật tài khoản";
+                    enabled: !root.account-busy && !root.offline;
+                    selected => { root.refresh-account(); }
+                }
+                if root.desktop-connected && !root.google-available && !root.account-busy && root.google-name.is-empty: SettingDescription {
+                    text: "Máy chủ chưa bật đăng nhập Google trên điện thoại. Bạn có thể đăng nhập trên Sora PC để mở thư viện.";
+                }
+                if root.account-busy: SettingDescription { text: "Đang kết nối tài khoản…"; }
+                if !root.account-notice.is-empty: SettingDescription { text: root.account-notice; }
             }
             SettingCard {
                 heading: "Nguồn nhạc";
@@ -140,14 +197,19 @@ export component SettingsPage inherits VerticalLayout {
                 LineEdit {
                     placeholder-text: "https://máy-chủ-sora";
                     text <=> root.desktop-url;
-                    accepted => { if !root.desktop-url.is-empty { root.connect-desktop(root.desktop-url); } }
+                    accepted => {
+                        if !root.desktop-url.is-empty {
+                            dismiss-keyboard.focus();
+                            root.connect-desktop(root.desktop-url);
+                        }
+                    }
                 }
                 HorizontalLayout {
                     spacing: 6px;
                     Chip {
                         label: "Kết nối PC";
                         enabled: !root.desktop-url.is-empty;
-                        selected => { root.connect-desktop(root.desktop-url); }
+                        selected => { dismiss-keyboard.focus(); root.connect-desktop(root.desktop-url); }
                     }
                     if !root.desktop-url.is-empty: Chip {
                         label: "Ngắt kết nối";
