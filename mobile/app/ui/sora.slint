@@ -98,6 +98,7 @@ component LyricSegment inherits Rectangle {
 
 component TrackRow inherits Rectangle {
     in property <SongRow> song;
+    in property <bool> collection;
     callback play();
     callback enqueue();
     callback download();
@@ -115,7 +116,7 @@ component TrackRow inherits Rectangle {
             Rectangle {
                 horizontal-stretch: 1;
                 accessible-role: button;
-                accessible-label: (root.song.browser-only ? "Mở " : "Phát ") + root.song.title;
+                accessible-label: (root.song.browser-only || root.collection ? "Mở " : "Phát ") + root.song.title;
                 accessible-action-default => { root.play(); }
                 HorizontalLayout {
                     spacing: 8px;
@@ -140,7 +141,8 @@ component TrackRow inherits Rectangle {
                 accessible-label: "Mở " + root.song.title + " trên YouTube";
                 selected => { root.play(); }
             }
-            if !root.song.browser-only: Chip {
+            if root.collection: Text { text: "›"; color: Theme.current.secondary; font-size: 21px; vertical-alignment: center; }
+            if !root.song.browser-only && !root.collection: Chip {
                 label: "+";
                 accessible-label: "Thêm phát kế tiếp " + root.song.title;
                 selected => { root.enqueue(); }
@@ -233,6 +235,12 @@ export component SoraWindow inherits Window {
     in property <[SongRow]> songs;
     in property <[SongRow]> downloaded;
     in property <[SongRow]> queue-rows;
+    in property <[SongRow]> library-tracks;
+    in property <[SongRow]> library-collections;
+    in property <bool> library-loading;
+    in property <string> library-title;
+    in property <string> library-subtitle;
+    in property <string> library-status;
     in property <int> queue-current: -1;
     in property <bool> shuffle;
     in property <int> repeat;
@@ -267,11 +275,15 @@ export component SoraWindow inherits Window {
     in property <string> saved-storage;
     in property <string> version;
     property <int> return-page: 0;
-    property <int> settings-return-page: 0;
+    out property <int> settings-return-page: 0;
     property <bool> keyboard-open: root.virtual-keyboard-size.height > 0px;
     callback connect(string);
     callback connect-desktop(string);
     callback search(string);
+    callback open-library(int);
+    callback open-collection(string);
+    callback back-from-collection();
+    callback refresh-library();
     callback play-catalog(int);
     callback play-download(int);
     callback download(string);
@@ -315,12 +327,17 @@ export component SoraWindow inherits Window {
 
         HorizontalLayout {
             spacing: 8px;
-            if root.page == 3 || root.page == 5: Chip {
+            if root.page == 3 || root.page >= 5: Chip {
                 label: "‹";
                 accessible-label: "Quay lại";
-                selected => { root.page = root.page == 3 ? root.settings-return-page : root.return-page; }
+                selected => {
+                    if root.page == 8 { root.page = 7; root.back-from-collection(); }
+                    else if root.page == 7 { root.page = 6; }
+                    else if root.page == 6 { root.page = 0; }
+                    else { root.page = root.page == 3 ? root.settings-return-page : root.return-page; }
+                }
             }
-            if root.page != 3 && root.page != 5: Image { source: @image-url("../../../assets/sora.png"); width: 32px; height: 32px; image-fit: contain; }
+            if root.page < 5 && root.page != 3: Image { source: @image-url("../../../assets/sora.png"); width: 32px; height: 32px; image-fit: contain; }
             Text { text: "Sora"; font-family: "Grand Hotel"; font-size: 32px; color: Theme.current.text; horizontal-stretch: 1; vertical-alignment: center; }
             if root.page != 3: TransportAction { icon: @image-url("icons/settings.svg"); description: "Nguồn nhạc"; activated => { root.open-detail(3); } }
         }
@@ -358,6 +375,7 @@ export component SoraWindow inherits Window {
             spacing: 12px;
             HorizontalLayout {
                 Text { text: "Home"; color: Theme.current.text; font-weight: 800; font-size: 29px; horizontal-stretch: 1; }
+                Chip { label: "Thư viện"; selected => { root.page = 6; } }
                 if root.catalog-url != "": Chip { label: "Làm mới"; selected => { root.connect(root.catalog-url); } }
             }
             if root.home-songs.length == 0: Rectangle {
@@ -543,6 +561,57 @@ export component SoraWindow inherits Window {
                             if i > root.queue-current: Chip { label: "×"; width: 34px; accessible-label: "Bỏ khỏi hàng đợi"; selected => { root.queue-edit(i, 0); } }
                         }
                     }
+                }
+            }
+        }
+
+        if root.page == 6: VerticalLayout {
+            vertical-stretch: 1;
+            alignment: start;
+            spacing: 10px;
+            Text { text: "Thư viện"; color: Theme.current.text; font-weight: 800; font-size: 27px; }
+            for entry[index] in ["Playlists", "Liked Songs", "Albums", "Artists"]: Chip {
+                label: entry;
+                selected => { root.page = 7; root.open-library(index); }
+            }
+            Chip { label: "Đã tải"; selected => { root.page = 2; } }
+            Chip { label: "Hàng đợi"; selected => { root.page = 4; } }
+        }
+
+        if root.page == 7 || root.page == 8: VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 10px;
+            Text { text: root.library-title; color: Theme.current.text; font-weight: 800; font-size: 27px; wrap: word-wrap; }
+            if root.library-subtitle != "": Text { text: root.library-subtitle; color: Theme.current.secondary; wrap: word-wrap; }
+            if root.library-status != "": Text { text: root.library-status; color: Theme.current.secondary; wrap: word-wrap; }
+            if !root.desktop-connected && root.library-status != "": Chip {
+                label: "Cài đặt nguồn nhạc";
+                selected => { root.open-detail(3); }
+            }
+            if root.desktop-connected && !root.library-loading && root.library-status != "": Chip {
+                label: root.offline ? "Cài đặt nguồn nhạc" : "Thử lại";
+                selected => { if root.offline { root.open-detail(3); } else { root.refresh-library(); } }
+            }
+            if root.library-tracks.length == 0 && (root.page == 8 || root.library-collections.length == 0) && root.library-status == "" && root.library-subtitle == "": Text {
+                text: "Chưa có nội dung trong mục này";
+                color: Theme.current.secondary;
+                wrap: word-wrap;
+            }
+            if root.page == 7 && root.library-collections.length > 0: ListView {
+                vertical-stretch: 1;
+                for entry in root.library-collections: TrackRow {
+                    song: entry;
+                    collection: true;
+                    play => { root.page = 8; root.open-collection(entry.id); }
+                }
+            }
+            if root.page == 8 || root.library-collections.length == 0: ListView {
+                vertical-stretch: 1;
+                for track[i] in root.library-tracks: TrackRow {
+                    song: track;
+                    play => { root.play-catalog(i); }
+                    enqueue => { root.enqueue(i, false); }
+                    download => { root.download(track.id); }
                 }
             }
         }

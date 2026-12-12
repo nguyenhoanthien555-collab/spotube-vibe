@@ -31,6 +31,89 @@ struct HomeSection {
     items: Vec<TrackItem>,
 }
 
+#[derive(Clone, Copy)]
+pub enum LibraryKind {
+    Playlists,
+    Liked,
+    Albums,
+    Artists,
+}
+
+impl LibraryKind {
+    pub fn from_ui(index: i32) -> Option<Self> {
+        match index {
+            0 => Some(Self::Playlists),
+            1 => Some(Self::Liked),
+            2 => Some(Self::Albums),
+            3 => Some(Self::Artists),
+            _ => None,
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Playlists => "Playlists",
+            Self::Liked => "Liked Songs",
+            Self::Albums => "Albums",
+            Self::Artists => "Artists",
+        }
+    }
+
+    fn list_path(self) -> &'static str {
+        match self {
+            Self::Playlists => "api/library/playlists",
+            Self::Liked => "api/library/liked",
+            Self::Albums => "api/library/albums",
+            Self::Artists => "api/library/artists",
+        }
+    }
+
+    fn detail_path(self) -> Option<&'static str> {
+        match self {
+            Self::Playlists => Some("api/playlist/"),
+            Self::Albums => Some("api/album/"),
+            Self::Artists => Some("api/artist/"),
+            Self::Liked => None,
+        }
+    }
+}
+
+#[derive(Clone, Deserialize)]
+pub struct Collection {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub subtitle: String,
+    #[serde(default)]
+    pub thumbnail: String,
+}
+
+#[derive(Deserialize)]
+struct CollectionsResponse {
+    #[serde(default)]
+    items: Vec<Collection>,
+    authenticated: bool,
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CollectionResponse {
+    title: String,
+    #[serde(default)]
+    subtitle: String,
+    tracks: Vec<Track>,
+    error: Option<String>,
+}
+
+pub enum LibraryContent {
+    Collections(Vec<Collection>, bool),
+    Tracks {
+        title: String,
+        subtitle: String,
+        songs: Vec<Song>,
+    },
+}
+
 impl DesktopSource {
     pub fn parse(address: &str) -> Result<Self, Box<dyn std::error::Error>> {
         let mut url = Url::parse(address.trim())?;
@@ -108,6 +191,57 @@ impl DesktopSource {
             .collect())
     }
 
+    pub fn library(
+        &self,
+        kind: LibraryKind,
+        id: Option<&str>,
+    ) -> Result<LibraryContent, Box<dyn std::error::Error>> {
+        let url = match id {
+            Some(id) => {
+                let path = kind
+                    .detail_path()
+                    .filter(|_| valid_collection_id(id))
+                    .ok_or_else(|| io::Error::other("Mục thư viện không hợp lệ"))?;
+                let mut url = self.endpoint(path);
+                url.path_segments_mut()
+                    .expect("Sora URL path")
+                    .pop_if_empty()
+                    .push(id);
+                url
+            }
+            None => self.endpoint(kind.list_path()),
+        };
+        if id.is_some() || matches!(kind, LibraryKind::Liked) {
+            let response: CollectionResponse = self.get(url)?;
+            if let Some(error) = response.error.filter(|error| !error.is_empty()) {
+                return Err(io::Error::other(error).into());
+            }
+            return Ok(LibraryContent::Tracks {
+                title: response.title,
+                subtitle: response.subtitle,
+                songs: response
+                    .tracks
+                    .into_iter()
+                    .filter_map(|track| self.song(track))
+                    .collect(),
+            });
+        }
+        let response: CollectionsResponse = self.get(url)?;
+        if response.items.is_empty()
+            && let Some(error) = response.error.filter(|error| !error.is_empty())
+        {
+            return Err(io::Error::other(error).into());
+        }
+        Ok(LibraryContent::Collections(
+            response
+                .items
+                .into_iter()
+                .filter(|item| valid_collection_id(&item.id))
+                .collect(),
+            response.authenticated,
+        ))
+    }
+
     fn get<T: serde::de::DeserializeOwned>(
         &self,
         url: Url,
@@ -127,6 +261,14 @@ impl DesktopSource {
             .read_to_vec()?;
         Ok(serde_json::from_slice(&response)?)
     }
+}
+
+fn valid_collection_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 160
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
 fn is_video_id(id: &str) -> bool {

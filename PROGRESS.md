@@ -2,6 +2,12 @@
 
 - **Thời gian hoàn thành**: `2026-12-10 03:58 (+07:00)`
 
+### Thư viện Sora PC trên Android và iOS (`2026-12-12 13:52 (+07:00)`)
+
+- Hub Thư viện mở Playlists, Liked Songs, Albums và Artists từ máy chủ Sora PC đã kết nối. Có lối tắt đến Đã tải và Hàng đợi. Khi kết nối trong Settings rồi quay lại, app tự tải mục thư viện đang mở.
+- Trong Orca, đã mở playlist cục bộ của PC, mở album và nghệ sĩ, cuộn Liked Songs với 300 bài, phát **Sneaky Snitch**, thêm bài vào hàng đợi và xác nhận bài xuất hiện ngay trong Đã tải. APK ARM64/x86-64 đã qua kiểm tra chữ ký và căn chỉnh. Kiểm tra biên dịch app, 12 kiểm thử lõi Rust và 3 kiểm thử luồng âm thanh đều đạt.
+- Thư viện hiện đọc dữ liệu từ PC. Tạo/sửa playlist, nhập tệp nhạc cục bộ và kiểm thử thư viện trên iPhone thật còn mở.
+
 ### Giới hạn Search YouTube ở nội dung nhạc (`2026-12-12 13:40 (+07:00)`)
 
 - Tab YouTube xác minh danh mục Music của từng video, kể cả khi dán liên kết. Đã kiểm tra trong Orca `Adele Hello` trả MV, live và karaoke, còn `rust programming tutorial` và liên kết video Education đều bị loại. Tab YouTube Music giữ kết quả bài hát.
