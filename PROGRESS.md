@@ -2,6 +2,11 @@
 
 - **Thời gian hoàn thành**: `2026-12-10 03:58 (+07:00)`
 
+### Giới hạn Search YouTube ở nội dung nhạc (`2026-12-12 13:40 (+07:00)`)
+
+- Tab YouTube xác minh danh mục Music của từng video, kể cả khi dán liên kết. Đã kiểm tra trong Orca `Adele Hello` trả MV, live và karaoke, còn `rust programming tutorial` và liên kết video Education đều bị loại. Tab YouTube Music giữ kết quả bài hát.
+- Android mở trình phát YouTube nhúng ngay trong Sora. Đã xác nhận `Hello` của Adele phát với luồng âm thanh 48 kHz trong Orca. iOS dùng cửa sổ Safari mở trong app và đã qua kiểm tra biên dịch phần gọi API. Phát YouTube nhúng chưa đưa vào thư viện Offline.
+
 ### Search trực tiếp trên YouTube Music và YouTube (`2026-12-12 13:03 (+07:00)`)
 
 - Android trong Orca đã tìm “Adele Hello” trên YouTube Music và “rust programming tutorial” trên YouTube khi không còn đường nối PC. Đã cuộn danh sách, kiểm tra ảnh bìa và mở được video bằng YouTube. Tìm Trong Sora gồm danh mục đã kết nối và bài tải, còn Offline chỉ tìm bài đã lưu.

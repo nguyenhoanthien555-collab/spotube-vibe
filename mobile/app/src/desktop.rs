@@ -73,8 +73,9 @@ impl DesktopSource {
         })
     }
 
-    pub fn song(&self, track: Track) -> Option<Song> {
+    pub fn song(&self, mut track: Track) -> Option<Song> {
         let stream_url = self.stream_url(&track.id)?;
+        track.source = "sora-pc".into();
         Some(Song {
             track,
             download_url: Some(stream_url.clone()),
@@ -83,15 +84,11 @@ impl DesktopSource {
         })
     }
 
-    pub fn search(
-        &self,
-        query: &str,
-        videos: bool,
-    ) -> Result<Vec<Song>, Box<dyn std::error::Error>> {
+    pub fn search(&self, query: &str) -> Result<Vec<Song>, Box<dyn std::error::Error>> {
         let mut url = self.endpoint("api/search");
         url.query_pairs_mut()
             .append_pair("q", query)
-            .append_pair("filter", if videos { "youtube" } else { "songs" });
+            .append_pair("filter", "songs");
         let response: SearchResponse = self.get(url)?;
         Ok(tracks(response.error, response.items)?
             .into_iter()
@@ -154,10 +151,7 @@ fn tracks(
                 && is_video_id(&item.track.id)
                 && !item.track.title.trim().is_empty()
         })
-        .filter_map(|mut item| {
-            item.track.source = "sora-pc".into();
-            seen.insert(item.track.id.clone()).then_some(item.track)
-        })
+        .filter_map(|item| seen.insert(item.track.id.clone()).then_some(item.track))
         .collect())
 }
 
@@ -182,7 +176,11 @@ mod tests {
         assert_eq!(tracks.len(), 1);
         assert_eq!(tracks[0].title, "Hello");
         assert_eq!(tracks[0].artist, "Adele");
-        assert_eq!(tracks[0].source, "sora-pc");
+        let source = DesktopSource::parse("https://music.example/").unwrap();
+        assert_eq!(
+            source.song(tracks[0].clone()).unwrap().track.source,
+            "sora-pc"
+        );
     }
 
     #[test]

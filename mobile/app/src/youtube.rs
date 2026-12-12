@@ -1,7 +1,12 @@
 use crate::catalog::Song;
 use serde_json::{Value, json};
 use sora_mobile_core::queue::Track;
-use std::{collections::HashSet, io, sync::LazyLock, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    io::{self, BufRead, BufReader, Read},
+    sync::{LazyLock, Mutex},
+    time::Duration,
+};
 use url::Url;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,12 +46,120 @@ pub fn is_external(track: &Track) -> bool {
     matches!(track.source.as_str(), "youtube-music-web" | "youtube-web")
 }
 
+pub fn open(song: &Song) -> io::Result<()> {
+    #[cfg(target_os = "android")]
+    if open_android(&song.track.id, &song.track.title).is_ok() {
+        return Ok(());
+    }
+    #[cfg(target_os = "ios")]
+    if open_ios(song.stream_url.as_str()).is_ok() {
+        return Ok(());
+    }
+    webbrowser::open(song.stream_url.as_str())
+}
+
+#[cfg(target_os = "ios")]
+#[link(name = "SafariServices", kind = "framework")]
+unsafe extern "C" {}
+
+#[cfg(target_os = "ios")]
+fn open_ios(url: &str) -> io::Result<()> {
+    use objc2::{
+        MainThreadMarker, class, msg_send,
+        rc::Retained,
+        runtime::{AnyObject, Bool},
+    };
+    use objc2_foundation::{NSString, NSURL};
+
+    let _main = MainThreadMarker::new()
+        .ok_or_else(|| io::Error::other("Cần mở trình phát trên luồng chính"))?;
+    let url = NSURL::URLWithString(&NSString::from_str(url))
+        .ok_or_else(|| io::Error::other("Địa chỉ YouTube không hợp lệ"))?;
+    // These UIKit and SafariServices selectors use the current application's key window.
+    unsafe {
+        let application: Retained<AnyObject> = msg_send![class!(UIApplication), sharedApplication];
+        let window: Option<Retained<AnyObject>> = msg_send![&*application, keyWindow];
+        let window = window.ok_or_else(|| io::Error::other("Không tìm thấy cửa sổ Sora"))?;
+        let controller: Option<Retained<AnyObject>> = msg_send![&*window, rootViewController];
+        let mut controller =
+            controller.ok_or_else(|| io::Error::other("Không tìm thấy màn hình Sora"))?;
+        while let Some(presented) = {
+            let presented: Option<Retained<AnyObject>> =
+                msg_send![&*controller, presentedViewController];
+            presented
+        } {
+            controller = presented;
+        }
+        let safari = objc2::runtime::AnyClass::get(c"SFSafariViewController")
+            .ok_or_else(|| io::Error::other("Thiết bị không hỗ trợ trình phát Safari"))?;
+        let allocated: objc2::rc::Allocated<AnyObject> = msg_send![safari, alloc];
+        let browser: Retained<AnyObject> = msg_send![allocated, initWithURL: &*url];
+        let _: () = msg_send![&*controller, presentViewController: &*browser, animated: Bool::YES,
+            completion: std::ptr::null::<core::ffi::c_void>()];
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "android")]
+fn open_android(id: &str, title: &str) -> jni::errors::Result<()> {
+    use jni::objects::{JObject, JValue};
+
+    let context = ndk_context::android_context();
+    // android-activity supplies a process-owned JVM and a global Context reference.
+    let vm = unsafe { jni::JavaVM::from_raw(context.vm().cast()) }?;
+    let mut env = vm.attach_current_thread()?;
+    let context = unsafe { JObject::from_raw(context.context().cast()) };
+    let result = (|| {
+        let intent = env.new_object("android/content/Intent", "()V", &[])?;
+        let class = env.new_string("app.soravibe.mobile.YouTubeActivity")?;
+        env.call_method(
+            &intent,
+            "setClassName",
+            "(Landroid/content/Context;Ljava/lang/String;)Landroid/content/Intent;",
+            &[JValue::Object(&context), JValue::Object(&class)],
+        )?;
+        for (key, value) in [("videoId", id), ("title", title)] {
+            let key = env.new_string(key)?;
+            let value = env.new_string(value)?;
+            env.call_method(
+                &intent,
+                "putExtra",
+                "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;",
+                &[JValue::Object(&key), JValue::Object(&value)],
+            )?;
+        }
+        if !env.is_instance_of(&context, "android/app/Activity")? {
+            env.call_method(
+                &intent,
+                "addFlags",
+                "(I)Landroid/content/Intent;",
+                &[JValue::Int(0x10000000)],
+            )?;
+        }
+        env.call_method(
+            &context,
+            "startActivity",
+            "(Landroid/content/Intent;)V",
+            &[JValue::Object(&intent)],
+        )?;
+        Ok(())
+    })();
+    if result.is_err() && env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
+    result
+}
+
 pub fn search(query: &str, scope: SearchScope) -> Result<Vec<Song>, Box<dyn std::error::Error>> {
     if scope == SearchScope::Local || query.trim().is_empty() {
         return Ok(Vec::new());
     }
     if let Some((id, scope)) = link_id(query) {
-        return Ok(vec![link_song(&id, scope)]);
+        return Ok(if music_category(&id) == Some(true) {
+            vec![link_song(&id, scope)]
+        } else {
+            Vec::new()
+        });
     }
     let origin = scope.origin();
     let music = scope == SearchScope::Music;
@@ -75,7 +188,85 @@ pub fn search(query: &str, scope: SearchScope) -> Result<Vec<Song>, Box<dyn std:
     let contents = data
         .get("contents")
         .ok_or_else(|| io::Error::other("Nguồn tìm kiếm trả dữ liệu chưa hỗ trợ"))?;
-    Ok(parse_results(contents, scope))
+    let songs = parse_results(contents, scope);
+    Ok(if scope == SearchScope::Videos {
+        only_music_videos(songs)
+    } else {
+        songs
+    })
+}
+
+pub fn is_watch_link(query: &str) -> bool {
+    link_id(query).is_some()
+}
+
+fn only_music_videos(mut candidates: Vec<Song>) -> Vec<Song> {
+    candidates.truncate(24);
+    let keep = std::thread::scope(|scope| {
+        let count = candidates.len();
+        let candidates = &candidates;
+        let checks = (0..count.min(8))
+            .map(|worker| {
+                scope.spawn(move || {
+                    (worker..count)
+                        .step_by(8)
+                        .filter(|&index| music_category(&candidates[index].track.id) == Some(true))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect::<Vec<_>>();
+        checks
+            .into_iter()
+            .flat_map(|check| check.join().unwrap_or_default())
+            .collect::<HashSet<_>>()
+    });
+    candidates
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, song)| keep.contains(&index).then_some(song))
+        .collect()
+}
+
+fn music_category(id: &str) -> Option<bool> {
+    static CATEGORIES: LazyLock<Mutex<HashMap<String, bool>>> = LazyLock::new(Mutex::default);
+    if let Some(value) = CATEGORIES.lock().ok()?.get(id).copied() {
+        return Some(value);
+    }
+    let mut response = agent()
+        .get(watch_url(id, SearchScope::Videos).as_str())
+        .header("User-Agent", "Mozilla/5.0")
+        .header("Accept-Language", "en-US,en;q=0.9")
+        .call()
+        .ok()?;
+    let category = read_watch_category(BufReader::new(
+        response.body_mut().as_reader().take(1200 * 1024),
+    ))?;
+    let mut cache = CATEGORIES.lock().ok()?;
+    if cache.len() >= 512 {
+        cache.clear();
+    }
+    cache.insert(id.to_owned(), category);
+    Some(category)
+}
+
+fn read_watch_category(mut page: impl BufRead) -> Option<bool> {
+    // Check the watch page's own genre, separate from titles and related-video metadata.
+    const GENRE: &[u8] = b"<meta itemprop=\"genre\" content=\"";
+    let mut tag = Vec::new();
+    loop {
+        tag.clear();
+        if page.read_until(b'>', &mut tag).ok()? == 0 {
+            return None;
+        }
+        if let Some(start) = tag.windows(GENRE.len()).position(|bytes| bytes == GENRE) {
+            let value = &tag[start + GENRE.len()..];
+            let end = value.iter().position(|&byte| byte == b'"')?;
+            return Some(value[..end].eq_ignore_ascii_case(b"Music"));
+        }
+        if tag.ends_with(b"</head>") {
+            return None;
+        }
+    }
 }
 
 fn agent() -> &'static ureq::Agent {
@@ -361,5 +552,20 @@ mod tests {
             Some(("BpPEoZW5IiY".into(), SearchScope::Videos))
         );
         assert!(link_id("https://youtube.com.example.net/watch?v=Ei8UnOPJX7w").is_none());
+    }
+
+    #[test]
+    fn only_accepts_explicit_music_genre_in_watch_metadata() {
+        assert_eq!(
+            read_watch_category(&b"<head><meta itemprop=\"genre\" content=\"Music\"></head>"[..]),
+            Some(true)
+        );
+        assert_eq!(read_watch_category(&b"<head><title>Music tutorial</title><meta itemprop=\"genre\" content=\"Education\"></head>"[..]), Some(false));
+        assert_eq!(
+            read_watch_category(
+                &b"<head></head><body><meta itemprop=\"genre\" content=\"Music\">"[..]
+            ),
+            None
+        );
     }
 }

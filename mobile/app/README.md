@@ -20,7 +20,7 @@ Home có sẵn bốn bản thu đầy đủ của Kevin MacLeod. Các bài phát
 
 Để dùng nguồn riêng, nhập URL HTTPS của danh mục JSON trong **Nguồn nhạc**. Máy chủ cần cung cấp URL phát trực tiếp và có thể cấp riêng URL tải cho các bài cho phép lưu. Khi tải xong, bài xuất hiện trong **Đã tải** trong phiên đang mở. Sora ưu tiên tệp đã lưu mỗi khi mở bài đó.
 
-**Search** tìm được trên **YouTube Music** và **YouTube** qua Internet. Có thể nhập tên bài, tên nghệ sĩ hoặc dán liên kết video. Mục **Trong Sora** tìm các bài cục bộ và danh mục đã kết nối. Kết quả tìm trực tiếp có nút **Mở** để chuyển sang trình phát YouTube.
+**Search** tìm bài hát trên **YouTube Music** và video thuộc danh mục **Music** trên **YouTube**. Có thể nhập tên bài, tên nghệ sĩ hoặc dán liên kết video nhạc. Mục **Trong Sora** tìm các bài cục bộ và danh mục đã kết nối. Nút **Mở** hiển thị trình phát YouTube nhúng trên Android hoặc cửa sổ YouTube trong Safari trên iOS.
 
 Trong **Máy chủ Sora PC**, có thể kết nối địa chỉ HTTPS của một máy chủ Sora có thể truy cập từ điện thoại. Sora dùng `/api/home`, `/api/search` và `/api/stream` để lấy danh mục, tìm kiếm, phát và lưu bài từ nguồn PC.
 

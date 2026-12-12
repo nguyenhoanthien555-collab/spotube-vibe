@@ -288,14 +288,23 @@ fn search_catalog(
     query: &str,
     scope: SearchScope,
 ) -> Result<Vec<Song>, String> {
-    if let Some(source) = source {
-        if let Ok(songs) = source.search(query, scope == SearchScope::Videos) {
+    if let Some(source) =
+        source.filter(|_| scope == SearchScope::Music && !youtube::is_watch_link(query))
+    {
+        if let Ok(songs) = source.search(query) {
             if !songs.is_empty() {
                 return Ok(songs);
             }
         }
     }
-    youtube::search(query, scope).map_err(|error| error.to_string())
+    let songs = youtube::search(query, scope).map_err(|error| error.to_string())?;
+    Ok(match source {
+        Some(source) => songs
+            .into_iter()
+            .filter_map(|song| source.song(song.track))
+            .collect(),
+        None => songs,
+    })
 }
 
 fn update_catalog_rows(state: &State, songs: &[Song], model: &VecModel<SongRow>) {
@@ -773,7 +782,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 return;
             }
             if youtube::is_external(&song.track) && downloads.audio_path(&song.track.id).is_none() {
-                match webbrowser::open(song.stream_url.as_str()) {
+                match youtube::open(song) {
                     Ok(()) if ui.get_playing() => {
                         let _ = controls.send(Command::Toggle);
                     }
