@@ -1,5 +1,10 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Bộ lọc Search của Sora PC trên mobile (`2026-12-13 00:16 (+07:00)`)
+
+- Tab YouTube Music có bộ lọc Bài hát, Album, Nghệ sĩ và Playlist. Ba bộ lọc bộ sưu tập dùng API của Sora PC. Mở kết quả trong app để phát hoặc tải bài và quay lại đúng truy vấn, đúng bộ lọc. Khi cần kết nối, nút Kết nối PC đưa tới thẳng ô địa chỉ.
+- Đã thử trên Android 15 trong Orca với truy vấn “TV Girl”, mở album “Who Really Cares”, nghệ sĩ và playlist rồi phát “Cigarettes out the Window” trong trình phát Sora. Đã kiểm tra bộ lọc và cuộn ở 329 dp. Tab YouTube trả kết quả nhạc cho “Lovers Rock TV Girl” và trả danh sách trống cho truy vấn hướng dẫn Python.
+
 ### Playlist PC và tải theo nhóm (`2026-12-13 00:06 (+07:00)`)
 
 - Hub mở các bài có nguồn trực tuyến trong playlist lưu trên Sora PC qua Wi-Fi. Chi tiết playlist hiển thị số bài có thể phát trên điện thoại.
@@ -30,7 +35,7 @@
 
 | Hạng mục | Kết quả trên mobile |
 | --- | --- |
-| Home và Search | Đã kiểm tra trên Android trong Orca. Home cuộn ngang và dọc. Search giữ truy vấn, có YouTube Music, YouTube chỉ nhạc và tìm trong Sora. Search PC còn chế độ tìm album, nghệ sĩ và playlist theo từ khóa. |
+| Home và Search | Đã kiểm tra trên Android trong Orca. Home cuộn ngang và dọc. Search giữ truy vấn và bộ lọc, có YouTube Music, YouTube chỉ nhạc và tìm trong Sora. Tab YouTube Music tìm được album, nghệ sĩ và playlist từ nguồn Sora PC. |
 | Phát trực tuyến, tải và Offline | Đã kiểm tra phát trong Now Playing bằng nguồn Sora PC và tải sang thư viện trong phiên đang mở. Tệp đã tải phát được khi ngắt mạng và mở lại app. |
 | Thư viện | Đã mở playlist, bài đã thích, album và nghệ sĩ từ PC trong Orca. Đăng nhập Google qua máy chủ có cấu hình OAuth đã được kiểm tra bằng dữ liệu mô phỏng. Đã kiểm tra tải theo nhóm từ playlist PC. Tạo/sửa playlist, thích bài và nhập tệp còn thiếu. |
 | Hàng đợi và lời bài hát | Hàng đợi, trộn bài, lặp và lưu phiên có kiểm thử Rust. Đã kiểm tra lấy lời tự động, hiện dòng đồng bộ, tự cuộn và bấm để tua trên Android trong Orca. Dịch và chỉnh lời còn thiếu. |

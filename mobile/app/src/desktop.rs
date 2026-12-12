@@ -21,6 +21,19 @@ struct SearchResponse {
 }
 
 #[derive(Deserialize)]
+struct CollectionSearchResponse {
+    items: Vec<CollectionItem>,
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CollectionItem {
+    kind: String,
+    #[serde(flatten)]
+    collection: Collection,
+}
+
+#[derive(Deserialize)]
 struct HomeResponse {
     sections: Vec<HomeSection>,
     error: Option<String>,
@@ -46,6 +59,15 @@ impl LibraryKind {
             1 => Some(Self::Liked),
             2 => Some(Self::Albums),
             3 => Some(Self::Artists),
+            _ => None,
+        }
+    }
+
+    pub fn for_search(index: i32) -> Option<Self> {
+        match index {
+            1 => Some(Self::Albums),
+            2 => Some(Self::Artists),
+            3 => Some(Self::Playlists),
             _ => None,
         }
     }
@@ -181,17 +203,43 @@ impl DesktopSource {
     }
 
     pub fn search(&self, query: &str) -> Result<Vec<Song>, Box<dyn std::error::Error>> {
-        let mut url = self.endpoint("api/search");
-        url.query_pairs_mut()
-            .append_pair("q", query)
-            .append_pair("filter", "songs");
-        let response: SearchResponse = self.get(url)?;
+        let response: SearchResponse = self.get(self.search_url(query, "songs"))?;
         Ok(tracks(response.error, response.items)?
             .into_iter()
             .filter_map(|track| self.song(track))
             .collect())
     }
 
+    pub fn search_collections(
+        &self,
+        query: &str,
+        kind: LibraryKind,
+    ) -> Result<Vec<Collection>, Box<dyn std::error::Error>> {
+        let (filter, item_kind) = match kind {
+            LibraryKind::Albums => ("albums", "album"),
+            LibraryKind::Artists => ("artists", "artist"),
+            LibraryKind::Playlists => ("playlists", "playlist"),
+            LibraryKind::Liked => return Err(io::Error::other("Bộ lọc tìm kiếm không hợp lệ").into()),
+        };
+        let response: CollectionSearchResponse = self.get(self.search_url(query, filter))?;
+        if let Some(error) = response.error.filter(|error| !error.is_empty()) {
+            return Err(io::Error::other(error).into());
+        }
+        Ok(response
+            .items
+            .into_iter()
+            .filter(|item| item.kind == item_kind && valid_collection_id(&item.collection.id))
+            .map(|item| item.collection)
+            .collect())
+    }
+
+    fn search_url(&self, query: &str, filter: &str) -> Url {
+        let mut url = self.endpoint("api/search");
+        url.query_pairs_mut()
+            .append_pair("q", query)
+            .append_pair("filter", filter);
+        url
+    }
     pub fn home(&self) -> Result<Vec<Song>, Box<dyn std::error::Error>> {
         let response: HomeResponse = self.get(self.endpoint("api/home"))?;
         let items = response

@@ -41,6 +41,7 @@ struct State {
     pending_external: Option<Track>,
     desktop_home: Vec<Song>,
     visible: Vec<Song>,
+    search_collections: Vec<Collection>,
     library_songs: Vec<Song>,
     library_collections: Vec<Collection>,
     library_kind: Option<LibraryKind>,
@@ -182,12 +183,17 @@ enum Event {
     Catalog(u64, String, Result<Vec<Song>, String>),
     DesktopConnection(u64, Result<Option<DesktopSource>, String>),
     DesktopCatalog(u64, Result<Vec<Song>, String>),
-    Search(u64, Result<Vec<Song>, String>),
+    Search(u64, Result<SearchResults, String>),
     Library(u64, Result<LibraryContent, String>),
     Google(u64, AccountUpdate),
     Lyrics(u64, String, Result<Lyrics, String>),
     DownloadFinished(String, Result<(), String>),
     Cover(u64, String, Option<image::RgbaImage>),
+}
+
+enum SearchResults {
+    Songs(Vec<Song>),
+    Collections(Vec<Collection>),
 }
 
 enum AccountUpdate {
@@ -414,7 +420,11 @@ fn update_catalog_rows(state: &State, songs: &[Song], model: &VecModel<SongRow>)
 
 fn refresh_catalog(ui: &SoraWindow, state: &State) {
     update_catalog_rows(state, state.home(), &state.home_rows);
-    update_catalog_rows(state, &state.visible, &state.search_rows);
+    if state.search_collections.is_empty() {
+        update_catalog_rows(state, &state.visible, &state.search_rows);
+    } else {
+        render_collections(state, &state.search_collections, &state.search_rows);
+    }
     update_catalog_rows(state, &state.library_songs, &state.library_rows);
     render_current_download(ui, state);
     let available = state
@@ -425,9 +435,8 @@ fn refresh_catalog(ui: &SoraWindow, state: &State) {
     ui.set_library_download_count(available as i32);
 }
 
-fn render_collections(state: &State) {
-    let rows = state
-        .library_collections
+fn render_collections(state: &State, collections: &[Collection], model: &VecModel<SongRow>) {
+    let rows = collections
         .iter()
         .map(|entry| {
             let artwork = state.covers.get(&entry.thumbnail);
@@ -441,7 +450,7 @@ fn render_collections(state: &State) {
             }
         })
         .collect();
-    update_rows(&state.collection_rows, rows);
+    update_rows(model, rows);
 }
 
 fn fetch_library(ui: &SoraWindow, state: &mut State, sender: &mpsc::Sender<Event>) {
@@ -454,7 +463,7 @@ fn fetch_library(ui: &SoraWindow, state: &mut State, sender: &mpsc::Sender<Event
     ui.set_library_loading(false);
     if id.is_none() {
         state.library_collections.clear();
-        render_collections(state);
+        render_collections(state, &state.library_collections, &state.collection_rows);
     }
     state.library_rows.set_vec(Vec::new());
     if state.settings.offline {
@@ -994,6 +1003,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             let generation = state.search_generation;
             debounce.stop();
             ui.set_search_status("".into());
+            state.search_collections.clear();
             let scope = SearchScope::from_ui(ui.get_search_scope());
             if state.settings.offline || scope == SearchScope::Local {
                 filter_catalog(&mut state, &query);
@@ -1004,8 +1014,20 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             if query.is_empty() {
                 return;
             }
-            ui.set_search_status(format!("Đang tìm trên {}…", scope.label()).into());
+            if scope == SearchScope::Music && youtube::is_watch_link(&query) {
+                ui.set_search_filter(0);
+            }
+            let kind = if scope == SearchScope::Music {
+                LibraryKind::for_search(ui.get_search_filter())
+            } else {
+                None
+            };
             let source = state.desktop.clone();
+            if kind.is_some() && source.is_none() {
+                ui.set_search_status("Kết nối Sora PC để tìm album, nghệ sĩ và playlist.".into());
+                return;
+            }
+            ui.set_search_status(format!("Đang tìm trên {}…", scope.label()).into());
             let events = events.clone();
             debounce.start(
                 TimerMode::SingleShot,
@@ -1013,9 +1035,20 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 move || {
                     let (events, source, query) = (events.clone(), source.clone(), query.clone());
                     std::thread::spawn(move || {
-                        let result = search_catalog(source.as_ref(), &query, scope, |songs| {
-                            let _ = events.send(Event::Search(generation, Ok(songs)));
-                        });
+                        let result = if let (Some(source), Some(kind)) = (&source, kind) {
+                            source
+                                .search_collections(&query, kind)
+                                .map(SearchResults::Collections)
+                                .map_err(|error| error.to_string())
+                        } else {
+                            search_catalog(source.as_ref(), &query, scope, |songs| {
+                                let _ = events.send(Event::Search(
+                                    generation,
+                                    Ok(SearchResults::Songs(songs)),
+                                ));
+                            })
+                            .map(SearchResults::Songs)
+                        };
                         let _ = events.send(Event::Search(generation, result));
                     });
                 },
@@ -1185,6 +1218,31 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             state.library_kind = Some(kind);
             state.library_id = None;
             ui.set_library_title(kind.title().into());
+            fetch_library(&ui, &mut state, &events);
+        });
+    }
+    {
+        let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
+        ui.on_open_search_collection(move |id| {
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            let mut state = state.borrow_mut();
+            let Some(kind) = LibraryKind::for_search(ui.get_search_filter()) else {
+                return;
+            };
+            let Some(item) = state
+                .search_collections
+                .iter()
+                .find(|entry| entry.id == id.as_str())
+            else {
+                return;
+            };
+            ui.set_library_title(item.title.as_str().into());
+            state.library_kind = Some(kind);
+            state.library_id = Some(id.to_string());
+            ui.set_collection_return_page(1);
+            ui.set_page(8);
             fetch_library(&ui, &mut state, &events);
         });
     }
@@ -1563,7 +1621,11 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                             state.library_generation += 1;
                             state.library_songs.clear();
                             state.library_collections.clear();
-                            render_collections(&state);
+                            render_collections(
+                                &state,
+                                &state.library_collections,
+                                &state.collection_rows,
+                            );
                             if matches!(ui.get_page(), 7 | 8)
                                 || (ui.get_page() == 3
                                     && matches!(ui.get_settings_return_page(), 7 | 8))
@@ -1671,6 +1733,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     if library_changed
                         && (matches!(ui.get_page(), 7 | 8)
                             || (ui.get_page() == 3 && matches!(ui.get_settings_return_page(), 7 | 8)))
+                        && ui.get_collection_return_page() != 1
                     {
                         if state.library_id.take().is_some() {
                             ui.set_page(7);
@@ -1712,7 +1775,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     if generation == state.search_generation && !state.settings.offline =>
                 {
                     match result {
-                        Ok(songs) => {
+                        Ok(SearchResults::Songs(songs)) => {
                             let urls = songs
                                 .iter()
                                 .take(8)
@@ -1720,6 +1783,13 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                             request_covers(&mut state, &cover_events, urls);
                             state.visible = songs;
                             update_catalog_rows(&state, &state.visible, &state.search_rows);
+                            ui.set_search_status("".into());
+                        }
+                        Ok(SearchResults::Collections(items)) => {
+                            let urls = items.iter().take(10).map(|item| item.thumbnail.clone());
+                            request_covers(&mut state, &cover_events, urls);
+                            state.search_collections = items;
+                            render_collections(&state, &state.search_collections, &state.search_rows);
                             ui.set_search_status("".into());
                         }
                         Err(error) => ui.set_search_status(
@@ -1741,7 +1811,11 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                             let urls = items.iter().take(10).map(|item| item.thumbnail.clone());
                             request_covers(&mut state, &cover_events, urls);
                             state.library_collections = items;
-                            render_collections(&state);
+                            render_collections(
+                                &state,
+                                &state.library_collections,
+                                &state.collection_rows,
+                            );
                             if state.library_collections.is_empty() && !authenticated {
                                 "Chưa đăng nhập YouTube Music trên Sora PC".to_owned()
                             } else {
@@ -1829,7 +1903,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         if covers_changed {
             ui.set_cover_count(state.covers.len() as i32);
             update_download_rows(&state);
-            render_collections(&state);
+            render_collections(&state, &state.library_collections, &state.collection_rows);
         }
         if catalog_changed || covers_changed {
             refresh_catalog(&ui, &state);
