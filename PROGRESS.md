@@ -12,7 +12,7 @@
 | Hàng đợi và lời bài hát | Hàng đợi, trộn bài, lặp và lưu phiên có kiểm thử Rust. Lời có sẵn trong danh mục hỗ trợ highlight và bấm để tua. Lấy lời tự động, dịch và chỉnh lời từ nguồn PC còn thiếu. |
 | Settings và hiệu ứng | Settings có 22 preset. Đã kiểm tra đổi theme, âm lượng, tốc độ và Offline. Ảnh nền cá nhân, EQ, crossfade, reverb, visualizer và tải trước theo Deck 2 còn thiếu. |
 | Điểm riêng của PC | Thống kê nghe, khay Windows, Discord RPC và self-updater của bản PC chưa có chức năng tương ứng trên mobile. |
-| Thiết bị và hiệu năng | Đã kiểm tra trên Android 15 x86-64 trong Orca, đo thời gian hiện kết quả đầu của Search và cuộn danh sách hàng trăm bài. Kết quả hiệu năng trên điện thoại thật và phát YouTube từ iPhone thật chưa được xác minh. |
+| Thiết bị và hiệu năng | Đã kiểm tra trên Android 15 x86-64 trong Orca, đo thời gian hiện kết quả đầu của Search và cuộn danh sách hàng trăm bài. Một lượt cuộn Search ghi nhận 51 khoảng khung hình, trung bình 22,9 ms và một khoảng 101 ms. Hiệu năng trên điện thoại thật và phát YouTube từ iPhone thật chưa được xác minh. |
 
 ### Hiển thị sớm kết quả YouTube đã xác nhận là nhạc (`2026-12-12 14:02 (+07:00)`)
 
@@ -21,7 +21,7 @@
 
 ### Trình phát YouTube trong Sora trên iPhone
 
-- Trình phát trên iPhone mở video đã chọn bằng iframe YouTube trong WKWebView, có nút Quay lại để trở về đúng kết quả tìm kiếm. Mã điều khiển của iOS đã qua kiểm tra biên dịch cho ARM64. Đã thêm kiểm tra màn Thư viện và luồng quay lại vào XCTest.
+- Trình phát trên iPhone mở video đã chọn bằng iframe YouTube trong WKWebView, có nút Quay lại để trở về đúng kết quả tìm kiếm. Đã kiểm tra mã điều khiển cho ARM64 và xác nhận gói iPhone chứa trình phát mới. XCTest trên iPhone 16 Simulator đã qua các bước mở Thư viện, quay lại Home, đổi cài đặt, tải bài và mở lại app để phát Offline. [Kết quả iOS](https://github.com/nguyenhoanthien555-collab/spotube-vibe/actions/runs/48944289478)
 
 ### Thư viện Sora PC trên Android và iOS (`2026-12-12 13:52 (+07:00)`)
 
