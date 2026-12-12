@@ -4,7 +4,7 @@
 
 ## Điều hướng
 
-Thanh dưới có **Home**, **Search**, **Đã tải** và **Hàng đợi**. Chạm tên bài ở thanh phát để mở **Now Playing**. Nút quay lại trong **Now Playing** đưa về mục đang mở trước đó. Bánh răng ở góc trên mở **Settings**.
+Thanh dưới có **Home**, **Search**, **Thư viện**, **Đã tải** và **Hàng đợi**. **Thư viện** mở Playlists, Liked Songs, Albums và Artists của Sora PC, cùng các mục trên thiết bị. Chạm tên bài ở thanh phát để mở **Now Playing**. Nút quay lại đưa về mục đang mở trước đó. Bánh răng ở góc trên mở **Settings**.
 
 Trong **Now Playing**, bấm **Tải bài** để lưu bài đang phát nếu nguồn cấp URL tải. Bài sẽ hiện trong **Đã tải** ngay khi lưu xong. **Trộn** và **Lặp** điều khiển cùng một hàng đợi với màn hình **Hàng đợi**.
 
@@ -20,9 +20,9 @@ Home có sẵn bốn bản thu đầy đủ của Kevin MacLeod. Các bài phát
 
 Để dùng nguồn riêng, nhập URL HTTPS của danh mục JSON trong **Nguồn nhạc**. Máy chủ cần cung cấp URL phát trực tiếp và có thể cấp riêng URL tải cho các bài cho phép lưu. Khi tải xong, bài xuất hiện trong **Đã tải** trong phiên đang mở. Sora ưu tiên tệp đã lưu mỗi khi mở bài đó.
 
-**Search** tìm bài hát trên **YouTube Music** và video thuộc danh mục **Music** trên **YouTube**. Có thể nhập tên bài, tên nghệ sĩ hoặc dán liên kết video nhạc. Mục **Trong Sora** tìm các bài cục bộ và danh mục đã kết nối. Nút **Mở** hiển thị trình phát YouTube nhúng trên Android hoặc cửa sổ YouTube trong Safari trên iOS.
+**Search** tìm bài hát trên **YouTube Music** và video thuộc danh mục **Music** trên **YouTube**. Có thể nhập tên bài, tên nghệ sĩ hoặc dán liên kết video nhạc. Mục **Trong Sora** tìm các bài cục bộ và danh mục đã kết nối. Khi chạm một kết quả, Sora dùng nguồn đã kết nối để phát trong **Now Playing**. Nếu chưa có nguồn, nút **Kết nối nguồn** đưa tới ô nhập địa chỉ và Sora tự phát bài đã chọn sau khi kết nối.
 
-Trong **Máy chủ Sora PC**, có thể kết nối địa chỉ HTTPS của một máy chủ Sora có thể truy cập từ điện thoại. Sora dùng `/api/home`, `/api/search` và `/api/stream` để lấy danh mục, tìm kiếm, phát và lưu bài từ nguồn PC.
+Nếu PC và điện thoại cùng Wi-Fi, trên **Sora PC** mở **Settings → Phát trên điện thoại → Bật kết nối**. Sao chép địa chỉ vào **Settings → Máy chủ Sora PC** trên điện thoại. Giữ Sora PC mở trong khi nghe hoặc tải qua mạng. **Tắt kết nối** trên PC vô hiệu hóa địa chỉ cũ. Nếu đã có máy chủ Sora qua HTTPS, có thể dùng địa chỉ đó trong cùng ô. Sora dùng `/api/home`, `/api/search` và `/api/stream` để lấy danh mục, tìm kiếm, phát và lưu bài từ nguồn PC.
 
 Nhạc trong danh mục Sora do Kevin MacLeod sáng tác và phát hành theo giấy phép CC BY 4.0. App phát và tải các tệp gốc của tác giả. [Monkeys Spinning Monkeys](https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1400011) · [Bossa Antigua](https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1700069) · [Carefree](https://www.incompetech.com/music/royalty-free/index.html?isrc=USUAN1400037) · [Casa Bossa Nova](https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1600012) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
 

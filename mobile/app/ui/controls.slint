@@ -5,8 +5,11 @@ export component Chip inherits Rectangle {
     in property <bool> active;
     in property <bool> enabled: true;
     callback selected();
-    min-width: caption.preferred-width + 22px;
-    height: 37px;
+    min-width: 44px;
+    preferred-width: max(44px, caption.preferred-width + 20px);
+    height: 44px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
     border-radius: 8px;
     border-width: 1px;
     border-color: root.active ? Theme.current.strong : Theme.current.border;
@@ -16,7 +19,8 @@ export component Chip inherits Rectangle {
     accessible-enabled: root.enabled;
     accessible-action-default => { if root.enabled { root.selected(); } }
     caption := Text {
-        width: parent.width;
+        x: 5px;
+        width: max(0px, parent.width - 10px);
         height: parent.height;
         text: root.label;
         color: root.enabled ? Theme.current.text : root.active ? Theme.current.secondary : Theme.current.muted;
@@ -24,6 +28,12 @@ export component Chip inherits Rectangle {
         vertical-alignment: center;
         font-size: 12px;
         font-weight: 650;
+        overflow: elide;
     }
-    touch := TouchArea { enabled: root.enabled; clicked => { root.selected(); } }
+    touch := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        enabled: root.enabled;
+        clicked => { root.selected(); }
+    }
 }

@@ -1,7 +1,4 @@
-use crate::{
-    desktop::{Collection, DesktopSource, LibraryContent, LibraryKind},
-    youtube,
-};
+use crate::desktop::{Collection, DesktopSource, LibraryContent, LibraryKind};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
 use sora_mobile_core::queue::Track;
@@ -180,7 +177,7 @@ impl GoogleClient {
                 subtitle: "YouTube · Nhạc".into(),
                 songs: tracks
                     .into_iter()
-                    .filter_map(youtube::library_music)
+                    .filter_map(|track| self.0.song(track))
                     .collect(),
             },
         })

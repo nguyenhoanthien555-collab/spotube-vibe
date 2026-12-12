@@ -23,6 +23,7 @@ component SettingCard inherits Rectangle {
 }
 
 export component SettingsPage inherits VerticalLayout {
+    in property <bool> show-source;
     in-out property <string> catalog-url;
     in-out property <string> desktop-url;
     in property <bool> desktop-connected;
@@ -62,7 +63,7 @@ export component SettingsPage inherits VerticalLayout {
         text: "Settings"; color: Theme.current.text; font-size: 29px; font-weight: 800;
         dismiss-keyboard := FocusScope { width: 0px; height: 0px; }
     }
-    ScrollView {
+    settings-scroll := ScrollView {
         vertical-stretch: 1;
         VerticalLayout {
             spacing: 10px;
@@ -189,13 +190,13 @@ export component SettingsPage inherits VerticalLayout {
                 }
                 SettingDescription { text: "Nhạc có sẵn của Kevin MacLeod · incompetech.com\nCC BY 4.0 · creativecommons.org/licenses/by/4.0/"; }
             }
-            SettingCard {
+            source-panel := SettingCard {
                 heading: "Máy chủ Sora PC";
                 SettingDescription {
-                    text: root.desktop-connected ? "Đang dùng nguồn tìm kiếm của Sora PC." : "Kết nối máy chủ Sora qua HTTPS để tìm trên YouTube Music và YouTube.";
+                    text: root.desktop-connected ? "Đang dùng nguồn phát của Sora PC." : "Trên PC, mở Settings → Phát trên điện thoại. Dán địa chỉ Sora PC vào đây.";
                 }
                 LineEdit {
-                    placeholder-text: "https://máy-chủ-sora";
+                    placeholder-text: "Địa chỉ phát từ Sora PC";
                     text <=> root.desktop-url;
                     accepted => {
                         if !root.desktop-url.is-empty {
@@ -267,6 +268,16 @@ export component SettingsPage inherits VerticalLayout {
                 heading: "Thao tác nhanh";
                 SettingDescription { text: "Chạm tên bài trên thanh phát để mở Now Playing. Chạm dòng lời để tua. Các mục Đã tải và Hàng đợi nằm ở thanh dưới."; }
             }
+        }
+    }
+    Timer {
+        interval: 40ms;
+        running: root.show-source;
+        triggered => {
+            settings-scroll.content-y = -min(
+                source-panel.y,
+                max(0px, settings-scroll.content-height - settings-scroll.visible-height));
+            self.running = false;
         }
     }
 }

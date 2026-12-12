@@ -1,7 +1,7 @@
 use crate::catalog::{self, Song};
 use serde::Deserialize;
 use sora_mobile_core::{lyrics::Lyrics, queue::Track};
-use std::{collections::HashSet, io, time::Duration};
+use std::{collections::HashSet, io, net::Ipv4Addr, time::Duration};
 use url::Url;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,7 +120,7 @@ impl DesktopSource {
     pub fn parse(address: &str) -> Result<Self, Box<dyn std::error::Error>> {
         let mut url = Url::parse(address.trim())?;
         let local_forward = url.scheme() == "http"
-            && url.host_str() == Some("127.0.0.1")
+            && (url.host_str() == Some("127.0.0.1") || local_pairing(&url))
             && url.username().is_empty()
             && url.password().is_none();
         if !(catalog::allowed_url(&url) || local_forward)
@@ -130,7 +130,7 @@ impl DesktopSource {
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Nhập địa chỉ HTTPS của máy chủ Sora",
+                "Nhập địa chỉ từ Sora PC hoặc địa chỉ HTTPS của máy chủ Sora",
             )
             .into());
         }
@@ -142,6 +142,17 @@ impl DesktopSource {
 
     pub fn address(&self) -> &str {
         self.0.as_str()
+    }
+
+    pub fn check(&self) -> Result<(), Box<dyn std::error::Error>> {
+        #[derive(Deserialize)]
+        struct AuthStatus {
+            #[serde(rename = "authenticated")]
+            _authenticated: bool,
+        }
+        let _: AuthStatus =
+            self.get_with_timeout(self.endpoint("api/auth/status"), Duration::from_secs(6))?;
+        Ok(())
     }
 
     pub(crate) fn endpoint(&self, path: &str) -> Url {
@@ -292,6 +303,19 @@ impl DesktopSource {
     }
 }
 
+fn local_pairing(url: &Url) -> bool {
+    let is_private = url
+        .host_str()
+        .and_then(|value| value.parse::<Ipv4Addr>().ok())
+        .is_some_and(|address| address.is_private());
+    let token = url.path().trim_end_matches('/').strip_prefix("/m/");
+    is_private
+        && url.port().is_some()
+        && token.is_some_and(|token| {
+            token.len() == 40 && token.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+}
+
 fn valid_collection_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 160
@@ -329,6 +353,19 @@ fn tracks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepts_cleartext_pairing_only_with_a_local_ipv4_and_pairing_path() {
+        let token = "a".repeat(40);
+        let source = DesktopSource::parse(&format!("http://192.168.1.6:32001/m/{token}/")).unwrap();
+        assert_eq!(
+            source.stream_url("abcdefghijk").unwrap().path(),
+            format!("/m/{token}/api/stream/abcdefghijk")
+        );
+        assert!(DesktopSource::parse(&format!("http://8.8.8.8:32001/m/{token}/")).is_err());
+        assert!(DesktopSource::parse("http://192.168.1.6:32001/").is_err());
+        assert!(DesktopSource::parse("http://192.168.1.6:32001/m/short/").is_err());
+    }
 
     #[test]
     fn interprets_the_pc_search_schema_without_treating_collections_as_tracks() {

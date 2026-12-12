@@ -2501,6 +2501,16 @@ function renderSettingsView() {
       </div>
 
       <div class="setting-panel">
+        <h3>Phát trên điện thoại</h3>
+        <div class="setting-desc" id="mobile-playback-status">Kết nối Sora Mobile khi hai thiết bị cùng Wi-Fi.</div>
+        <div class="setting-row">
+          <input id="mobile-playback-address" class="modal-input" readonly hidden aria-label="Địa chỉ kết nối Sora Mobile" style="min-width:0;flex:1">
+          <button class="secondary-btn" id="mobile-playback-copy" hidden>Sao chép</button>
+          <button class="primary-btn" id="mobile-playback-toggle">Bật kết nối</button>
+        </div>
+      </div>
+
+      <div class="setting-panel">
         <h3>Audio Prefetch Cache & Cập nhật</h3>
         <div class="setting-row">
           <div>
@@ -2560,6 +2570,57 @@ function renderSettingsView() {
       renderThemeStudioContent();
     });
   });
+
+  const mobileAddress = $("#mobile-playback-address");
+  const mobileToggle = $("#mobile-playback-toggle");
+  const mobileCopy = $("#mobile-playback-copy");
+  const mobileStatus = $("#mobile-playback-status");
+  if (mobileAddress && mobileToggle && mobileCopy && mobileStatus) {
+    const desktop = window.pywebview?.api;
+    const updateMobilePlayback = (address, error = "") => {
+      mobileAddress.hidden = !address;
+      mobileAddress.value = address || "";
+      mobileCopy.hidden = !address;
+      mobileToggle.textContent = address ? "Tắt kết nối" : "Bật kết nối";
+      mobileStatus.textContent = error || (address
+        ? "Mở Settings trên điện thoại và dán địa chỉ vào mục Máy chủ Sora PC."
+        : "Kết nối Sora Mobile khi hai thiết bị cùng Wi-Fi.");
+    };
+    if (desktop?.mobile_playback_status) {
+      desktop.mobile_playback_status().then(updateMobilePlayback).catch(() => {
+        updateMobilePlayback("", "Chưa kiểm tra được kết nối điện thoại.");
+      });
+    }
+    mobileToggle.addEventListener("click", async () => {
+      if (!desktop?.start_mobile_playback) {
+        updateMobilePlayback("", "Mở Settings trong ứng dụng Sora PC để bật.");
+        return;
+      }
+      mobileToggle.disabled = true;
+      try {
+        if (mobileAddress.value) {
+          await desktop.stop_mobile_playback();
+          updateMobilePlayback("");
+        } else {
+          const response = await desktop.start_mobile_playback();
+          updateMobilePlayback(response.address, response.error);
+        }
+      } catch {
+        updateMobilePlayback(mobileAddress.value, "Chưa thay đổi được kết nối điện thoại.");
+      } finally {
+        mobileToggle.disabled = false;
+      }
+    });
+    mobileCopy.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(mobileAddress.value);
+        toast("Đã sao chép địa chỉ Sora");
+      } catch {
+        mobileAddress.focus();
+        mobileAddress.select();
+      }
+    });
+  }
 
   $("#btn-theme-random")?.addEventListener("click", async () => {
     await pickRandomTheme(appState.themeCategory === "anime");

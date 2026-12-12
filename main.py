@@ -73,6 +73,7 @@ sys.path.insert(0, str(ROOT_DIR))
 try:
     import uvicorn  # noqa: E402
     import webview  # noqa: E402
+    from backend.mobile_bridge import MobileBridge  # noqa: E402
     from backend.server import DOWNLOADS_DIR, app as fastapi_app, discord_rpc, state_store, ytm_service  # noqa: E402
     from backend.spotube_sync import clear_ytmusic_cookies, save_ytmusic_cookies  # noqa: E402
     from backend.tray_service import TrayService  # noqa: E402
@@ -254,10 +255,23 @@ class DesktopBridge:
         self._mini_mode = False
         self._saved_geom: tuple[int, int, int, int] | None = None
         self._force_quit = False
+        self._mobile_bridge = MobileBridge(fastapi_app)
 
     def bind(self, window: webview.Window, tray: TrayService | None = None) -> None:
         self._window = window
         self._tray = tray
+
+    def mobile_playback_status(self) -> str:
+        return self._mobile_bridge.address()
+
+    def start_mobile_playback(self) -> dict:
+        try:
+            return {"address": self._mobile_bridge.start()}
+        except OSError:
+            return {"error": "Không mở được kết nối mạng nội bộ. Kiểm tra Wi-Fi trên máy tính."}
+
+    def stop_mobile_playback(self) -> None:
+        self._mobile_bridge.stop()
 
     def minimize(self) -> None:
         if self._window:
@@ -284,6 +298,7 @@ class DesktopBridge:
 
     def quit_app(self) -> None:
         self._force_quit = True
+        self._mobile_bridge.stop()
         try:
             discord_rpc.shutdown()
         except Exception:

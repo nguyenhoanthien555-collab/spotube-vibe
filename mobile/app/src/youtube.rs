@@ -9,9 +9,6 @@ use std::{
 };
 use url::Url;
 
-#[cfg(target_os = "ios")]
-mod ios;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SearchScope {
     Music,
@@ -47,68 +44,6 @@ impl SearchScope {
 
 pub fn is_external(track: &Track) -> bool {
     matches!(track.source.as_str(), "youtube-music-web" | "youtube-web")
-}
-
-pub fn open(song: &Song) -> io::Result<()> {
-    #[cfg(target_os = "ios")]
-    return ios::open(&song.track.id, &song.track.title);
-
-    #[cfg(target_os = "android")]
-    if open_android(&song.track.id, &song.track.title).is_ok() {
-        return Ok(());
-    }
-    #[cfg(not(target_os = "ios"))]
-    webbrowser::open(song.stream_url.as_str())
-}
-
-#[cfg(target_os = "android")]
-fn open_android(id: &str, title: &str) -> jni::errors::Result<()> {
-    use jni::objects::{JObject, JValue};
-
-    let context = ndk_context::android_context();
-    // android-activity supplies a process-owned JVM and a global Context reference.
-    let vm = unsafe { jni::JavaVM::from_raw(context.vm().cast()) }?;
-    let mut env = vm.attach_current_thread()?;
-    let context = unsafe { JObject::from_raw(context.context().cast()) };
-    let result = (|| {
-        let intent = env.new_object("android/content/Intent", "()V", &[])?;
-        let class = env.new_string("app.soravibe.mobile.YouTubeActivity")?;
-        env.call_method(
-            &intent,
-            "setClassName",
-            "(Landroid/content/Context;Ljava/lang/String;)Landroid/content/Intent;",
-            &[JValue::Object(&context), JValue::Object(&class)],
-        )?;
-        for (key, value) in [("videoId", id), ("title", title)] {
-            let key = env.new_string(key)?;
-            let value = env.new_string(value)?;
-            env.call_method(
-                &intent,
-                "putExtra",
-                "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;",
-                &[JValue::Object(&key), JValue::Object(&value)],
-            )?;
-        }
-        if !env.is_instance_of(&context, "android/app/Activity")? {
-            env.call_method(
-                &intent,
-                "addFlags",
-                "(I)Landroid/content/Intent;",
-                &[JValue::Int(0x10000000)],
-            )?;
-        }
-        env.call_method(
-            &context,
-            "startActivity",
-            "(Landroid/content/Intent;)V",
-            &[JValue::Object(&intent)],
-        )?;
-        Ok(())
-    })();
-    if result.is_err() && env.exception_check().unwrap_or(false) {
-        let _ = env.exception_clear();
-    }
-    result
 }
 
 pub fn search(
@@ -325,19 +260,6 @@ fn watch_url(id: &str, scope: SearchScope) -> Url {
     url.set_path("/watch");
     url.query_pairs_mut().append_pair("v", id);
     url
-}
-
-pub(crate) fn library_music(mut track: Track) -> Option<Song> {
-    if !valid_id(&track.id) || track.title.is_empty() {
-        return None;
-    }
-    track.source = "youtube-web".into();
-    Some(Song {
-        stream_url: watch_url(&track.id, SearchScope::Videos),
-        track,
-        download_url: None,
-        format: None,
-    })
 }
 
 fn external_song(

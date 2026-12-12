@@ -1,5 +1,11 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Hub và phát trong Sora trên Android (`2026-12-12 23:28 (+07:00)`)
+
+- Thư viện có sáu mục cùng hàng chạm. Thanh dưới chia đều năm mục. Cuộn dọc danh sách và cuộn ngang thẻ Home dùng vùng riêng, thanh phát giữ nguyên vị trí khi danh sách và ảnh bìa cập nhật. Đã mở các mục Hub, Settings và cuộn Search trên Android 15 trong Orca, với giao diện ở cả chiều rộng 329 dp và mặc định.
+- Search mở âm thanh từ nguồn Sora ngay trong Now Playing. Khi hai thiết bị cùng Wi-Fi, bật **Settings → Phát trên điện thoại** ở Sora PC rồi nhập địa chỉ trong **Máy chủ Sora PC** trên Android hoặc iOS. Địa chỉ chỉ cấp quyền đọc các API nhạc trong mạng nội bộ và hết hiệu lực khi tắt kết nối ở PC.
+- APK ARM64 và x86-64 qua kiểm tra chữ ký và căn chỉnh. Trên Orca, tìm và phát “Lovers Rock” của TV Girl qua nguồn PC, tạm dừng, tua tới 1:32 và tải bài. Bài xuất hiện ngay trong Đã tải và đã phát lại khi Android không có kết nối mạng. Đạt 14 kiểm thử lõi Rust và 4 kiểm thử bridge và OAuth trên Python.
+
 - **Thời gian hoàn thành**: `2026-12-10 03:58 (+07:00)`
 
 ### Lời bài hát trong Now Playing

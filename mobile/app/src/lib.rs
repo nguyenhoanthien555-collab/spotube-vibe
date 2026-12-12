@@ -38,6 +38,7 @@ struct State {
     google_path: PathBuf,
     google_flow: Option<String>,
     google_generation: u64,
+    pending_external: Option<Track>,
     desktop_home: Vec<Song>,
     visible: Vec<Song>,
     library_songs: Vec<Song>,
@@ -170,7 +171,8 @@ impl State {
 
 enum Event {
     Catalog(u64, String, Result<Vec<Song>, String>),
-    DesktopHome(u64, Option<DesktopSource>, Result<Vec<Song>, String>),
+    DesktopConnection(u64, Result<Option<DesktopSource>, String>),
+    DesktopCatalog(u64, Result<Vec<Song>, String>),
     Search(u64, Result<Vec<Song>, String>),
     Library(u64, Result<LibraryContent, String>),
     Google(u64, AccountUpdate),
@@ -224,7 +226,7 @@ fn row(track: &Track, download_label: &str, can_download: bool) -> SongRow {
         artist: track.artist.as_str().into(),
         download_label: download_label.into(),
         can_download,
-        browser_only: youtube::is_external(track) && download_label != "Đã tải",
+        needs_source: youtube::is_external(track) && download_label != "Đã tải",
         ..SongRow::default()
     }
 }
@@ -918,7 +920,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             let generation = state.desktop_generation;
             let events = events.clone();
             if address.is_empty() {
-                let _ = events.send(Event::DesktopHome(generation, None, Ok(Vec::new())));
+                let _ = events.send(Event::DesktopConnection(generation, Ok(None)));
                 return;
             }
             let source = match DesktopSource::parse(address) {
@@ -934,8 +936,19 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             }
             ui.set_desktop_status("Đang kết nối nguồn Sora PC…".into());
             std::thread::spawn(move || {
-                let result = source.home().map_err(|error| error.to_string());
-                let _ = events.send(Event::DesktopHome(generation, Some(source), result));
+                let result = source
+                    .check()
+                    .map(|()| Some(source.clone()))
+                    .map_err(|error| error.to_string());
+                let connected = result.is_ok();
+                if events
+                    .send(Event::DesktopConnection(generation, result))
+                    .is_ok()
+                    && connected
+                {
+                    let result = source.home().map_err(|error| error.to_string());
+                    let _ = events.send(Event::DesktopCatalog(generation, result));
+                }
             });
         });
     }
@@ -1099,30 +1112,36 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 ui.set_status("Bật Offline · bài này chưa tải".into());
                 return;
             }
-            if youtube::is_external(&song.track) && downloads.audio_path(&song.track.id).is_none() {
-                match youtube::open(song) {
-                    Ok(()) if ui.get_playing() => {
-                        let _ = controls.send(Command::Toggle);
-                    }
-                    Ok(()) => {}
-                    Err(_) => {
-                        ui.set_status("Không mở được trình phát YouTube trên thiết bị".into())
-                    }
-                }
+            let selected_id = song.track.id.clone();
+            if youtube::is_external(&song.track)
+                && downloads.audio_path(&selected_id).is_none()
+                && state.desktop.is_none()
+            {
+                ui.set_source_needed_title(song.track.title.as_str().into());
+                state.pending_external = Some(song.track.clone());
                 return;
             }
             let tracks = songs
                 .iter()
-                .filter(|entry| {
-                    !youtube::is_external(&entry.track)
+                .filter_map(|entry| {
+                    if !youtube::is_external(&entry.track)
                         || downloads.audio_path(&entry.track.id).is_some()
+                    {
+                        Some(entry.track.clone())
+                    } else {
+                        state
+                            .desktop
+                            .as_ref()?
+                            .song(entry.track.clone())
+                            .map(|song| song.track)
+                    }
                 })
-                .map(|song| song.track.clone())
                 .collect::<Vec<_>>();
-            let selected = tracks
-                .iter()
-                .position(|entry| entry.id == song.track.id)
-                .unwrap_or(0);
+            let Some(selected) = tracks.iter().position(|entry| entry.id == selected_id) else {
+                return;
+            };
+            state.pending_external = None;
+            ui.set_source_needed_title("".into());
             state.queue.replace(tracks, selected);
             play(&ui, &mut state, &downloads, &controls);
         });
@@ -1436,6 +1455,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         }
         let mut state = state.borrow_mut();
         let mut catalog_changed = false;
+        let mut covers_changed = false;
         let cover = state.queue.current().map_or("", |track| &track.thumbnail);
         if cover != state.cover_for {
             let cover = cover.to_owned();
@@ -1484,11 +1504,11 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 Event::Catalog(..) => {}
-                Event::DesktopHome(generation, source, result)
+                Event::DesktopConnection(generation, result)
                     if generation == state.desktop_generation =>
                 {
                     match result {
-                        Ok(songs) => {
+                        Ok(source) => {
                             state.desktop = source;
                             state.google_generation += 1;
                             state.google_flow = None;
@@ -1510,12 +1530,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                             {
                                 fetch_library(&ui, &mut state, &cover_events);
                             }
-                            let urls = songs
-                                .iter()
-                                .take(12)
-                                .map(|song| song.track.thumbnail.clone());
-                            request_covers(&mut state, &cover_events, urls);
-                            state.desktop_home = songs;
+                            state.desktop_home.clear();
                             state.settings.desktop_url = state
                                 .desktop
                                 .as_ref()
@@ -1524,6 +1539,16 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                             ui.set_desktop_url(state.settings.desktop_url.as_str().into());
                             ui.set_desktop_connected(state.desktop.is_some());
                             save_settings(&ui, &state);
+                            if let Some(source) = state.desktop.as_ref()
+                                && let Some(track) = state.pending_external.as_ref()
+                                && ui.get_source_needed_title().as_str() == track.title
+                                && let Some(song) = source.song(track.clone())
+                            {
+                                state.pending_external = None;
+                                state.queue.replace(vec![song.track], 0);
+                                ui.set_source_needed_title("".into());
+                                play(&ui, &mut state, &downloads, &controls);
+                            }
                             catalog_changed = true;
                             let weak = ui.as_weak();
                             slint::invoke_from_event_loop(move || {
@@ -1539,7 +1564,14 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                         ),
                     }
                 }
-                Event::DesktopHome(..) => {}
+                Event::DesktopConnection(..) => {}
+                Event::DesktopCatalog(generation, Ok(songs)) if generation == state.desktop_generation => {
+                    let urls = songs.iter().take(12).map(|song| song.track.thumbnail.clone());
+                    request_covers(&mut state, &cover_events, urls);
+                    state.desktop_home = songs;
+                    catalog_changed = true;
+                }
+                Event::DesktopCatalog(..) => {}
                 Event::Google(generation, update) if generation == state.google_generation => {
                     ui.set_account_busy(false);
                     let mut library_changed = false;
@@ -1727,10 +1759,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     }
                     state.cover_order.push_back(address.clone());
                     state.covers.insert(address, artwork);
-                    ui.set_cover_count(state.covers.len() as i32);
-                    update_download_rows(&state);
-                    render_collections(&state);
-                    catalog_changed = true;
+                    covers_changed = true;
                 }
                 Event::Cover(generation, address, None) if generation == state.cover_generation => {
                     state.cover_requests.remove(&address);
@@ -1757,8 +1786,13 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             }
             catalog_changed = true;
         }
-        if catalog_changed {
-            refresh_catalog(&ui, &mut state);
+        if covers_changed {
+            ui.set_cover_count(state.covers.len() as i32);
+            update_download_rows(&state);
+            render_collections(&state);
+        }
+        if catalog_changed || covers_changed {
+            refresh_catalog(&ui, &state);
         }
         request_lyrics(&ui, &mut state, &cover_events);
         for (generation, status) in playback.borrow_mut().drain() {

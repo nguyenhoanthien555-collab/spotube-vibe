@@ -10,7 +10,7 @@ final class SoraMobileUITests: XCTestCase {
         let app = XCUIApplication(bundleIdentifier: "app.soravibe.mobile")
         app.launch()
 
-        let library = try waitForText("Thư viện", where: { $0.midX > 0.65 })
+        let library = try waitForText("Thư viện", where: { $0.midY < 0.13 })
         tap(library, in: app)
         let playlists = try waitForText("Playlists")
         try waitForText("Liked Songs")
@@ -22,7 +22,7 @@ final class SoraMobileUITests: XCTestCase {
         let back = point(in: app, x: 0.08, y: 0.105)
         back.tap()
         try waitForText("Liked Songs")
-        back.tap()
+        tap(try waitForText("Home", where: { $0.midY < 0.13 }), in: app)
 
         let homeTrack = try waitForText(track, where: { $0.midY > 0.45 })
         attachScreenshot("Sora Home")
@@ -35,7 +35,7 @@ final class SoraMobileUITests: XCTestCase {
         try waitForText("Now Playing")
         let download = try waitForText("Tải bài")
         tap(download, in: app)
-        point(in: app, x: 0.60, y: 0.92).tap()
+        tap(try waitForText("Đã tải", where: { $0.midY < 0.13 }), in: app)
         try waitForText("Downloads & Offline")
         try waitForText(track, timeout: 60, where: { $0.midY > 0.65 })
         attachScreenshot("Downloaded without restarting")
@@ -67,7 +67,7 @@ final class SoraMobileUITests: XCTestCase {
         tap(unsaved, in: app)
         try waitForText("Offline", where: { $0.midY < 0.3 })
 
-        point(in: app, x: 0.60, y: 0.92).tap()
+        tap(try waitForText("Đã tải", where: { $0.midY < 0.13 }), in: app)
         try waitForText("Downloads & Offline")
         let downloaded = try waitForText(track, where: { $0.midY > 0.65 })
         tap(downloaded, in: app)
