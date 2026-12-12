@@ -10,15 +10,17 @@ final class SoraMobileUITests: XCTestCase {
         let app = XCUIApplication(bundleIdentifier: "app.soravibe.mobile")
         app.launch()
 
-        try waitForText(track)
+        let homeTrack = try waitForText(track, where: { $0.midY > 0.45 })
         attachScreenshot("Sora Home")
-        // The second card on the iPhone 16 Home shelf has icon-only Play.
-        point(in: app, x: 0.71, y: 0.37).tap()
-        try waitForText(track, where: { $0.midY < 0.2 })
+        tap(homeTrack, in: app)
+        let playing = try waitForText(track, where: { $0.midY < 0.2 })
         try waitForPlayback(second: 2)
         attachScreenshot("Streaming Bossa Antigua")
 
-        point(in: app, x: 0.54, y: 0.475).tap()
+        tap(playing, in: app)
+        try waitForText("Now Playing")
+        let download = try waitForText("Tải bài")
+        tap(download, in: app)
         point(in: app, x: 0.60, y: 0.92).tap()
         try waitForText("Downloads & Offline")
         try waitForText(track, timeout: 60, where: { $0.midY > 0.65 })
@@ -47,7 +49,8 @@ final class SoraMobileUITests: XCTestCase {
         app.terminate()
         app.launch()
         try waitForText(track, where: { $0.midY > 0.45 })
-        point(in: app, x: 0.32, y: 0.37).tap()
+        let unsaved = try waitForText("Monkeys Spinning", where: { $0.midY > 0.45 })
+        tap(unsaved, in: app)
         try waitForText("Offline", where: { $0.midY < 0.3 })
 
         point(in: app, x: 0.60, y: 0.92).tap()

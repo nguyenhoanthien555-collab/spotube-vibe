@@ -58,10 +58,15 @@ class StreamInfo:
     http_headers: dict[str, str]
     resolved_at: float
     client_used: str
+    audio_format: str | None = None
 
 
 HEAD_CHUNK_BYTES = 512 * 1024  # 512 KB (~30s of 135kbps audio, fetches in ~60ms)
 MAX_HEAD_CACHE_ITEMS = 32
+
+
+def _stream_key(video_id: str, audio_format: str | None) -> str:
+    return f"{video_id}:{audio_format}" if audio_format else video_id
 
 
 class AudioEngine:
@@ -95,13 +100,16 @@ class AudioEngine:
         self._jobs_lock = threading.RLock()
         self._dl_jobs: dict[str, dict[str, Any]] = {}
 
-    def _get_ydl(self, client: list[str] | None) -> tuple[threading.Lock, yt_dlp.YoutubeDL]:
-        key = ",".join(client) if client else "default"
+    def _get_ydl(self, client: list[str] | None, audio_format: str | None = None) -> tuple[threading.Lock, yt_dlp.YoutubeDL]:
+        key = _stream_key(",".join(client) if client else "default", audio_format)
         with self._ydl_pool_lock:
             entry = self._ydl_pool.get(key)
             if entry is None:
                 opts: dict[str, Any] = {
-                    "format": "bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio/best",
+                    "format": (
+                        "bestaudio[ext=m4a]" if audio_format == "m4a"
+                        else "bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio/best"
+                    ),
                     "quiet": True,
                     "no_warnings": True,
                     "skip_download": True,
@@ -124,9 +132,10 @@ class AudioEngine:
                 self._video_locks[video_id] = lock
             return lock
 
-    def get_cached_file(self, video_id: str) -> Path | None:
+    def get_cached_file(self, video_id: str, audio_format: str | None = None) -> Path | None:
         safe = re.sub(r"[^a-zA-Z0-9_\-]", "", video_id)
-        for ext in ("webm", "m4a", "mp4", "opus", "mp3"):
+        extensions = ("m4a",) if audio_format == "m4a" else ("webm", "m4a", "mp4", "opus", "mp3")
+        for ext in extensions:
             p = self.cache_dir / f"{safe}.{ext}"
             if p.exists() and p.stat().st_size > 16384:
                 return p
@@ -146,45 +155,50 @@ class AudioEngine:
             return "resolved"
         return "idle"
 
-    def get_head_chunk(self, video_id: str) -> tuple[bytes, int, StreamInfo] | None:
+    def get_head_chunk(self, video_id: str, audio_format: str | None = None) -> tuple[bytes, int, StreamInfo] | None:
+        key = _stream_key(video_id, audio_format)
         with self._head_lock:
-            hit = self._head_cache.get(video_id)
+            hit = self._head_cache.get(key)
             if hit is None:
                 return None
             if (time.time() - hit[2].resolved_at) >= 10800:
-                self._head_cache.pop(video_id, None)
+                self._head_cache.pop(key, None)
                 return None
-            self._head_cache.move_to_end(video_id)
+            self._head_cache.move_to_end(key)
             return hit
 
     def _put_head_chunk(self, video_id: str, data: bytes, total_len: int, si: StreamInfo) -> None:
         if not data:
             return
+        key = _stream_key(video_id, si.audio_format)
         with self._head_lock:
-            self._head_cache[video_id] = (data, total_len, si)
-            self._head_cache.move_to_end(video_id)
+            self._head_cache[key] = (data, total_len, si)
+            self._head_cache.move_to_end(key)
             while len(self._head_cache) > MAX_HEAD_CACHE_ITEMS:
                 self._head_cache.popitem(last=False)
 
-    def resolve_stream(self, video_id: str, force_refresh: bool = False) -> StreamInfo:
+    def resolve_stream(
+        self, video_id: str, force_refresh: bool = False, audio_format: str | None = None,
+    ) -> StreamInfo:
         """Resolve direct audio stream URL using pooled YoutubeDL instances with thread-safe deduplication."""
         now = time.time()
+        key = _stream_key(video_id, audio_format)
         if not force_refresh:
-            cached = self._url_cache.get(video_id)
+            cached = self._url_cache.get(key)
             if cached and (now - cached.resolved_at) < 10800:  # 3h TTL
                 return cached
 
-        lock = self._get_lock(video_id)
+        lock = self._get_lock(key)
         with lock:
             if not force_refresh:
-                cached = self._url_cache.get(video_id)
+                cached = self._url_cache.get(key)
                 if cached and (time.time() - cached.resolved_at) < 10800:
                     return cached
 
             last_err: Exception | None = None
             url_target = f"https://www.youtube.com/watch?v={video_id}"
             for client in PLAYER_CLIENTS:
-                ydl_lock, ydl = self._get_ydl(client)
+                ydl_lock, ydl = self._get_ydl(client, audio_format)
                 try:
                     with ydl_lock:
                         info = ydl.extract_info(url_target, download=False)
@@ -192,6 +206,8 @@ class AudioEngine:
                     if not stream_url:
                         continue
                     ext = (info.get("ext") or "webm").lower()
+                    if audio_format is not None and ext != audio_format:
+                        continue
                     mime = MIME_MAP.get(ext, "audio/webm")
                     hdrs = dict(info.get("http_headers") or {})
                     if "User-Agent" not in hdrs:
@@ -207,8 +223,9 @@ class AudioEngine:
                         http_headers=hdrs,
                         resolved_at=time.time(),
                         client_used=",".join(client) if client else "default",
+                        audio_format=audio_format,
                     )
-                    self._url_cache[video_id] = si
+                    self._url_cache[key] = si
                     return si
                 except Exception as exc:
                     last_err = exc
@@ -283,13 +300,14 @@ class AudioEngine:
         start: int,
         end: int | None,
         window_size: int = 1572864,
+        use_head: bool = True,
     ) -> Iterator[bytes]:
         """Yield bytes from [start..end] using chunked Range requests (immune to YouTube single-GET throttling)."""
         offset = start
         target_end = end if end is not None else (si.content_length - 1 if si.content_length > 0 else None)
 
         # Serve from RAM head chunk immediately if range starts inside [0..len(head))
-        head = self.get_head_chunk(si.video_id)
+        head = self.get_head_chunk(si.video_id, si.audio_format) if use_head else None
         if head is not None and offset < len(head[0]):
             head_bytes, head_total, _ = head
             if target_end is None and head_total > 0:
@@ -314,7 +332,7 @@ class AudioEngine:
                     if resp.status_code in (403, 410) and attempt == 0:
                         resp.close()
                         resp = None
-                        si = self.resolve_stream(si.video_id, force_refresh=True)
+                        si = self.resolve_stream(si.video_id, force_refresh=True, audio_format=si.audio_format)
                         hdrs = dict(si.http_headers)
                         hdrs["Range"] = f"bytes={offset}-{win_end}"
                         continue
@@ -327,7 +345,7 @@ class AudioEngine:
                             pass
                         resp = None
                     if attempt == 0:
-                        si = self.resolve_stream(si.video_id, force_refresh=True)
+                        si = self.resolve_stream(si.video_id, force_refresh=True, audio_format=si.audio_format)
                         hdrs = dict(si.http_headers)
                         hdrs["Range"] = f"bytes={offset}-{win_end}"
                     else:
@@ -350,7 +368,7 @@ class AudioEngine:
                 except ValueError:
                     pass
             got = 0
-            first_capture = bytearray() if offset == 0 and self.get_head_chunk(si.video_id) is None else None
+            first_capture = bytearray() if offset == 0 and not head else None
             try:
                 for chunk in resp.iter_content(chunk_size=65536):
                     if not chunk:
@@ -373,6 +391,21 @@ class AudioEngine:
             offset += got
             if target_end is None and got < window_size:
                 break
+
+    def open_range(
+        self, si: StreamInfo, start: int, end: int | None, *, use_head: bool = True,
+    ) -> Iterator[bytes]:
+        """Start reading the upstream before the HTTP response commits its status and length."""
+        stream = self.iter_range_windows(si, start, end, use_head=use_head)
+        first = next(stream, None)
+        if not first:
+            raise OSError("Nguồn nhạc không trả dữ liệu âm thanh")
+
+        def body() -> Iterator[bytes]:
+            yield first
+            yield from stream
+
+        return body()
 
     def prefetch_tracks(self, video_ids: list[str]) -> dict[str, str]:
         """Proactively resolve and download upcoming tracks into local disk cache."""

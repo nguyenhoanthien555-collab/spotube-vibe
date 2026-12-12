@@ -6,7 +6,7 @@ import mimetypes
 import os
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import requests
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -517,10 +517,15 @@ def api_prefetch_status(ids: str = Query("")) -> dict[str, Any]:
 
 
 @app.get("/api/stream/{video_id}")
-def api_stream(video_id: str, request: Request, refresh: int = Query(0)):
+def api_stream(
+    video_id: str,
+    request: Request,
+    refresh: int = Query(0),
+    audio_format: Literal["m4a"] | None = Query(None, alias="format"),
+):
     """Serve cached audio instantly (0-5ms), RAM head-chunk (<10ms), or fast unthrottled Range windows."""
     if not refresh:
-        cached = audio_engine.get_cached_file(video_id)
+        cached = audio_engine.get_cached_file(video_id, audio_format=audio_format)
         if cached is not None:
             ext = cached.suffix.lstrip(".").lower()
             media_type = MIME_MAP.get(ext, "audio/webm")
@@ -531,14 +536,11 @@ def api_stream(video_id: str, request: Request, refresh: int = Query(0)):
             )
 
     try:
-        si = audio_engine.resolve_stream(video_id, force_refresh=bool(refresh))
+        si = audio_engine.resolve_stream(video_id, force_refresh=bool(refresh), audio_format=audio_format)
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc))
 
-    # Background cache ONLY after serving or if not already in head-cache race
-    audio_engine.prefetch_tracks([video_id])
-
-    head = None if refresh else audio_engine.get_head_chunk(video_id)
+    head = None if refresh else audio_engine.get_head_chunk(video_id, audio_format=audio_format)
     total_len = (head[1] if head and head[1] > 0 else si.content_length)
     range_header = request.headers.get("range")
     start = 0
@@ -565,6 +567,14 @@ def api_stream(video_id: str, request: Request, refresh: int = Query(0)):
         if start >= total_len:
             raise HTTPException(status_code=416, detail="Requested Range Not Satisfiable")
 
+    try:
+        chunks = audio_engine.open_range(si, start, end, use_head=not refresh)
+    except (OSError, requests.RequestException):
+        raise HTTPException(status_code=502, detail="Không đọc được luồng âm thanh từ nguồn nhạc")
+
+    if not audio_format:
+        audio_engine.prefetch_tracks([video_id])
+
     out_headers: dict[str, str] = {
         "Accept-Ranges": "bytes",
         "X-Sora-Cache": "HEAD-HIT" if (head is not None and start < len(head[0])) else "MISS",
@@ -581,7 +591,7 @@ def api_stream(video_id: str, request: Request, refresh: int = Query(0)):
         status_code = 206
 
     return StreamingResponse(
-        audio_engine.iter_range_windows(si, start, end),
+        chunks,
         status_code=status_code,
         media_type=si.mime,
         headers=out_headers,

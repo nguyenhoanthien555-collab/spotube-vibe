@@ -36,6 +36,7 @@ export component SettingsPage inherits VerticalLayout {
     callback connect(string);
     callback connect-desktop(string);
     callback change-volume(float);
+    callback commit-volume();
     callback change-speed(int);
     callback toggle-offline();
     callback toggle-endless();
@@ -163,6 +164,7 @@ export component SettingsPage inherits VerticalLayout {
                     value <=> root.volume;
                     accessible-label: "Âm lượng trong Sora";
                     changed(value) => { root.change-volume(value); }
+                    released => { root.commit-volume(); }
                 }
                 SettingDescription { text: "Tốc độ phát"; }
                 HorizontalLayout {

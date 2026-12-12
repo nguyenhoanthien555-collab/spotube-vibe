@@ -278,6 +278,7 @@ export component SoraWindow inherits Window {
     callback queue-mode(bool);
     callback seek-lyric(int);
     callback change-volume(float);
+    callback commit-volume();
     callback change-speed(int);
     callback toggle-offline();
     callback toggle-endless();
@@ -332,6 +333,7 @@ export component SoraWindow inherits Window {
             connect(url) => { root.connect(url); }
             connect-desktop(url) => { root.connect-desktop(url); }
             change-volume(value) => { root.change-volume(value); }
+            commit-volume => { root.commit-volume(); }
             change-speed(value) => { root.change-speed(value); }
             toggle-offline => { root.toggle-offline(); }
             toggle-endless => { root.toggle-endless(); }
@@ -344,6 +346,7 @@ export component SoraWindow inherits Window {
           vertical-stretch: 1;
           content-width: self.visible-width;
           VerticalLayout {
+            alignment: start;
             spacing: 12px;
             HorizontalLayout {
                 Text { text: "Home"; color: Theme.current.text; font-weight: 800; font-size: 29px; horizontal-stretch: 1; }
@@ -396,7 +399,23 @@ export component SoraWindow inherits Window {
                                     activated => { root.play-catalog(index); }
                                 }
                             }
-                            Text { text: song.title; font-size: 13px; font-weight: 700; color: Theme.current.text; overflow: elide; }
+                            Rectangle {
+                                height: 18px;
+                                accessible-role: button;
+                                accessible-label: "Phát " + song.title;
+                                accessible-action-default => { root.play-catalog(index); }
+                                Text {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    text: song.title;
+                                    font-size: 13px;
+                                    font-weight: 700;
+                                    color: Theme.current.text;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                TouchArea { clicked => { root.play-catalog(index); } }
+                            }
                             Text { text: song.artist; font-size: 11px; color: Theme.current.secondary; overflow: elide; }
                             HorizontalLayout {
                                 spacing: 4px;
@@ -463,7 +482,10 @@ export component SoraWindow inherits Window {
                 vertical-stretch: 1;
                 for item[i] in (root.page == 2 ? root.downloaded : root.songs): TrackRow {
                     song: item;
-                    play => { if root.page == 2 { root.play-download(i); } else { root.play-catalog(i); } }
+                    play => {
+                        if root.page == 2 { root.play-download(i); }
+                        else { search-done.focus(); root.play-catalog(i); }
+                    }
                     enqueue => { root.enqueue(i, root.page == 2); }
                     download => { root.download(item.id); }
                 }
@@ -478,12 +500,17 @@ export component SoraWindow inherits Window {
                 Chip { label: root.shuffle ? "Trộn: Bật" : "Trộn: Tắt"; active: root.shuffle; selected => { root.queue-mode(true); } }
                 Chip { label: root.repeat == 1 ? "Lặp: Tất cả" : root.repeat == 2 ? "Lặp: Một bài" : "Lặp: Tắt"; active: root.repeat != 0; selected => { root.queue-mode(false); } }
             }
-            ScrollView {
+            if root.queue-rows.length == 0: Text {
+                text: "Hàng đợi trống";
+                color: Theme.current.secondary;
+            }
+            ListView {
                 vertical-stretch: 1;
-                VerticalLayout {
-                    spacing: 7px;
-                    if root.queue-rows.length == 0: Text { text: "Hàng đợi trống"; color: Theme.current.secondary; }
-                    for song[i] in root.queue-rows: Rectangle {
+                for song[i] in root.queue-rows: Rectangle {
+                    height: 67px;
+                    Rectangle {
+                        width: parent.width;
+                        y: 0px;
                         height: 60px;
                         background: i == root.queue-current ? Theme.current.active : Theme.current.surface;
                         border-radius: 10px;

@@ -31,6 +31,7 @@ struct State {
     home_rows: Rc<VecModel<SongRow>>,
     search_rows: Rc<VecModel<SongRow>>,
     download_rows: Rc<VecModel<SongRow>>,
+    queue_rows: Rc<VecModel<SongRow>>,
     downloaded: Vec<DownloadedTrack>,
     downloading: HashSet<String>,
     queue: Queue,
@@ -38,6 +39,7 @@ struct State {
     settings: Settings,
     settings_path: PathBuf,
     loaded: bool,
+    opening: bool,
     streaming: bool,
     playback_generation: u64,
     cover_for: String,
@@ -237,7 +239,8 @@ fn refresh_catalog(ui: &SoraWindow, state: &mut State) {
     render_current_download(ui, state);
 }
 
-fn render_queue(ui: &SoraWindow, queue: &Queue) {
+fn render_queue(ui: &SoraWindow, state: &State) {
+    let queue = &state.queue;
     ui.set_queue_current(queue.current_index().map_or(-1, |index| index as i32));
     ui.set_shuffle(queue.shuffle());
     ui.set_endless(queue.endless_playback());
@@ -246,17 +249,18 @@ fn render_queue(ui: &SoraWindow, queue: &Queue) {
         Repeat::All => 1,
         Repeat::One => 2,
     });
-    ui.set_queue_rows(ModelRc::new(VecModel::from(
+    update_rows(
+        &state.queue_rows,
         queue
             .tracks()
             .iter()
             .map(|track| row(track, "", false))
-            .collect::<Vec<_>>(),
-    )));
+            .collect(),
+    );
 }
 
 fn save_queue(ui: &SoraWindow, state: &State) {
-    render_queue(ui, &state.queue);
+    render_queue(ui, state);
     if let Err(error) = state.queue.save(&state.queue_path) {
         ui.set_status(format!("Không lưu được hàng đợi: {error}").into());
     }
@@ -303,6 +307,7 @@ fn play(
     save_queue(ui, state);
     render_track(ui, state);
     state.loaded = false;
+    state.opening = false;
     state.streaming = false;
     state.playback_generation += 1;
     ui.set_elapsed(0.0);
@@ -337,6 +342,7 @@ fn play(
             f32::from(state.settings.speed) / 100.0,
         ))
         .is_ok();
+    state.opening = state.loaded;
 }
 
 fn transfer(downloads: &Downloads, song: Song) -> Result<(), Box<dyn std::error::Error>> {
@@ -428,10 +434,11 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         ui.set_home_songs(ModelRc::from(state.home_rows.clone()));
         ui.set_songs(ModelRc::from(state.search_rows.clone()));
         ui.set_downloaded(ModelRc::from(state.download_rows.clone()));
+        ui.set_queue_rows(ModelRc::from(state.queue_rows.clone()));
         filter_catalog(&mut state, "");
     }
     render_downloads(&ui, &mut state.borrow_mut());
-    render_queue(&ui, &state.borrow().queue);
+    render_queue(&ui, &state.borrow());
     render_track(&ui, &state.borrow());
     refresh_catalog(&ui, &mut state.borrow_mut());
     let configuration = data_directory.join("catalog.txt");
@@ -479,12 +486,19 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     {
-        let (state, weak, controls) = (state.clone(), ui.as_weak(), controls.clone());
+        let (state, controls) = (state.clone(), controls.clone());
         ui.on_change_volume(move |value| {
             let mut state = state.borrow_mut();
             state.settings.volume = value.round().clamp(0.0, 100.0) as u8;
             let _ = controls.send(Command::SetVolume(f32::from(state.settings.volume) / 100.0));
-            save_settings(&weak.unwrap(), &state);
+        });
+    }
+    {
+        let (state, weak) = (state.clone(), ui.as_weak());
+        ui.on_commit_volume(move || {
+            if let Some(ui) = weak.upgrade() {
+                save_settings(&ui, &state.borrow());
+            }
         });
     }
     {
@@ -511,6 +525,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             if state.settings.offline && state.streaming && state.loaded {
                 state.playback_generation += 1;
                 state.loaded = false;
+                state.opening = false;
                 state.streaming = false;
                 let _ = controls.send(Command::Stop(state.playback_generation));
                 ui.set_playing(false);
@@ -862,12 +877,10 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     }
     let progress = Timer::default();
     {
-        let (controls, ui) = (controls.clone(), ui.as_weak());
+        let (controls, state) = (controls.clone(), state.clone());
         progress.start(TimerMode::Repeated, Duration::from_millis(300), move || {
-            if ui
-                .upgrade()
-                .is_some_and(|ui| !ui.get_playing_title().is_empty())
-            {
+            let state = state.borrow();
+            if state.loaded && !state.opening {
                 let _ = controls.send(Command::Inspect);
             }
         });
@@ -1062,6 +1075,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             }
             match status {
                 Ok(Update::Playing(playing)) => {
+                    state.opening = false;
                     ui.set_playing(playing);
                     ui.set_status("".into());
                 }
@@ -1095,6 +1109,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 Ok(Update::Unchanged) => {}
                 Err(error) => {
                     state.loaded = false;
+                    state.opening = false;
                     ui.set_playing(false);
                     ui.set_status(format!("Không phát được: {error}").into());
                 }

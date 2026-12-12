@@ -64,7 +64,13 @@ impl DesktopSource {
     }
 
     pub fn stream_url(&self, id: &str) -> Option<Url> {
-        is_video_id(id).then(|| self.endpoint(&format!("api/stream/{id}")))
+        is_video_id(id).then(|| {
+            let mut url = self.endpoint(&format!("api/stream/{id}"));
+            if cfg!(target_os = "ios") {
+                url.query_pairs_mut().append_pair("format", "m4a");
+            }
+            url
+        })
     }
 
     pub fn song(&self, track: Track) -> Option<Song> {
