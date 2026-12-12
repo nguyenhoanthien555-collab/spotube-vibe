@@ -83,8 +83,6 @@ jobs:
           echo "SORA_IOS_SIMULATOR=$device" >> "$GITHUB_ENV"
           xcrun simctl boot "$device"
           xcrun simctl bootstatus "$device" -b
-          xcrun simctl status_bar "$device" override --time '9:41' --dataNetwork wifi \
-            --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState unplugged --batteryLevel 100
           xcrun simctl install "$device" "$RUNNER_TEMP/sora-ios/Build/Products/Debug-iphonesimulator/SoraMobile.app"
           launch=$(xcrun simctl launch --stderr="$RUNNER_TEMP/sora-ios-stderr.txt" "$device" app.soravibe.mobile)
           echo "$launch"
@@ -119,7 +117,7 @@ jobs:
           from pathlib import Path
           import sys
 
-          settings_path, = Path(sys.argv[1]).rglob('settings.json')
+          settings_path = Path(sys.argv[1]) / 'Library/Application Support/Sora/settings.json'
           settings = json.loads(settings_path.read_text())
           expected = {'theme': 'liquid-glass', 'speed': 150, 'offline': True}
           assert all(settings[key] == value for key, value in expected.items()), settings
@@ -130,6 +128,22 @@ jobs:
           assert audio.stat().st_size == metadata['bytes'] > 0, metadata
           print(f'Settings persisted: {expected}; Bossa Antigua: {metadata["bytes"]:,} bytes')
           PY
+
+      - name: Export Simulator UI screenshots
+        if: ${{ always() && matrix.destination == 'Simulator' }}
+        run: |
+          result="$RUNNER_TEMP/Sora-iOS-UI.xcresult"
+          if [[ -d "$result" ]]; then
+            xcrun xcresulttool export attachments --path "$result" --output-path "$RUNNER_TEMP/sora-ui-screenshots"
+          fi
+
+      - name: Upload Simulator UI screenshots
+        if: ${{ always() && matrix.destination == 'Simulator' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Sora-iOS-UI-Screenshots
+          path: ${{ runner.temp }}/sora-ui-screenshots
+          if-no-files-found: warn
 
       - name: Upload Simulator UI test results
         if: ${{ always() && matrix.destination == 'Simulator' }}

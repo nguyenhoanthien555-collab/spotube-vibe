@@ -15,6 +15,7 @@ final class SoraMobileUITests: XCTestCase {
         point(in: app, x: 0.71, y: 0.37).tap()
         try waitForText(track, where: { $0.midY < 0.2 })
         try waitForPlayback(second: 2)
+        attachScreenshot("Streaming Bossa Antigua")
 
         point(in: app, x: 0.54, y: 0.475).tap()
         point(in: app, x: 0.60, y: 0.92).tap()
