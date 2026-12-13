@@ -9,6 +9,19 @@ use url::Url;
 pub struct DesktopSource(Url);
 
 #[derive(Deserialize)]
+pub struct Rating {
+    pub editable: bool,
+    pub liked: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RatingChange {
+    pub liked: bool,
+    pub remote_synced: bool,
+}
+
+#[derive(Deserialize)]
 struct TrackItem {
     kind: String,
     #[serde(flatten)]
@@ -383,6 +396,25 @@ impl DesktopSource {
 
     pub fn can_add_to_playlist(track: &Track) -> bool {
         track.source == "sora-pc" && is_video_id(&track.id)
+    }
+
+    pub fn rating(&self, id: &str) -> Result<Rating, Box<dyn std::error::Error>> {
+        let mut url = self.endpoint("api/mobile/rating");
+        url.query_pairs_mut().append_pair("id", id);
+        self.get_with_timeout(url, Duration::from_secs(5))
+    }
+
+    pub fn change_rating(&self, id: &str, liked: bool) -> Result<RatingChange, ureq::Error> {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(15)))
+            .max_redirects(0)
+            .build()
+            .into();
+        agent
+            .post(self.endpoint("api/mobile/rating").as_str())
+            .send_json(json!({"id": id, "liked": liked}))?
+            .body_mut()
+            .read_json()
     }
 
     pub fn lyrics(&self, track: &Track) -> Result<Lyrics, Box<dyn std::error::Error>> {

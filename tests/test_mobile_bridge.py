@@ -4,7 +4,9 @@ from fastapi import FastAPI, Request
 from fastapi.responses import Response
 from fastapi.testclient import TestClient
 
-from backend.mobile_bridge import PLAYLIST_EDITOR_SCOPE, PlaybackBridge
+from backend.mobile_bridge import (
+    PLAYLIST_EDITOR_SCOPE, RATING_ACCESS_SCOPE, RATING_EDITOR_SCOPE, PlaybackBridge,
+)
 
 
 class PlaybackBridgeTests(unittest.TestCase):
@@ -41,6 +43,17 @@ class PlaybackBridgeTests(unittest.TestCase):
         def edit(request: Request):
             self.assertTrue(request.scope.get(PLAYLIST_EDITOR_SCOPE))
             return {"id": "localpl_mock"}
+
+        @app.get("/api/mobile/rating")
+        def rating(request: Request, id: str):
+            self.assertTrue(request.scope.get(RATING_ACCESS_SCOPE))
+            return {"id": id, "editable": request.scope.get(RATING_EDITOR_SCOPE)}
+
+        @app.post("/api/mobile/rating")
+        def rate(request: Request):
+            self.assertTrue(request.scope.get(RATING_EDITOR_SCOPE))
+            self.assertFalse(request.scope.get(PLAYLIST_EDITOR_SCOPE))
+            return {"ok": True}
 
         self.bridge = PlaybackBridge(app, "test-key")
         self.client = TestClient(self.bridge, client=("192.168.0.8", 54230))
@@ -90,3 +103,18 @@ class PlaybackBridgeTests(unittest.TestCase):
         self.assertEqual(client.post(route, json=body).json(), {"id": "localpl_mock"})
         editor.enabled = False
         self.assertEqual(client.post(route, json=body).status_code, 404)
+
+    def test_rating_permission_is_independent_from_playlist_editing(self):
+        route = "/m/test-key/api/mobile/rating"
+        body = {"id": "abcdefghijk", "liked": True}
+        playlist_editor = PlaybackBridge(self.bridge.app, "test-key", playlist_editing=True)
+        playlist_client = TestClient(playlist_editor, client=("192.168.0.8", 54321))
+        self.assertFalse(playlist_client.get(route, params={"id": body["id"]}).json()["editable"])
+        self.assertEqual(playlist_client.post(route, json=body).status_code, 404)
+        rating_editor = PlaybackBridge(self.bridge.app, "test-key", rating_editing=True)
+        rating_client = TestClient(rating_editor, client=("192.168.0.8", 54322))
+        self.assertTrue(rating_client.get(route, params={"id": body["id"]}).json()["editable"])
+        self.assertEqual(rating_client.post(route, json=body).json(), {"ok": True})
+        self.assertEqual(rating_client.post(route.replace("test-key", "bad-key"), json=body).status_code, 404)
+        self.assertEqual(rating_client.post("/m/test-key/api/rate", json=body).status_code, 404)
+        self.assertEqual(rating_client.post("/m/test-key/api/mobile/edit-playlist", json=body).status_code, 404)

@@ -303,6 +303,8 @@ export component SoraWindow inherits Window {
     in property <bool> playlist-editable;
     in property <bool> playlist-busy;
     in property <bool> playing-playlist-eligible;
+    in property <bool> playing-liked;
+    in property <bool> rating-busy;
     in property <[SongRow]> playlist-choices;
     in property <string> playlist-track-title;
     in-out property <string> playlist-notice;
@@ -383,6 +385,7 @@ export component SoraWindow inherits Window {
     callback open-library(int);
     callback play-recent(int);
     callback clear-recent();
+    callback toggle-rating();
     callback open-collection(string);
     callback back-from-collection();
     callback refresh-library();
@@ -1033,14 +1036,26 @@ export component SoraWindow inherits Window {
             lyrics-scroll := ScrollView {
                 vertical-stretch: 1;
                 VerticalLayout {
+                    alignment: start;
                     spacing: 5px;
-                    HorizontalLayout {
-                        alignment: center;
-                        Cover {
-                            width: min(root.width * 0.57, 250px);
+                    Rectangle {
+                        height: album-cover.width;
+                        album-cover := Cover {
+                            width: min(root.width * 0.57, 250px, max(1px, parent.width - 96px));
                             height: self.width;
+                            x: (parent.width - self.width) / 2;
                             artwork: root.artwork;
                             has-art: root.has-art;
+                        }
+                        if root.playing-playlist-eligible: TransportAction {
+                            icon: root.playing-liked ? @image-url("icons/liked-filled.svg") : @image-url("icons/liked.svg");
+                            description: root.rating-busy ? "Đang kiểm tra nút thích"
+                                : root.playing-liked ? "Bỏ thích bài hát" : "Thích bài hát";
+                            active: root.playing-liked;
+                            available: !root.rating-busy;
+                            x: parent.width - self.width;
+                            y: parent.height - self.height;
+                            activated => { root.toggle-rating(); }
                         }
                     }
                     Text { text: root.playing-title; color: Theme.current.text; font-weight: 700; font-size: 22px; horizontal-alignment: center; wrap: word-wrap; }

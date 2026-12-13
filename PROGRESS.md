@@ -1,5 +1,10 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Thích và bỏ thích trong Now Playing (`2026-12-13 09:47 (+07:00)`)
+
+- Điện thoại dùng cùng trạng thái thích bài của Sora PC. Chủ PC cấp quyền thích bài riêng khi bật kết nối. Link chỉ nghe xem được trạng thái và từ chối thao tác sửa. Trạng thái do API lưu riêng khỏi dữ liệu hàng đợi để lần tự lưu giao diện PC không ghi đè thay đổi từ điện thoại.
+- Đã thích, mở lại ứng dụng rồi bỏ thích một bài thử trên Android trong Orca. PyWebView của Sora PC hiển thị cùng trạng thái khi lấy lại tiêu điểm và giữ trạng thái qua lần tự lưu. Phần gửi lên YouTube Music dùng phản hồi mô phỏng và dữ liệu PC thử được lưu riêng. Đạt 18 kiểm thử lõi Rust và 8 kiểm thử Python cho bridge/OAuth.
+
 ### Mở thẳng ô kết nối nguồn nhạc từ Hub (`2026-12-13 09:34 (+07:00)`)
 
 - **Cài đặt nguồn nhạc** ở thư viện đưa thẳng tới mục **Máy chủ Sora PC**. Nút quay lại đưa về đúng thư viện đang mở. Đã thực hiện kết nối bằng luồng này và thấy hai playlist thử trên bản Android trong Orca.

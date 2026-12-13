@@ -617,13 +617,7 @@
           openAddToPlaylistModal(track);
         } else if (act === "like") {
           const nextLiked = !appState.likedIds.has(track.id);
-          if (nextLiked) appState.likedIds.add(track.id); else appState.likedIds.delete(track.id);
-          updateLikeButton();
-          fetch("/api/rate", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ id: track.id, liked: nextLiked }),
-          }).catch(() => {});
+          setTrackLiked(track, nextLiked);
           toast(nextLiked ? `Đã thích "${track.title}"` : `Đã bỏ thích "${track.title}"`);
         } else if (act === "download") {
           triggerDownload(track);

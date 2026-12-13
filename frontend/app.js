@@ -694,7 +694,6 @@ function scheduleSaveState() {
         desktop: appState.desktop,
         lyricsBilingual: appState.lyricsBilingual,
         recentTracks: appState.recentTracks.slice(0, 50),
-        likedIds: Array.from(appState.likedIds),
       }),
     }).catch(() => {});
   }, 450);
@@ -1388,6 +1387,34 @@ function updateLikeButton() {
   const tr = appState.queue[appState.currentIndex];
   $("#btn-like").classList.toggle("liked", !!(tr && appState.likedIds.has(tr.id)));
 }
+
+let likeRevision = 0;
+let likeWrites = Promise.resolve();
+let pendingLikeWrites = 0;
+
+function setTrackLiked(track, liked) {
+  if (liked) appState.likedIds.add(track.id); else appState.likedIds.delete(track.id);
+  updateLikeButton();
+  likeRevision += 1;
+  pendingLikeWrites += 1;
+  likeWrites = likeWrites.then(() => fetch("/api/rate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id: track.id, liked }),
+  })).catch(() => {}).finally(() => { pendingLikeWrites -= 1; });
+}
+
+window.addEventListener("focus", async () => {
+  if (pendingLikeWrites) return;
+  const revision = likeRevision;
+  try {
+    const response = await api("/api/ratings");
+    if (revision === likeRevision && Array.isArray(response.likedIds)) {
+      appState.likedIds = new Set(response.likedIds);
+      updateLikeButton();
+    }
+  } catch {}
+});
 
 /* ==========================================================================
    QUEUE PLAYBACK HELPERS
@@ -2507,6 +2534,10 @@ function renderSettingsView() {
           <span>Cho phép sửa playlist cục bộ từ điện thoại</span>
           <input id="mobile-playback-edit" type="checkbox">
         </label>
+        <label class="setting-row" for="mobile-playback-rate">
+          <span>Cho phép thích hoặc bỏ thích bài hát từ điện thoại</span>
+          <input id="mobile-playback-rate" type="checkbox">
+        </label>
         <div class="setting-row">
           <input id="mobile-playback-address" class="modal-input" readonly hidden aria-label="Địa chỉ kết nối Sora Mobile" style="min-width:0;flex:1">
           <button class="secondary-btn" id="mobile-playback-copy" hidden>Sao chép</button>
@@ -2580,14 +2611,17 @@ function renderSettingsView() {
   const mobileCopy = $("#mobile-playback-copy");
   const mobileStatus = $("#mobile-playback-status");
   const mobileEdit = $("#mobile-playback-edit");
-  if (mobileAddress && mobileToggle && mobileCopy && mobileStatus && mobileEdit) {
+  const mobileRate = $("#mobile-playback-rate");
+  if (mobileAddress && mobileToggle && mobileCopy && mobileStatus && mobileEdit && mobileRate) {
     const desktop = window.pywebview?.api;
-    const updateMobilePlayback = ({ address, error, playlist_editing }) => {
+    const updateMobilePlayback = ({ address, error, playlist_editing, rating_editing }) => {
       mobileAddress.hidden = !address;
       mobileAddress.value = address || "";
       mobileCopy.hidden = !address;
       mobileEdit.disabled = Boolean(address);
+      mobileRate.disabled = Boolean(address);
       if (typeof playlist_editing === "boolean") mobileEdit.checked = playlist_editing;
+      if (typeof rating_editing === "boolean") mobileRate.checked = rating_editing;
       mobileToggle.textContent = address ? "Tắt kết nối" : "Bật kết nối";
       mobileStatus.textContent = error || (address
         ? "Mở Settings trên điện thoại và dán địa chỉ vào mục Máy chủ Sora PC."
@@ -2609,7 +2643,7 @@ function renderSettingsView() {
           await desktop.stop_mobile_playback();
           updateMobilePlayback({});
         } else {
-          updateMobilePlayback(await desktop.start_mobile_playback(mobileEdit.checked));
+          updateMobilePlayback(await desktop.start_mobile_playback(mobileEdit.checked, mobileRate.checked));
         }
       } catch {
         updateMobilePlayback({ address: mobileAddress.value, error: "Chưa thay đổi được kết nối điện thoại." });
@@ -3136,14 +3170,7 @@ function bindEvents() {
   $("#btn-like").addEventListener("click", async () => {
     const tr = appState.queue[appState.currentIndex];
     if (!tr || tr.source === "local") return;
-    const liked = !appState.likedIds.has(tr.id);
-    if (liked) appState.likedIds.add(tr.id); else appState.likedIds.delete(tr.id);
-    updateLikeButton();
-    fetch("/api/rate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: tr.id, liked }),
-    }).catch(() => {});
+    setTrackLiked(tr, !appState.likedIds.has(tr.id));
   });
 
   $("#btn-download").addEventListener("click", () => triggerDownload(appState.queue[appState.currentIndex]));

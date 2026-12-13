@@ -8,7 +8,7 @@ mod player;
 mod youtube;
 
 use catalog::Song;
-use desktop::{Collection, DesktopSource, LibraryContent, LibraryKind, PlaylistChange};
+use desktop::{Collection, DesktopSource, LibraryContent, LibraryKind, PlaylistChange, Rating, RatingChange};
 #[cfg(any(target_os = "android", target_os = "ios"))]
 use google_account::BrowserReturn;
 use google_account::{AccountStatus, GoogleClient, GoogleFlow, GoogleSession};
@@ -70,6 +70,9 @@ struct State {
     opening: bool,
     streaming: bool,
     playback_generation: u64,
+    rating_probe: Option<(u64, u64)>,
+    rating_change: Option<(u64, String)>,
+    rating_editable: bool,
     search_radio_generation: Option<u64>,
     cover_for: String,
     covers: HashMap<String, slint::Image>,
@@ -204,6 +207,8 @@ enum Event {
     PlaylistAccess(u64, bool),
     PlaylistChoices(u64, Result<Vec<Collection>, String>),
     PlaylistChanged(u64, u64, i32, Result<(), ureq::Error>),
+    Rating(u64, u64, Option<Rating>),
+    RatingChanged(u64, String, Result<RatingChange, ureq::Error>),
     Search(u64, Result<SearchResults, String>),
     SearchRadio(u64, Vec<Track>),
     Library(u64, Result<LibraryContent, String>),
@@ -584,6 +589,7 @@ fn render_track(ui: &SoraWindow, state: &State) {
     if ui.get_playing_id().as_str() != id {
         ui.set_lyrics_status("".into());
         ui.set_lyrics_retry(false);
+        ui.set_playing_liked(false);
     }
     ui.set_playing_id(id.into());
     ui.set_playing_title(track.map_or("", |track| &track.title).into());
@@ -591,6 +597,37 @@ fn render_track(ui: &SoraWindow, state: &State) {
     ui.set_playing_playlist_eligible(track.is_some_and(DesktopSource::can_add_to_playlist));
     render_lyrics(ui, track.and_then(|track| track.lyrics.as_ref()));
     render_current_download(ui, state);
+}
+
+fn request_rating(ui: &SoraWindow, state: &mut State, sender: &mpsc::Sender<Event>) {
+    if ui.get_page() != 5 || state.rating_change.is_some() {
+        return;
+    }
+    let track = state.queue.current().filter(|track| DesktopSource::can_add_to_playlist(track));
+    let (Some(source), Some(track)) = (state.desktop.as_ref(), track) else {
+        state.rating_editable = false;
+        ui.set_rating_busy(false);
+        return;
+    };
+    if state.settings.offline || state.google_account().is_some() {
+        state.rating_probe = None;
+        state.rating_editable = false;
+        ui.set_rating_busy(false);
+        ui.set_playing_liked(false);
+        return;
+    }
+    let key = (state.desktop_generation, state.playback_generation);
+    if state.rating_probe == Some(key) {
+        return;
+    }
+    state.rating_probe = Some(key);
+    state.rating_editable = false;
+    ui.set_rating_busy(true);
+    let (source, id, sender) = (source.clone(), track.id.clone(), sender.clone());
+    std::thread::spawn(move || {
+        let rating = source.rating(&id).ok();
+        let _ = sender.send(Event::Rating(key.0, key.1, rating));
+    });
 }
 
 fn render_lyrics(ui: &SoraWindow, lyrics: Option<&Lyrics>) {
@@ -1451,6 +1488,41 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     {
+        let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
+        ui.on_toggle_rating(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut state = state.borrow_mut();
+            let (Some(source), Some(track)) = (state.desktop.clone(), state.queue.current()) else {
+                ui.set_status("Kết nối Sora PC để thích bài".into());
+                return;
+            };
+            if state.rating_change.is_some() || !DesktopSource::can_add_to_playlist(track) {
+                return;
+            }
+            if state.settings.offline || state.google_account().is_some() || !state.rating_editable
+                || state.rating_probe != Some((state.desktop_generation, state.playback_generation))
+            {
+                let status = if state.settings.offline {
+                    "Tắt Offline để thích bài trên Sora PC"
+                } else if state.google_account().is_some() {
+                    "Tài khoản Google trên điện thoại hiện chỉ đọc thư viện"
+                } else {
+                    "Bật quyền thích bài trong mục Phát trên điện thoại của Sora PC"
+                };
+                ui.set_status(status.into());
+                return;
+            }
+            let (generation, id, liked, events) =
+                (state.desktop_generation, track.id.clone(), !ui.get_playing_liked(), events.clone());
+            state.rating_change = Some((generation, id.clone()));
+            ui.set_rating_busy(true);
+            std::thread::spawn(move || {
+                let result = source.change_rating(&id, liked);
+                let _ = events.send(Event::RatingChanged(generation, id, result));
+            });
+        });
+    }
+    {
         let (state, ui, downloads, controls) = (
             state.clone(),
             ui.as_weak(),
@@ -1865,6 +1937,11 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     match result {
                         Ok(source) => {
                             state.desktop = source;
+                            state.rating_change = None;
+                            state.rating_probe = None;
+                            state.rating_editable = false;
+                            ui.set_rating_busy(false);
+                            ui.set_playing_liked(false);
                             ui.set_playlist_editable(false);
                             state.search_radio_generation = None;
                             state.google_generation += 1;
@@ -1981,6 +2058,46 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 Event::PlaylistAccess(..) | Event::PlaylistChoices(..) | Event::PlaylistChanged(..) => {}
+                Event::Rating(desktop, playback, result)
+                    if state.rating_probe == Some((desktop, playback))
+                        && desktop == state.desktop_generation
+                        && playback == state.playback_generation
+                        && !state.settings.offline
+                        && state.google_account().is_none() =>
+                {
+                    state.rating_editable = result.as_ref().is_some_and(|rating| rating.editable);
+                    ui.set_playing_liked(result.is_some_and(|rating| rating.liked));
+                    ui.set_rating_busy(false);
+                }
+                Event::RatingChanged(generation, id, result)
+                    if state.rating_change.as_ref().is_some_and(|(pending, track)| {
+                        *pending == generation && *track == id
+                    }) =>
+                {
+                    state.rating_change = None;
+                    state.rating_probe = None;
+                    ui.set_rating_busy(false);
+                    if generation == state.desktop_generation
+                        && state.queue.current().is_some_and(|track| track.id == id)
+                    {
+                        match result {
+                            Ok(rating) => {
+                                state.rating_probe = Some((generation, state.playback_generation));
+                                ui.set_playing_liked(rating.liked);
+                                ui.set_status(if rating.remote_synced {
+                                    if rating.liked { "Đã thích bài trên YouTube Music" }
+                                    else { "Đã bỏ thích bài trên YouTube Music" }
+                                } else if rating.liked {
+                                    "Đã thích bài trên Sora PC"
+                                } else {
+                                    "Đã bỏ thích bài trên Sora PC"
+                                }.into());
+                            }
+                            Err(_) => ui.set_status("Chưa xác nhận được thay đổi trên Sora PC".into()),
+                        }
+                    }
+                }
+                Event::Rating(..) | Event::RatingChanged(..) => {}
                 Event::DesktopCatalog(generation, Ok(songs)) if generation == state.desktop_generation => {
                     let urls = songs.iter().take(12).map(|song| song.track.thumbnail.clone());
                     request_covers(&mut state, &cover_events, urls);
@@ -2255,6 +2372,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             refresh_catalog(&ui, &state);
         }
         request_lyrics(&ui, &mut state, &cover_events);
+        request_rating(&ui, &mut state, &cover_events);
         for (generation, status) in playback.borrow_mut().drain() {
             if generation != state.playback_generation {
                 continue;

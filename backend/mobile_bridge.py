@@ -29,6 +29,9 @@ _LOCAL_PLAYLIST = re.compile(r"/api/playlist/(localpl_[A-Za-z0-9_-]{1,150})")
 _PLAYLIST_ACCESS = "/api/mobile/playlist-access"
 _PLAYLIST_CHANGE = "/api/mobile/edit-playlist"
 PLAYLIST_EDITOR_SCOPE = "sora_playlist_editor"
+_RATING = "/api/mobile/rating"
+RATING_ACCESS_SCOPE = "sora_rating_access"
+RATING_EDITOR_SCOPE = "sora_rating_editor"
 
 
 def _is_lan(value: str) -> bool:
@@ -40,11 +43,12 @@ def _is_lan(value: str) -> bool:
 
 
 class PlaybackBridge:
-    def __init__(self, app, token: str, *, playlist_editing: bool = False) -> None:
+    def __init__(self, app, token: str, *, playlist_editing: bool = False, rating_editing: bool = False) -> None:
         self.app = app
         self.token = token
         self.enabled = True
         self.playlist_editing = playlist_editing
+        self.rating_editing = rating_editing
 
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] != "http":
@@ -71,14 +75,16 @@ class PlaybackBridge:
             return
 
         local_playlist = _LOCAL_PLAYLIST.fullmatch(resource)
-        edit = self.playlist_editing and method == "POST" and resource == _PLAYLIST_CHANGE
+        edit_playlist = self.playlist_editing and method == "POST" and resource == _PLAYLIST_CHANGE
+        rating = resource == _RATING
+        edit_rating = rating and self.rating_editing and method == "POST"
         read = method in ("GET", "HEAD") and (
-            resource in _READ or _TRACK.fullmatch(resource) or _COLLECTION.fullmatch(resource) or local_playlist
+            resource in _READ or _TRACK.fullmatch(resource) or _COLLECTION.fullmatch(resource) or local_playlist or rating
         )
-        if not (edit or read):
+        if not (edit_playlist or edit_rating or read):
             await Response(status_code=404)(scope, receive, send)
             return
-        if edit:
+        if edit_playlist or edit_rating:
             headers = dict(scope.get("headers", ()))
             body_size = headers.get(b"content-length", b"")
             if not body_size.isdigit() or len(body_size) > 4 or not 0 < int(body_size) <= 8192:
@@ -100,7 +106,12 @@ class PlaybackBridge:
 
         if local_playlist:
             resource = f"/api/mobile/playlist/{local_playlist[1]}"
-        request = {**scope, "path": resource, "raw_path": resource.encode("ascii"), PLAYLIST_EDITOR_SCOPE: edit}
+        request = {
+            **scope, "path": resource, "raw_path": resource.encode("ascii"),
+            PLAYLIST_EDITOR_SCOPE: edit_playlist,
+            RATING_ACCESS_SCOPE: rating,
+            RATING_EDITOR_SCOPE: rating and self.rating_editing,
+        }
         await self.app(request, receive, send_private)
 
 
@@ -114,9 +125,13 @@ class MobileBridge:
 
     def status(self) -> dict[str, str | bool]:
         with self._lock:
-            return {"address": self._url, "playlist_editing": bool(self._bridge and self._bridge.playlist_editing)}
+            return {
+                "address": self._url,
+                "playlist_editing": bool(self._bridge and self._bridge.playlist_editing),
+                "rating_editing": bool(self._bridge and self._bridge.rating_editing),
+            }
 
-    def start(self, *, playlist_editing: bool = False) -> str:
+    def start(self, *, playlist_editing: bool = False, rating_editing: bool = False) -> str:
         with self._lock:
             if self._url:
                 return self._url
@@ -127,7 +142,9 @@ class MobileBridge:
                 listener.bind((address, 0))
                 listener.listen()
                 port = listener.getsockname()[1]
-                bridge = PlaybackBridge(self.app, token, playlist_editing=playlist_editing)
+                bridge = PlaybackBridge(
+                    self.app, token, playlist_editing=playlist_editing, rating_editing=rating_editing,
+                )
                 server = uvicorn.Server(uvicorn.Config(
                     bridge, lifespan="off", access_log=False, log_level="warning",
                     proxy_headers=False, ws="none", timeout_graceful_shutdown=3,

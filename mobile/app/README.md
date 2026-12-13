@@ -16,6 +16,8 @@ Trong album, playlist hoặc mục bài hát đã thích, bấm **Tải tất c�
 
 Trên Sora PC, chọn **Cho phép sửa playlist cục bộ từ điện thoại** trước khi bấm **Bật kết nối**. Dùng địa chỉ của lần kết nối đó trên điện thoại. **Thư viện → Playlists** có nút tạo, đổi tên, bỏ bài và xóa playlist cục bộ. Trong **Now Playing**, nút **+** thêm bài đang phát vào một playlist cục bộ của PC.
 
+Để dùng nút trái tim cho bài từ Sora PC, bật **Cho phép thích hoặc bỏ thích bài hát từ điện thoại** trước khi tạo địa chỉ kết nối. Nút trái tim đọc và ghi trạng thái trên Sora PC. Nếu PC đang đăng nhập YouTube Music, Sora cũng gửi thay đổi tới tài khoản đó và hiển thị kết quả. Thư viện của tài khoản Google đăng nhập trên điện thoại hiện có quyền đọc.
+
 ## Settings
 
 Mobile dùng bảng màu và 22 preset của Sora PC. **Audio Pro** có chỉnh âm lượng, tốc độ và Auto-Radio. Auto-Radio bổ sung bài chưa có trong hàng đợi từ danh mục đang mở, ưu tiên cùng nghệ sĩ. **Offline** chỉ phát bài đã tải và tự bỏ qua bài cần mạng khi chuyển bài. **Cache & Cập nhật** hiển thị dung lượng tải xuống, phiên bản và thao tác dọn ảnh bìa trong bộ nhớ. Theme, âm lượng, tốc độ, chế độ Offline và Auto-Radio được lưu qua lần mở lại.

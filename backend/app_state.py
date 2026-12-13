@@ -156,6 +156,16 @@ class AppState:
         with self._lock:
             return dict(self.state)
 
+    def set_liked(self, track_id: str, liked: bool) -> None:
+        with self._lock:
+            ids = dict.fromkeys(self.state.get("likedIds") or [])
+            if liked:
+                ids[track_id] = None
+            else:
+                ids.pop(track_id, None)
+            self.state["likedIds"] = list(ids)
+            self._save_unlocked(self.state)
+
     def update(self, patch: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
             allowed = {

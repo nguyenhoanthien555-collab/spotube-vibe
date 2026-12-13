@@ -19,7 +19,7 @@ from .app_state import AppState, extract_local_cover
 from .audio_engine import MIME_MAP, AudioEngine
 from .discord_rpc import DiscordRPCService
 from .lyrics_service import LyricsService
-from .mobile_bridge import PLAYLIST_EDITOR_SCOPE
+from .mobile_bridge import PLAYLIST_EDITOR_SCOPE, RATING_ACCESS_SCOPE, RATING_EDITOR_SCOPE
 from .mobile_google import router as mobile_google_router
 from .spotube_sync import clear_ytmusic_cookies, save_ytmusic_cookies
 from .stats_service import StatsService
@@ -98,6 +98,12 @@ class BatchDownloadBody(BaseModel):
 class RateBody(BaseModel):
     id: str
     liked: bool
+
+
+class MobileRateBody(RateBody):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(pattern=r"^[A-Za-z0-9_-]{11}$")
 
 
 class LyricsTranslateBody(BaseModel):
@@ -490,17 +496,33 @@ def api_radio(
         return {"tracks": [], "error": str(exc)}
 
 
+@app.get("/api/ratings")
+def api_ratings() -> dict[str, Any]:
+    return {"likedIds": state_store.get().get("likedIds") or []}
+
+
 @app.post("/api/rate")
 def api_rate(body: RateBody) -> dict[str, Any]:
-    st = state_store.get()
-    liked = set(st.get("likedIds") or [])
-    if body.liked:
-        liked.add(body.id)
-    else:
-        liked.discard(body.id)
-    state_store.update({"likedIds": list(liked)})
+    state_store.set_liked(body.id, body.liked)
     remote_ok = ytm_service.rate_song(body.id, "LIKE" if body.liked else "INDIFFERENT")
     return {"ok": True, "liked": body.liked, "remoteSynced": remote_ok}
+
+
+@app.get("/api/mobile/rating")
+def api_mobile_rating(request: Request, id: str = Query(pattern=r"^[A-Za-z0-9_-]{11}$")) -> dict[str, bool]:
+    if not request.scope.get(RATING_ACCESS_SCOPE):
+        raise HTTPException(status_code=404, detail="Rating unavailable")
+    return {
+        "liked": id in (state_store.get().get("likedIds") or []),
+        "editable": bool(request.scope.get(RATING_EDITOR_SCOPE)),
+    }
+
+
+@app.post("/api/mobile/rating")
+def api_mobile_rate(request: Request, body: MobileRateBody) -> dict[str, Any]:
+    if not request.scope.get(RATING_EDITOR_SCOPE):
+        raise HTTPException(status_code=404, detail="Rating unavailable")
+    return api_rate(body)
 
 
 class LyricsOverrideBody(BaseModel):
