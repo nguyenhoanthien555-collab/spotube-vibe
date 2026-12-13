@@ -1,5 +1,10 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Mở thẳng ô kết nối nguồn nhạc từ Hub (`2026-12-13 09:34 (+07:00)`)
+
+- **Cài đặt nguồn nhạc** ở thư viện đưa thẳng tới mục **Máy chủ Sora PC**. Nút quay lại đưa về đúng thư viện đang mở. Đã thực hiện kết nối bằng luồng này và thấy hai playlist thử trên bản Android trong Orca.
+- Tìm “Lovers Rock” của TV Girl trong YouTube Music. Android báo MediaPlayer 48 kHz đang phát, cửa sổ trên cùng vẫn là Sora và Now Playing hiển thị lời đồng bộ. Tải bài khi đang nghe, xem bài hiện ngay trong Đã tải và phát lại bằng MediaPlayer sau khi tắt Wi-Fi lẫn dữ liệu.
+
 ### Căn lại vùng chạm ở Hub và thêm Nghe gần đây (`2026-12-13 09:26 (+07:00)`)
 
 - Hub dùng các biểu tượng của Sora PC cho Playlists, Liked Songs, Albums, Artists và Nhạc trên máy. Hàng điều hướng giữ trọn vùng chạm tới mép phải. Vuốt dọc trong Hub, Search, danh sách bài và Hàng đợi dùng vùng cuộn của từng màn.

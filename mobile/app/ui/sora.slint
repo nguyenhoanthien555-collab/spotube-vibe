@@ -369,6 +369,7 @@ export component SoraWindow inherits Window {
     out property <int> return-page: 0;
     in-out property <int> collection-return-page: 7;
     out property <int> settings-return-page: 0;
+    property <bool> settings-show-source;
     property <bool> keyboard-open: root.virtual-keyboard-size.height > 0px;
     callback connect(string);
     callback connect-desktop(string);
@@ -413,9 +414,17 @@ export component SoraWindow inherits Window {
 
     function open-detail(destination: int) {
         blur.focus();
-        if destination == 3 { root.settings-return-page = root.page; }
+        if destination == 3 {
+            root.settings-return-page = root.page;
+            root.settings-show-source = false;
+        }
         if (root.page != 3 && root.page != 5) { root.return-page = root.page; }
         root.page = destination;
+    }
+
+    function open-source-settings() {
+        root.open-detail(3);
+        root.settings-show-source = true;
     }
 
     function navigate(destination: int) {
@@ -501,7 +510,7 @@ export component SoraWindow inherits Window {
 
         if root.page == 3: SettingsPage {
             vertical-stretch: 1;
-            show-source: root.source-needed-title != "" ||
+            show-source: root.settings-show-source || root.source-needed-title != "" ||
                 (root.settings-return-page == 1 && root.search-collections && !root.desktop-connected);
             catalog-url <=> root.catalog-url;
             desktop-url <=> root.desktop-url;
@@ -850,11 +859,11 @@ export component SoraWindow inherits Window {
             if root.library-status != "": Text { text: root.library-status; color: Theme.current.secondary; wrap: word-wrap; }
             if !root.desktop-connected && root.library-status != "": Chip {
                 label: "Cài đặt nguồn nhạc";
-                selected => { root.open-detail(3); }
+                selected => { root.open-source-settings(); }
             }
             if root.desktop-connected && !root.library-loading && root.library-status != "": Chip {
                 label: root.offline ? "Cài đặt nguồn nhạc" : "Thử lại";
-                selected => { if root.offline { root.open-detail(3); } else { root.refresh-library(); } }
+                selected => { if root.offline { root.open-source-settings(); } else { root.refresh-library(); } }
             }
             if root.page == 7 && root.library-playlists && root.playlist-editable && !root.offline: Chip {
                 label: "+ Tạo playlist";
