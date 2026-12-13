@@ -111,6 +111,15 @@ final class SoraMobileUITests: XCTestCase {
         attachScreenshot("Sleep countdown")
         tap(try waitForText("Hủy hẹn giờ"), in: app)
         try waitForText("Now Playing")
+
+        let beforeHome = try playbackSeconds()
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5))
+        RunLoop.current.run(until: Date().addingTimeInterval(18))
+        app.activate()
+        let afterHome = try playbackSeconds()
+        XCTAssertGreaterThanOrEqual(afterHome - beforeHome, 13, "The track should keep playing on Home")
+        attachScreenshot("Elapsed time advanced while Sora was in the background")
     }
 
     private struct Line {
@@ -146,13 +155,23 @@ final class SoraMobileUITests: XCTestCase {
     @MainActor
     private func waitForPlayback(second: Int) throws {
         try waitForLine("player elapsed time of at least \(second) seconds", timeout: 45) { line in
-            // The elapsed time is on the left of the player, away from duration and status-bar time.
-            guard line.bounds.midX < 0.15, (0.12 ... 0.29).contains(line.bounds.midY) else {
-                return false
-            }
-            let parts = line.text.split(separator: ":").compactMap { Int($0) }
-            return parts.count == 2 && parts[0] * 60 + parts[1] >= second
+            Self.elapsedSeconds(in: line).map { $0 >= second } ?? false
         }
+    }
+
+    @MainActor
+    private func playbackSeconds() throws -> Int {
+        let line = try waitForLine("current transport time", timeout: 4) {
+            Self.elapsedSeconds(in: $0) != nil
+        }
+        return try XCTUnwrap(Self.elapsedSeconds(in: line))
+    }
+
+    private static func elapsedSeconds(in line: Line) -> Int? {
+        // The elapsed time is on the left of the player, away from duration and status-bar time.
+        guard line.bounds.midX < 0.15, (0.12 ... 0.29).contains(line.bounds.midY) else { return nil }
+        let parts = line.text.split(separator: ":").compactMap { Int($0) }
+        return parts.count == 2 ? parts[0] * 60 + parts[1] : nil
     }
 
     @MainActor

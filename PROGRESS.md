@@ -1,5 +1,10 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Phiên phát nhạc của iOS (`2026-12-13 10:06 (+07:00)`)
+
+- iOS cấu hình phiên `AVAudioSession` cho nhạc và bật chế độ âm thanh nền. App kích hoạt phiên khi bắt đầu phát hoặc tiếp tục, và báo lỗi nguồn nhạc nếu AVPlayer trả trạng thái thất bại.
+- Đã kiểm tra kiểu cho trình phát trên đích Rust `aarch64-apple-ios` và chạy 20 kiểm thử lõi. Bài kiểm thử iPhone Simulator đo tiến độ bài đã lưu trước khi về Home và sau khi mở lại app. Luồng hẹn giờ Android đã được kiểm tra thêm khi app ở nền, xác nhận MediaPlayer vẫn phát trước hạn và tạm dừng đúng hạn mà tiến trình không khởi động lại.
+
 ### Hẹn giờ tắt nhạc trong Now Playing (`2026-12-13 10:01 (+07:00)`)
 
 - Thêm các mốc 15, 30, 45 và 60 phút, số phút tùy chỉnh từ 1 đến 360, đếm ngược và nút hủy. Chế độ theo phút giảm âm lượng trong 8 giây cuối. Chế độ **Hết bài hiện tại** được xử lý trước Lặp và Auto-Radio.

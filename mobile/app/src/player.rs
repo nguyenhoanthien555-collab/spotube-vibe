@@ -422,6 +422,7 @@ impl PlatformPlayer {
             };
             let main_thread =
                 objc2::MainThreadMarker::new().ok_or("Trình phát cần chạy trên luồng chính")?;
+            Self::activate_session()?;
             let player = unsafe { AVPlayer::playerWithURL(&url, main_thread) };
             unsafe {
                 player.setVolume(volume);
@@ -430,6 +431,22 @@ impl PlatformPlayer {
             Ok(Self {
                 object: player,
                 speed,
+            })
+        })
+    }
+
+    fn activate_session() -> Result<(), String> {
+        use objc2_avf_audio::{AVAudioSession, AVAudioSessionCategoryPlayback};
+
+        objc2::rc::autoreleasepool(|_| unsafe {
+            let session = AVAudioSession::sharedInstance();
+            let category = AVAudioSessionCategoryPlayback
+                .ok_or("Thiết bị chưa hỗ trợ chế độ phát nhạc")?;
+            session.setCategory_error(category).map_err(|error| {
+                format!("Không thiết lập được chế độ phát nhạc: {error}")
+            })?;
+            session.setActive_error(true).map_err(|error| {
+                format!("Không mở được phiên âm thanh: {error}")
             })
         })
     }
@@ -458,6 +475,7 @@ impl PlatformPlayer {
                 self.object.pause();
                 Ok(false)
             } else {
+                Self::activate_session()?;
                 self.object.setRate(self.speed);
                 Ok(true)
             }
@@ -481,12 +499,26 @@ impl PlatformPlayer {
     }
 
     fn position(&mut self) -> Result<Update, String> {
+        use objc2_av_foundation::{AVPlayerItemStatus, AVPlayerStatus};
+
         unsafe {
+            let item = self.object.currentItem();
+            if let Some(item) = &item
+                && item.status() == AVPlayerItemStatus::Failed
+            {
+                return Err(item.error().map_or_else(
+                    || "Không đọc được nguồn nhạc".to_owned(),
+                    |error| error.localizedDescription().to_string(),
+                ));
+            }
+            if self.object.status() == AVPlayerStatus::Failed {
+                return Err(self.object.error().map_or_else(
+                    || "Phiên phát nhạc gặp lỗi".to_owned(),
+                    |error| error.localizedDescription().to_string(),
+                ));
+            }
             let elapsed = self.object.currentTime().seconds();
-            let duration = self
-                .object
-                .currentItem()
-                .map_or(0.0, |item| item.duration().seconds());
+            let duration = item.map_or(0.0, |item| item.duration().seconds());
             Ok(Update::Position {
                 elapsed: (elapsed * 1000.0) as u32,
                 duration: (duration * 1000.0) as u32,

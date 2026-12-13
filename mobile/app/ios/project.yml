@@ -23,6 +23,7 @@ targets:
         CFBundleDisplayName: Sora
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UIBackgroundModes: [audio]
         NSLocalNetworkUsageDescription: "Sora kết nối với máy tính của bạn để phát nhạc trên cùng mạng Wi-Fi."
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
