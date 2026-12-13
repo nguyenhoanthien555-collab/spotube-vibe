@@ -18,9 +18,15 @@ final class SoraMobileUITests: XCTestCase {
         try waitForText("Artists")
         tap(try waitForText("Nhạc trên máy"), in: app)
         tap(try waitForText("Nhập tệp nhạc"), in: app)
-        let cancelPicker = try waitForText("Cancel", timeout: 25)
+        let pickerTitle = try waitForText("Recents", timeout: 25, where: { $0.midY > 0.72 })
         attachScreenshot("Audio document picker")
-        tap(cancelPicker, in: app)
+        let closePicker = app.buttons.matching(NSPredicate(format: "label IN %@", ["Cancel", "Close"])).firstMatch
+        if closePicker.isHittable {
+            closePicker.tap()
+        } else {
+            // iOS 26 shows an icon at the trailing edge of the picker's title bar.
+            point(in: app, x: 0.90, y: 1 - pickerTitle.bounds.midY).tap()
+        }
         try waitForText("Nhập tệp nhạc")
         let back = point(in: app, x: 0.08, y: 0.105)
         back.tap()
