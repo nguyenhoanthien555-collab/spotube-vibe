@@ -62,6 +62,10 @@ pub fn is_allowed_update_url(raw: &str) -> bool {
         .any(|allowed| host.eq_ignore_ascii_case(allowed))
 }
 
+pub fn sha256_digest(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
 pub fn verify_sha256_hex(bytes: &[u8], expected_hex: &str) -> bool {
     let expected = expected_hex.trim();
     if expected.is_empty() {

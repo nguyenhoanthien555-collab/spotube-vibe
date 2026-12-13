@@ -1067,9 +1067,6 @@ impl PlatformPlayer {
 #[cfg(target_os = "android")]
 impl Drop for PlatformPlayer {
     fn drop(&mut self) {
-        if let Some(purl) = &self.proxy_url {
-            crate::stream_proxy::cancel_url(purl);
-        }
         if let Ok(mut env) = self.vm.attach_current_thread() {
             for fx in [&self.eq, &self.bass, &self.reverb, &self.loudness] {
                 if let Some(obj) = fx {
@@ -1078,6 +1075,9 @@ impl Drop for PlatformPlayer {
             }
             let _ = env.call_method(&self.object, "release", "()V", &[]);
             let _ = env.exception_clear();
+        }
+        if let Some(purl) = &self.proxy_url {
+            crate::stream_proxy::cancel_url(purl);
         }
     }
 }

@@ -3,6 +3,7 @@ mod catalog;
 mod cover_cache;
 mod desktop;
 mod google_account;
+mod google_oauth;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod import_audio;
 mod lyrics;
@@ -341,7 +342,8 @@ impl State {
 enum Event {
     Catalog(u64, String, Result<Vec<Song>, String>),
     YtmHome(u64, Result<youtube::HomeFeed, String>),
-    StreamResolved(u64, String, Result<stream_resolver::ResolvedStream, String>),
+    #[allow(dead_code)]
+    StreamResolved(u64, String, bool, Result<stream_resolver::ResolvedStream, String>),
     DesktopConnection(u64, Result<Option<DesktopSource>, String>),
     DesktopCatalog(u64, Result<Vec<Song>, String>),
     #[allow(dead_code)]
@@ -1348,7 +1350,7 @@ fn play(
     controls: &mpsc::Sender<Command>,
     events: &mpsc::Sender<Event>,
 ) {
-    play_from(ui, state, downloads, controls, events, 0, false);
+    play_from(ui, state, downloads, controls, events, 0, false, false);
 }
 
 fn play_from(
@@ -1359,6 +1361,7 @@ fn play_from(
     events: &mpsc::Sender<Event>,
     resume_ms: u32,
     force_refresh: bool,
+    bypass_proxy: bool,
 ) {
     if let Some(recorder) = &mut state.recorder {
         recorder.finish_track();
@@ -1373,6 +1376,9 @@ fn play_from(
     state.pending_seek_ms = resume_ms;
     if !force_refresh {
         state.mid_song_retries = 0;
+    }
+    if force_refresh && let Some(track) = state.queue.current() {
+        stream_resolver::invalidate(&track.id);
     }
     state.opening_since = Some(Instant::now());
     state.playback_generation += 1;
@@ -1452,12 +1458,16 @@ fn play_from(
                 if !force_refresh
                     && let Some(cached) = stream_resolver::cached(&track.id)
                 {
-                    let media = match stream_proxy::register(&track.id, cached.clone()) {
-                        Ok(proxy_url) => Media::Online(proxy_url),
-                        Err(_) => Media::OnlineWithHeaders(
-                            cached.url.to_string(),
-                            cached.user_agent,
-                        ),
+                    let media = if bypass_proxy {
+                        Media::OnlineWithHeaders(cached.url.to_string(), cached.user_agent)
+                    } else {
+                        match stream_proxy::register(&track.id, cached.clone()) {
+                            Ok(proxy_url) => Media::Online(proxy_url),
+                            Err(_) => Media::OnlineWithHeaders(
+                                cached.url.to_string(),
+                                cached.user_agent,
+                            ),
+                        }
                     };
                     ui.set_engine_state(1);
                     ui.set_status("Đang phát tức thì…".into());
@@ -1488,7 +1498,7 @@ fn play_from(
                     let events = events.clone();
                     std::thread::spawn(move || {
                         let res = stream_resolver::resolve(&id, force_refresh);
-                        let _ = events.send(Event::StreamResolved(generation, id, res));
+                        let _ = events.send(Event::StreamResolved(generation, id, bypass_proxy, res));
                     });
                 }
             } else if let Some(song) = state.song(&track.id) {
@@ -2043,6 +2053,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 state.streaming = false;
                 state.playing_active = false;
                 let _ = controls.send(Command::Stop(state.playback_generation));
+                player::stop_service();
                 ui.set_playing(false);
                 ui.set_elapsed(0.0);
                 ui.set_duration(0.0);
@@ -3515,7 +3526,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 Event::YtmHome(..) => {}
-                Event::StreamResolved(generation, id, result)
+                Event::StreamResolved(generation, id, bypass_proxy, result)
                     if generation == state.playback_generation =>
                 {
                     match result {
@@ -3523,12 +3534,19 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                             let vol = f32::from(state.settings.volume) / 100.0;
                             let spd = f32::from(state.settings.speed) / 100.0;
                             let dsp = state.dsp_config();
-                            let media = match stream_proxy::register(&id, resolved.clone()) {
-                                Ok(proxy_url) => Media::Online(proxy_url),
-                                Err(_) => Media::OnlineWithHeaders(
+                            let media = if bypass_proxy {
+                                Media::OnlineWithHeaders(
                                     resolved.url.to_string(),
                                     resolved.user_agent,
-                                ),
+                                )
+                            } else {
+                                match stream_proxy::register(&id, resolved.clone()) {
+                                    Ok(proxy_url) => Media::Online(proxy_url),
+                                    Err(_) => Media::OnlineWithHeaders(
+                                        resolved.url.to_string(),
+                                        resolved.user_agent,
+                                    ),
+                                }
                             };
                             ui.set_engine_state(1);
                             let resume_ms = state.pending_seek_ms;
@@ -4171,7 +4189,7 @@ fn toggle_or_reopen(
     if !state.loaded || stuck_opening {
         let resume = state.last_elapsed_ms;
         state.mid_song_retries = 0;
-        play_from(ui, state, downloads, controls, events, resume, false);
+        play_from(ui, state, downloads, controls, events, resume, false, false);
     } else {
         let _ = controls.send(Command::Toggle);
     }
@@ -4237,7 +4255,7 @@ fn try_mid_song_recover(
     events: &mpsc::Sender<Event>,
     resume_ms: u32,
 ) -> bool {
-    if !state.streaming || state.mid_song_retries >= 2 {
+    if !state.streaming || state.mid_song_retries >= 3 {
         return false;
     }
     let Some(track) = state.queue.current() else {
@@ -4246,9 +4264,14 @@ fn try_mid_song_recover(
     if !stream_resolver::valid_video_id(&track.id) {
         return false;
     }
-    let next_retry = state.mid_song_retries + 1;
-    let resume = resume_ms.max(state.last_elapsed_ms);
-    play_from(ui, state, downloads, controls, events, resume, true);
+    let attempt = state.mid_song_retries;
+    let next_retry = attempt + 1;
+    let (target_ms, bypass_proxy) = match attempt {
+        0 => (resume_ms.max(state.last_elapsed_ms), false),
+        1 => (resume_ms.max(state.last_elapsed_ms), true),
+        _ => (0, false),
+    };
+    play_from(ui, state, downloads, controls, events, target_ms, true, bypass_proxy);
     state.mid_song_retries = next_retry;
     true
 }
@@ -4345,7 +4368,7 @@ fn drain_playback_state(
             Ok(Update::NeedsReopen { resume_ms }) => {
                 let resume = resume_ms.max(state.last_elapsed_ms);
                 state.mid_song_retries = 0;
-                play_from(ui, state, downloads, controls, events, resume, state.streaming);
+                play_from(ui, state, downloads, controls, events, resume, state.streaming, false);
             }
             Ok(Update::SleepElapsed { request, reopen })
                 if request == state.sleep_request && state.sleep_deadline.is_some() =>
@@ -4394,7 +4417,12 @@ fn drain_playback_state(
                 player::stop_service();
                 ui.set_playing(false);
                 ui.set_engine_state(0);
-                ui.set_status(format!("Không phát được: {error}").into());
+                let friendly = if error.contains("-1004") || error.contains("Loi doc luong") {
+                    "Mất kết nối luồng phát (-1004). Kiểm tra mạng rồi bấm Phát để thử lại.".to_owned()
+                } else {
+                    format!("Không phát được: {error}")
+                };
+                ui.set_status(friendly.into());
             }
         }
     }

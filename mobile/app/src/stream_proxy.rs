@@ -2,11 +2,11 @@ use crate::stream_resolver::ResolvedStream;
 use sora_mobile_core::downloads::{AudioFormat, Downloads};
 use sora_mobile_core::queue::Track;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     io::{self, BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     sync::{
-        Arc, LazyLock, Mutex,
+        Arc, Condvar, LazyLock, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
@@ -15,7 +15,7 @@ use std::{
 
 const CHUNK_SIZE: u64 = 512 * 1024;
 const MAX_CACHED_CHUNKS_PER_STREAM: usize = 32;
-const MAX_ACTIVE_STREAMS: usize = 3;
+const MAX_ACTIVE_STREAMS: usize = 4;
 
 static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
 
@@ -24,9 +24,24 @@ struct StreamEntry {
     stream: Mutex<ResolvedStream>,
     total_len: Mutex<Option<u64>>,
     chunks: Mutex<HashMap<u64, Arc<Vec<u8>>>>,
-    fetch_guard: Mutex<()>,
+    in_flight: Mutex<HashSet<u64>>,
+    in_flight_cv: Condvar,
     cancelled: AtomicBool,
     prefetching: AtomicBool,
+}
+
+struct InFlightGuard<'a> {
+    entry: &'a StreamEntry,
+    chunk_idx: u64,
+}
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.entry.in_flight.lock() {
+            guard.remove(&self.chunk_idx);
+        }
+        self.entry.in_flight_cv.notify_all();
+    }
 }
 
 struct ProxyServer {
@@ -39,14 +54,36 @@ static PROXY: LazyLock<Result<Arc<ProxyServer>, String>> = LazyLock::new(start_s
 fn http_agent() -> &'static ureq::Agent {
     static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
         ureq::Agent::config_builder()
-            .timeout_connect(Some(Duration::from_secs(5)))
-            .timeout_per_read(Some(Duration::from_secs(8)))
-            .timeout_global(Some(Duration::from_secs(12)))
+            .timeout_connect(Some(Duration::from_secs(6)))
+            .timeout_per_read(Some(Duration::from_secs(12)))
+            .timeout_global(Some(Duration::from_secs(25)))
             .max_redirects(4)
             .build()
             .into()
     });
     &AGENT
+}
+
+fn direct_http_agent() -> &'static ureq::Agent {
+    static DIRECT: LazyLock<ureq::Agent> = LazyLock::new(|| {
+        ureq::Agent::config_builder()
+            .proxy(None)
+            .timeout_connect(Some(Duration::from_secs(6)))
+            .timeout_per_read(Some(Duration::from_secs(12)))
+            .timeout_global(Some(Duration::from_secs(25)))
+            .max_redirects(4)
+            .build()
+            .into()
+    });
+    &DIRECT
+}
+
+fn agent_for(url: &url::Url) -> &'static ureq::Agent {
+    if matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "::1")) {
+        direct_http_agent()
+    } else {
+        http_agent()
+    }
 }
 
 fn start_server() -> Result<Arc<ProxyServer>, String> {
@@ -99,7 +136,8 @@ pub fn register(video_id: &str, stream: ResolvedStream) -> Result<String, String
         stream: Mutex::new(stream),
         total_len: Mutex::new(total),
         chunks: Mutex::new(HashMap::new()),
-        fetch_guard: Mutex::new(()),
+        in_flight: Mutex::new(HashSet::new()),
+        in_flight_cv: Condvar::new(),
         cancelled: AtomicBool::new(false),
         prefetching: AtomicBool::new(false),
     });
@@ -109,6 +147,7 @@ pub fn register(video_id: &str, stream: ResolvedStream) -> Result<String, String
             if let Some(oldest) = map.keys().next().copied() {
                 if let Some(removed) = map.remove(&oldest) {
                     removed.cancelled.store(true, Ordering::Relaxed);
+                    removed.in_flight_cv.notify_all();
                     if let Ok(mut chunks) = removed.chunks.lock() {
                         chunks.clear();
                     }
@@ -137,6 +176,7 @@ pub fn cancel_url(url: &str) {
         && let Some(entry) = map.remove(&token)
     {
         entry.cancelled.store(true, Ordering::Relaxed);
+        entry.in_flight_cv.notify_all();
         if let Ok(mut chunks) = entry.chunks.lock() {
             chunks.clear();
         }
@@ -303,6 +343,24 @@ fn handle_connection(server: &ProxyServer, mut tcp: TcpStream) {
         None => (0, total_len - 1, false),
     };
     let len = end - start + 1;
+    let first_chunk_idx = start / CHUNK_SIZE;
+    let mut prefetched_first = if method == "GET" {
+        match get_or_fetch_chunk(&entry, first_chunk_idx, total_len) {
+            Ok(chunk) => Some(chunk),
+            Err(err) => {
+                eprintln!(
+                    "[sora-proxy] {} chunk {} failed before headers: {err}",
+                    entry.video_id, first_chunk_idx
+                );
+                crate::stream_resolver::invalidate(&entry.video_id);
+                let _ = write_http_error(&mut tcp, "502 Bad Gateway");
+                return;
+            }
+        }
+    } else {
+        None
+    };
+
     let mime = entry
         .stream
         .lock()
@@ -328,19 +386,41 @@ fn handle_connection(server: &ProxyServer, mut tcp: TcpStream) {
         return;
     }
 
+    let allow_prefetch = start == 0 || len >= CHUNK_SIZE / 2;
     let mut pos = start;
     while pos <= end {
         if entry.cancelled.load(Ordering::Relaxed) {
             break;
         }
         let chunk_idx = pos / CHUNK_SIZE;
-        let Ok(chunk) = get_or_fetch_chunk(&entry, chunk_idx, total_len) else {
-            break;
+        let chunk = if chunk_idx == first_chunk_idx
+            && let Some(c) = prefetched_first.take()
+        {
+            c
+        } else {
+            match get_or_fetch_chunk(&entry, chunk_idx, total_len) {
+                Ok(c) => c,
+                Err(err) => {
+                    eprintln!(
+                        "[sora-proxy] {} chunk {} failed mid-stream at {pos}/{total_len}: {err}",
+                        entry.video_id, chunk_idx
+                    );
+                    break;
+                }
+            }
         };
-        maybe_prefetch_next(&entry, chunk_idx + 1, total_len);
+        if allow_prefetch {
+            maybe_prefetch_next(&entry, chunk_idx + 1, total_len);
+        }
         let chunk_base = chunk_idx * CHUNK_SIZE;
         let offset_in_chunk = (pos - chunk_base) as usize;
         if offset_in_chunk >= chunk.len() {
+            eprintln!(
+                "[sora-proxy] {} chunk {} short ({}) at offset {offset_in_chunk} ({pos}/{total_len})",
+                entry.video_id,
+                chunk_idx,
+                chunk.len()
+            );
             break;
         }
         let wanted = ((end - pos) + 1) as usize;
@@ -399,9 +479,10 @@ fn ensure_total_length(entry: &StreamEntry) -> Result<u64, String> {
         .lock()
         .map_err(|_| "Lỗi khóa luồng".to_owned())?
         .clone();
-    let probed = match probe_total_length(&stream)? {
+    let probed = match probe_total_length(&stream).ok().flatten() {
         Some(n) if n > 0 => Some(n),
         _ if crate::stream_resolver::valid_video_id(&entry.video_id) => {
+            crate::stream_resolver::invalidate(&entry.video_id);
             let fresh = crate::stream_resolver::resolve(&entry.video_id, true)?;
             let fresh_len = fresh.content_length.or_else(|| probe_total_length(&fresh).ok().flatten());
             if let Ok(mut guard) = entry.stream.lock() {
@@ -419,7 +500,7 @@ fn ensure_total_length(entry: &StreamEntry) -> Result<u64, String> {
 }
 
 fn probe_total_length(stream: &ResolvedStream) -> Result<Option<u64>, String> {
-    let mut req = http_agent()
+    let mut req = agent_for(&stream.url)
         .get(stream.url.as_str())
         .header("Range", "bytes=0-0");
     if let Some(ua) = &stream.user_agent {
@@ -481,15 +562,36 @@ fn get_or_fetch_chunk(
     {
         return Ok(cached.clone());
     }
-    let _fetch_lock = entry.fetch_guard.lock();
-    if entry.cancelled.load(Ordering::Relaxed) {
-        return Err("Đã hủy luồng phát".into());
-    }
-    if let Ok(guard) = entry.chunks.lock()
-        && let Some(cached) = guard.get(&chunk_idx)
+
     {
-        return Ok(cached.clone());
+        let mut inflight = entry.in_flight.lock().map_err(|_| "Lỗi khóa luồng".to_owned())?;
+        while inflight.contains(&chunk_idx) {
+            if entry.cancelled.load(Ordering::Relaxed) {
+                return Err("Đã hủy luồng phát".into());
+            }
+            let (next_guard, _) = entry
+                .in_flight_cv
+                .wait_timeout(inflight, Duration::from_millis(250))
+                .map_err(|_| "Lỗi đồng bộ luồng".to_owned())?;
+            inflight = next_guard;
+            if let Ok(guard) = entry.chunks.lock()
+                && let Some(cached) = guard.get(&chunk_idx)
+            {
+                return Ok(cached.clone());
+            }
+        }
+        if entry.cancelled.load(Ordering::Relaxed) {
+            return Err("Đã hủy luồng phát".into());
+        }
+        if let Ok(guard) = entry.chunks.lock()
+            && let Some(cached) = guard.get(&chunk_idx)
+        {
+            return Ok(cached.clone());
+        }
+        inflight.insert(chunk_idx);
     }
+    let _in_flight_guard = InFlightGuard { entry, chunk_idx };
+
     let start = chunk_idx * CHUNK_SIZE;
     let end = (start + CHUNK_SIZE - 1).min(total_len.saturating_sub(1));
     if start > end {
@@ -507,8 +609,14 @@ fn get_or_fetch_chunk(
                 return Err(first_err);
             }
             if crate::stream_resolver::valid_video_id(&entry.video_id) {
-                let fresh = crate::stream_resolver::resolve(&entry.video_id, true)
-                    .map_err(|resolve_err| format!("{first_err}; {resolve_err}"))?;
+                let fresh = if start > 0 {
+                    crate::stream_resolver::resolve_matching_length(&entry.video_id, total_len)
+                        .map_err(|resolve_err| format!("{first_err}; {resolve_err}"))?
+                } else {
+                    crate::stream_resolver::invalidate(&entry.video_id);
+                    crate::stream_resolver::resolve(&entry.video_id, true)
+                        .map_err(|resolve_err| format!("{first_err}; {resolve_err}"))?
+                };
                 if entry.cancelled.load(Ordering::Relaxed) {
                     return Err("Đã hủy luồng phát".into());
                 }
@@ -516,8 +624,6 @@ fn get_or_fetch_chunk(
                 if let Some(new_total) = fresh_len
                     && new_total != total_len
                 {
-                    // Stream codec/size changed mid-track; abort this HTTP response cleanly so the player
-                    // triggers seamless reopen at current position with matching stream headers.
                     return Err("Luồng phát đã đổi định dạng".into());
                 }
                 if let Ok(mut s) = entry.stream.lock() {
@@ -560,48 +666,127 @@ fn fetch_upstream_range(
     end: u64,
     cancelled: &AtomicBool,
 ) -> Result<Vec<u8>, String> {
-    let range_val = format!("bytes={start}-{end}");
-    let mut last_err = String::new();
-    const BACKOFF_MS: [u64; 1] = [250];
-    for attempt in 0..2 {
-        if cancelled.load(Ordering::Relaxed) {
-            return Err("Đã hủy luồng phát".into());
+    if end < start {
+        return Err("Khoảng byte không hợp lệ".into());
+    }
+    let expected_len = usize::try_from(end - start + 1)
+        .map_err(|_| "Đoạn dữ liệu quá lớn".to_owned())?;
+    let mut assembled = Vec::with_capacity(expected_len);
+    const BACKOFF_MS: [u64; 2] = [200, 500];
+    const MAX_SUB_RANGES: usize = 16;
+
+    for _sub_step in 0..MAX_SUB_RANGES {
+        if assembled.len() >= expected_len {
+            break;
         }
-        let mut req = http_agent()
-            .get(stream.url.as_str())
-            .header("Range", &range_val);
-        if let Some(ua) = &stream.user_agent {
-            req = req.header("User-Agent", ua);
-        }
-        match req.call() {
-            Ok(mut resp) if matches!(resp.status().as_u16(), 200 | 206) => {
-                let bytes = resp
-                    .body_mut()
-                    .with_config()
-                    .limit(CHUNK_SIZE + 65536)
-                    .read_to_vec()
-                    .map_err(|err| format!("Lỗi đọc đoạn âm thanh: {err}"))?;
-                return Ok(bytes);
+        let cur_start = start + assembled.len() as u64;
+        let remaining = expected_len - assembled.len();
+        let range_val = format!("bytes={cur_start}-{end}");
+        let mut last_err = String::new();
+        let mut piece: Option<Vec<u8>> = None;
+
+        for attempt in 0..3 {
+            if cancelled.load(Ordering::Relaxed) {
+                return Err("Đã hủy luồng phát".into());
             }
-            Ok(resp) => {
-                let code = resp.status().as_u16();
-                last_err = format!("HTTP {code}");
-                if matches!(code, 403 | 404 | 410) {
-                    break;
+            let mut req = agent_for(&stream.url)
+                .get(stream.url.as_str())
+                .header("Range", &range_val);
+            if let Some(ua) = &stream.user_agent {
+                req = req.header("User-Agent", ua);
+            }
+            match req.call() {
+                Ok(mut resp) if resp.status().as_u16() == 206 => {
+                    match resp
+                        .body_mut()
+                        .with_config()
+                        .limit((remaining as u64).saturating_add(65536))
+                        .read_to_vec()
+                    {
+                        Ok(bytes) if !bytes.is_empty() => {
+                            piece = Some(bytes);
+                            break;
+                        }
+                        Ok(_) => {
+                            last_err = "Đoạn âm thanh rỗng".into();
+                        }
+                        Err(err) => {
+                            last_err = format!("Lỗi đọc đoạn âm thanh: {err}");
+                        }
+                    }
+                }
+                Ok(mut resp) if resp.status().as_u16() == 200 => {
+                    if cur_start == 0 {
+                        let mut buf = vec![0u8; remaining];
+                        let mut filled = 0usize;
+                        let mut reader = resp.body_mut().as_reader();
+                        let mut read_err: Option<String> = None;
+                        while filled < remaining {
+                            if cancelled.load(Ordering::Relaxed) {
+                                return Err("Đã hủy luồng phát".into());
+                            }
+                            match reader.read(&mut buf[filled..]) {
+                                Ok(0) => {
+                                    read_err = Some("Luồng 200 OK kết thúc sớm".into());
+                                    break;
+                                }
+                                Ok(n) => filled += n,
+                                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                                Err(err) => {
+                                    read_err = Some(format!("Lỗi đọc đoạn âm thanh: {err}"));
+                                    break;
+                                }
+                            }
+                        }
+                        if let Some(err) = read_err {
+                            last_err = err;
+                        } else {
+                            piece = Some(buf);
+                            break;
+                        }
+                    } else {
+                        last_err = "Máy chủ không hỗ trợ Range".into();
+                    }
+                }
+                Ok(resp) => {
+                    let code = resp.status().as_u16();
+                    last_err = format!("HTTP {code}");
+                    if matches!(code, 403 | 404 | 410) {
+                        return Err(last_err);
+                    }
+                }
+                Err(ureq::Error::StatusCode(code)) => {
+                    last_err = format!("HTTP {code}");
+                    if matches!(code, 403 | 404 | 410) {
+                        return Err(last_err);
+                    }
+                }
+                Err(err) => {
+                    last_err = err.to_string();
                 }
             }
-            Err(err) => {
-                last_err = err.to_string();
+            if cancelled.load(Ordering::Relaxed) {
+                return Err("Đã hủy luồng phát".into());
+            }
+            if let Some(&delay) = BACKOFF_MS.get(attempt) {
+                thread::sleep(Duration::from_millis(delay));
             }
         }
-        if cancelled.load(Ordering::Relaxed) {
-            return Err("Đã hủy luồng phát".into());
-        }
-        if let Some(&delay) = BACKOFF_MS.get(attempt) {
-            thread::sleep(Duration::from_millis(delay));
-        }
+
+        let Some(bytes) = piece else {
+            return Err(last_err);
+        };
+        let take = bytes.len().min(expected_len - assembled.len());
+        assembled.extend_from_slice(&bytes[..take]);
     }
-    Err(last_err)
+
+    if assembled.len() != expected_len {
+        return Err(format!(
+            "Đoạn âm thanh bị thiếu ({}/{expected_len} B)",
+            assembled.len()
+        ));
+    }
+    Ok(assembled)
 }
 
 pub fn parse_range_header(header: &str, total_len: u64) -> Option<(u64, u64)> {
@@ -685,5 +870,108 @@ mod tests {
         cancel_url(&proxy_url);
         assert!(entry.cancelled.load(Ordering::Relaxed));
         assert!(server.streams.lock().unwrap().get(&token).is_none());
+    }
+
+    #[test]
+    fn proxy_serves_multi_chunk_stream_and_assembles_short_upstream_reads() {
+        let total_len: usize = 1_300_000;
+        let payload: Vec<u8> = (0..total_len)
+            .map(|i| ((i * 31 + 7) % 251) as u8)
+            .collect();
+        let expected_full = payload.clone();
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock upstream");
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_srv = Arc::clone(&stop);
+
+        let srv_handle = thread::spawn(move || {
+            for incoming in listener.incoming() {
+                if stop_srv.load(Ordering::Relaxed) {
+                    break;
+                }
+                let Ok(mut conn) = incoming else { break };
+                let Ok(cloned) = conn.try_clone() else { continue };
+                let mut reader = BufReader::new(cloned);
+                let mut line = String::new();
+                if reader.read_line(&mut line).is_err() || line.is_empty() {
+                    continue;
+                }
+                let mut range_hdr = None;
+                loop {
+                    let mut h = String::new();
+                    if reader.read_line(&mut h).is_err() || h.trim().is_empty() {
+                        break;
+                    }
+                    if let Some((k, v)) = h.trim().split_once(':')
+                        && k.trim().eq_ignore_ascii_case("range")
+                    {
+                        range_hdr = Some(v.trim().to_owned());
+                    }
+                }
+                let (s, e) = range_hdr
+                    .as_deref()
+                    .and_then(|h| parse_range_header(h, total_len as u64))
+                    .unwrap_or((0, (total_len - 1) as u64));
+                // Simulate upstream returning at most 128 KB per 206 Range response.
+                let capped_end = e.min(s + 131_072 - 1).min((total_len - 1) as u64);
+                let s_idx = s as usize;
+                let e_idx = capped_end as usize;
+                let body = &payload[s_idx..=e_idx];
+                let hdr = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Type: audio/mp4\r\nContent-Range: bytes {s}-{capped_end}/{total_len}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = conn.write_all(hdr.as_bytes());
+                let _ = conn.write_all(body);
+                let _ = conn.flush();
+            }
+        });
+
+        let resolved = ResolvedStream {
+            url: url::Url::parse(&format!("http://{addr}/audio.m4a")).unwrap(),
+            mime: "audio/mp4".into(),
+            format: AudioFormat::M4a,
+            user_agent: None,
+            duration_ms: 120_000,
+            content_length: Some(total_len as u64),
+        };
+        let proxy_url = register("not_a_yt_id", resolved).expect("register mock stream");
+
+        let mut resp_full = direct_http_agent().get(&proxy_url).call().expect("proxy GET");
+        assert_eq!(resp_full.status().as_u16(), 200);
+        let got_full = resp_full
+            .body_mut()
+            .with_config()
+            .limit((total_len + 65536) as u64)
+            .read_to_vec()
+            .expect("read full proxy body");
+        assert_eq!(got_full.len(), expected_full.len());
+        assert_eq!(got_full, expected_full);
+
+        let seek_offset: usize = 708_806;
+        let mut resp_seek = direct_http_agent()
+            .get(&proxy_url)
+            .header("Range", &format!("bytes={seek_offset}-"))
+            .call()
+            .expect("proxy ranged GET");
+        assert_eq!(resp_seek.status().as_u16(), 206);
+        assert_eq!(
+            resp_seek.headers().get("content-range").and_then(|v| v.to_str().ok()),
+            Some("bytes 708806-1299999/1300000")
+        );
+        let got_seek = resp_seek
+            .body_mut()
+            .with_config()
+            .limit((total_len + 65536) as u64)
+            .read_to_vec()
+            .expect("read seeked proxy body");
+        assert_eq!(got_seek.len(), total_len - seek_offset);
+        assert_eq!(got_seek, expected_full[seek_offset..]);
+
+        cancel_url(&proxy_url);
+        stop.store(true, Ordering::Relaxed);
+        let _ = TcpStream::connect(addr);
+        let _ = srv_handle.join();
     }
 }

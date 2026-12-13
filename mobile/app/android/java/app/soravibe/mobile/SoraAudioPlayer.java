@@ -255,14 +255,6 @@ public final class SoraAudioPlayer {
                 return;
             }
             applyVolumeLocked();
-            if (pendingSeekMs > 0) {
-                try {
-                    player.seekTo(pendingSeekMs);
-                    lastPositionMs = pendingSeekMs;
-                } catch (RuntimeException ignored) {
-                }
-            }
-            applySpeedSafeLocked();
             try {
                 int dur = player.getDuration();
                 if (dur > 0) {
@@ -270,6 +262,18 @@ public final class SoraAudioPlayer {
                 }
             } catch (RuntimeException ignored) {
             }
+            if (pendingSeekMs > 0) {
+                int targetSeek = pendingSeekMs;
+                if (durationMs > 5_000 && targetSeek > durationMs - 2_000) {
+                    targetSeek = durationMs - 2_000;
+                }
+                try {
+                    player.seekTo(targetSeek, MediaPlayer.SEEK_CLOSEST_SYNC);
+                    lastPositionMs = targetSeek;
+                } catch (RuntimeException ignored) {
+                }
+            }
+            applySpeedSafeLocked();
             preparedAt = SystemClock.elapsedRealtime();
             if (wantPlaying) {
                 requestFocusLocked();
@@ -300,7 +304,11 @@ public final class SoraAudioPlayer {
             if (released || player != this.mp) {
                 return true;
             }
-            lastError = "MediaPlayer error (" + what + ", " + extra + ")";
+            if (extra == MediaPlayer.MEDIA_ERROR_IO || extra == -1004) {
+                lastError = "MediaPlayer error (" + what + ", -1004): Loi doc luong am thanh";
+            } else {
+                lastError = "MediaPlayer error (" + what + ", " + extra + ")";
+            }
             state = STATE_ERROR;
             wantPlaying = false;
             resumeOnFocusGain = false;

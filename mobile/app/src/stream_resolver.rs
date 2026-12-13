@@ -2,12 +2,20 @@ use serde_json::{Value, json};
 use sora_mobile_core::downloads::AudioFormat;
 use std::{
     collections::{HashMap, HashSet},
-    sync::{LazyLock, Mutex},
-    time::{Duration, Instant},
+    io::Read,
+    sync::{
+        LazyLock, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+    time::Instant,
 };
 use url::Url;
 
 const STREAM_TTL: Duration = Duration::from_secs(7200);
+const VISITOR_TTL: Duration = Duration::from_secs(1800);
+const GVS_WALL_PROBE_OFFSET: u64 = 1_048_576;
+static LAST_GOOD_CLIENT: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Clone, Debug)]
 pub struct ResolvedStream {
@@ -37,9 +45,21 @@ struct InnerTubeClient {
 
 const CLIENTS: &[InnerTubeClient] = &[
     InnerTubeClient {
+        name: "VISIONOS",
+        version: "0.1",
+        user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
+        sdk_version: None,
+        device_make: Some("Apple"),
+        device_model: Some("RealityDevice14,1"),
+        os_name: Some("visionOS"),
+        os_version: Some("1.3.21O771"),
+        client_screen: None,
+        embed_url: None,
+    },
+    InnerTubeClient {
         name: "ANDROID_VR",
-        version: "1.60.19",
-        user_agent: "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+        version: "1.65.10",
+        user_agent: "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
         sdk_version: Some(32),
         device_make: Some("Oculus"),
         device_model: Some("Quest 3"),
@@ -62,8 +82,8 @@ const CLIENTS: &[InnerTubeClient] = &[
     },
     InnerTubeClient {
         name: "ANDROID_MUSIC",
-        version: "7.27.52",
-        user_agent: "com.google.android.apps.youtube.music/7.27.52 (Linux; U; Android 13; en_US) gzip",
+        version: "8.12.53",
+        user_agent: "com.google.android.apps.youtube.music/8.12.53 (Linux; U; Android 13; en_US) gzip",
         sdk_version: Some(33),
         device_make: None,
         device_model: None,
@@ -89,6 +109,8 @@ const CLIENTS: &[InnerTubeClient] = &[
 static CACHE: LazyLock<Mutex<HashMap<String, (Instant, ResolvedStream)>>> =
     LazyLock::new(Mutex::default);
 static INFLIGHT: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+static VISITOR_DATA: LazyLock<Mutex<HashMap<&'static str, (Instant, String)>>> =
+    LazyLock::new(Mutex::default);
 
 fn agent() -> &'static ureq::Agent {
     static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
@@ -100,6 +122,92 @@ fn agent() -> &'static ureq::Agent {
             .into()
     });
     &AGENT
+}
+
+fn probe_agent() -> &'static ureq::Agent {
+    static PROBE: LazyLock<ureq::Agent> = LazyLock::new(|| {
+        ureq::Agent::config_builder()
+            .timeout_connect(Some(Duration::from_secs(4)))
+            .timeout_per_read(Some(Duration::from_secs(5)))
+            .timeout_global(Some(Duration::from_secs(6)))
+            .max_redirects(4)
+            .build()
+            .into()
+    });
+    &PROBE
+}
+
+pub fn invalidate(video_id: &str) {
+    if let Ok(mut guard) = CACHE.lock() {
+        guard.remove(video_id);
+    }
+}
+
+fn probe_range(stream: &mut ResolvedStream, start: u64, end: u64) -> bool {
+    if end < start {
+        return false;
+    }
+    let range = format!("bytes={start}-{end}");
+    let mut req = probe_agent()
+        .get(stream.url.as_str())
+        .header("Range", &range);
+    if let Some(ua) = &stream.user_agent {
+        req = req.header("User-Agent", ua);
+    }
+    let Ok(mut resp) = req.call() else {
+        return false;
+    };
+    let status = resp.status().as_u16();
+    let status_ok = status == 206 || (start == 0 && status == 200);
+    if !status_ok {
+        return false;
+    }
+    if stream.content_length.is_none() {
+        if let Some(cr) = resp.headers().get("content-range").and_then(|v| v.to_str().ok())
+            && let Some(total) = crate::stream_proxy::parse_content_range_total(cr)
+            && total > 0
+        {
+            stream.content_length = Some(total);
+        } else if status == 200
+            && let Some(cl) = resp
+                .headers()
+                .get("content-length")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.parse::<u64>().ok())
+            && cl > 0
+        {
+            stream.content_length = Some(cl);
+        }
+    }
+    let mut sniff = [0u8; 16];
+    matches!(resp.body_mut().as_reader().read(&mut sniff), Ok(n) if n > 0)
+}
+
+fn probe_stream_readable(stream: &mut ResolvedStream) -> bool {
+    // YouTube enforces a 1 MB (1,048,576 B) GVS PO-Token wall on some clients:
+    // bytes 0..1MB return 206, then byte 1,048,576 fails with HTTP 403. Probing at
+    // GVS_WALL_PROBE_OFFSET validates both reachability and full-track streaming in 1 RTT.
+    if let Some(len) = stream.content_length {
+        if len == 0 {
+            return false;
+        }
+        if len > GVS_WALL_PROBE_OFFSET {
+            let probe_end = (GVS_WALL_PROBE_OFFSET + 1023).min(len - 1);
+            return probe_range(stream, GVS_WALL_PROBE_OFFSET, probe_end);
+        }
+        return probe_range(stream, 0, 1023.min(len - 1));
+    }
+
+    if !probe_range(stream, 0, 1023) {
+        return false;
+    }
+    if let Some(len) = stream.content_length
+        && len > GVS_WALL_PROBE_OFFSET
+    {
+        let probe_end = (GVS_WALL_PROBE_OFFSET + 1023).min(len - 1);
+        return probe_range(stream, GVS_WALL_PROBE_OFFSET, probe_end);
+    }
+    true
 }
 
 pub fn valid_video_id(id: &str) -> bool {
@@ -139,26 +247,44 @@ pub fn prewarm(video_id: &str) -> bool {
     result
 }
 
+fn cache_resolved(video_id: &str, idx: usize, stream: &ResolvedStream) {
+    LAST_GOOD_CLIENT.store(idx, Ordering::Relaxed);
+    if let Ok(mut guard) = CACHE.lock() {
+        if guard.len() > 128 {
+            let cutoff = Instant::now();
+            guard.retain(|_, (ts, _)| cutoff.duration_since(*ts) < STREAM_TTL);
+        }
+        guard.insert(video_id.to_owned(), (Instant::now(), stream.clone()));
+    }
+}
+
 pub fn resolve(video_id: &str, force_refresh: bool) -> Result<ResolvedStream, String> {
     if !valid_video_id(video_id) {
         return Err("ID bài hát YouTube không hợp lệ".into());
     }
-    if !force_refresh && let Some(hit) = cached(video_id) {
+    if force_refresh {
+        invalidate(video_id);
+    } else if let Some(hit) = cached(video_id) {
         return Ok(hit);
     }
 
+    let count = CLIENTS.len();
+    let base = LAST_GOOD_CLIENT.load(Ordering::Relaxed) % count;
+    let start_idx = if force_refresh { (base + 1) % count } else { base };
     let mut last_error = String::from("Không tìm thấy luồng phát trực tiếp");
-    for client in CLIENTS {
-        match resolve_with_client(video_id, client) {
-            Ok(stream) => {
-                if let Ok(mut guard) = CACHE.lock() {
-                    if guard.len() > 128 {
-                        let cutoff = Instant::now();
-                        guard.retain(|_, (ts, _)| cutoff.duration_since(*ts) < STREAM_TTL);
+
+    for step in 0..count {
+        let idx = (start_idx + step) % count;
+        let client = &CLIENTS[idx];
+        match resolve_with_client(video_id, client, force_refresh) {
+            Ok(candidates) => {
+                for mut stream in candidates {
+                    if probe_stream_readable(&mut stream) {
+                        cache_resolved(video_id, idx, &stream);
+                        return Ok(stream);
                     }
-                    guard.insert(video_id.to_owned(), (Instant::now(), stream.clone()));
                 }
-                return Ok(stream);
+                last_error = format!("Luồng từ {} từ chối truy cập (403/timeout)", client.name);
             }
             Err(error) => {
                 last_error = error;
@@ -168,7 +294,49 @@ pub fn resolve(video_id: &str, force_refresh: bool) -> Result<ResolvedStream, St
     Err(last_error)
 }
 
-fn resolve_with_client(video_id: &str, client: &InnerTubeClient) -> Result<ResolvedStream, String> {
+pub fn resolve_matching_length(video_id: &str, expected_len: u64) -> Result<ResolvedStream, String> {
+    if !valid_video_id(video_id) {
+        return Err("ID bài hát YouTube không hợp lệ".into());
+    }
+    invalidate(video_id);
+
+    let count = CLIENTS.len();
+    let base = LAST_GOOD_CLIENT.load(Ordering::Relaxed) % count;
+    let start_idx = (base + 1) % count;
+    let mut last_error: Option<String> = None;
+
+    for step in 0..count {
+        let idx = (start_idx + step) % count;
+        let client = &CLIENTS[idx];
+        match resolve_with_client(video_id, client, true) {
+            Ok(candidates) => {
+                for mut stream in candidates {
+                    if stream.content_length.is_some_and(|n| n != expected_len) {
+                        continue;
+                    }
+                    if probe_stream_readable(&mut stream) && stream.content_length == Some(expected_len) {
+                        cache_resolved(video_id, idx, &stream);
+                        return Ok(stream);
+                    }
+                }
+            }
+            Err(error) => {
+                last_error = Some(error);
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| "Luồng phát đã đổi định dạng".to_owned()))
+}
+
+fn client_origin(name: &str) -> &'static str {
+    if matches!(name, "ANDROID_MUSIC" | "IOS_MUSIC") {
+        "https://music.youtube.com"
+    } else {
+        "https://www.youtube.com"
+    }
+}
+
+fn build_client_json(client: &InnerTubeClient, visitor_data: Option<&str>) -> Value {
     let mut client_json = json!({
         "clientName": client.name,
         "clientVersion": client.version,
@@ -193,6 +361,59 @@ fn resolve_with_client(video_id: &str, client: &InnerTubeClient) -> Result<Resol
     if let Some(screen) = client.client_screen {
         client_json["clientScreen"] = screen.into();
     }
+    if let Some(vd) = visitor_data.filter(|s| !s.is_empty()) {
+        client_json["visitorData"] = vd.into();
+    }
+    client_json
+}
+
+fn get_visitor_data(client: &InnerTubeClient, force_refresh: bool) -> Option<String> {
+    if !force_refresh
+        && let Ok(mut guard) = VISITOR_DATA.lock()
+        && let Some((fetched_at, vd)) = guard.get(client.name)
+    {
+        if fetched_at.elapsed() < VISITOR_TTL && !vd.is_empty() {
+            return Some(vd.clone());
+        }
+        guard.remove(client.name);
+    }
+
+    let origin = client_origin(client.name);
+    let endpoint = format!("{origin}/youtubei/v1/visitor_id?prettyPrint=false");
+    let body = json!({
+        "context": {
+            "client": build_client_json(client, None),
+        }
+    });
+    let mut resp = agent()
+        .post(endpoint.as_str())
+        .header("User-Agent", client.user_agent)
+        .header("Origin", origin)
+        .header("Referer", format!("{origin}/"))
+        .header("X-YouTube-Client-Name", client_name_header(client.name))
+        .header("X-YouTube-Client-Version", client.version)
+        .send_json(&body)
+        .ok()?;
+    let data: Value = resp.body_mut().with_config().limit(512 * 1024).read_json().ok()?;
+    let vd = data
+        .pointer("/responseContext/visitorData")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_owned();
+    if let Ok(mut guard) = VISITOR_DATA.lock() {
+        guard.insert(client.name, (Instant::now(), vd.clone()));
+    }
+    Some(vd)
+}
+
+fn resolve_with_client(
+    video_id: &str,
+    client: &InnerTubeClient,
+    force_refresh: bool,
+) -> Result<Vec<ResolvedStream>, String> {
+    let visitor_data = get_visitor_data(client, force_refresh);
+    let client_json = build_client_json(client, visitor_data.as_deref());
 
     let mut context = json!({ "client": client_json });
     if let Some(embed) = client.embed_url {
@@ -206,19 +427,19 @@ fn resolve_with_client(video_id: &str, client: &InnerTubeClient) -> Result<Resol
         "racyCheckOk": true,
     });
 
-    let origin = if client.name == "ANDROID_MUSIC" {
-        "https://music.youtube.com"
-    } else {
-        "https://www.youtube.com"
-    };
+    let origin = client_origin(client.name);
     let endpoint = format!("{origin}/youtubei/v1/player?prettyPrint=false");
-    let data: Value = agent()
+    let mut req = agent()
         .post(endpoint.as_str())
         .header("User-Agent", client.user_agent)
         .header("Origin", origin)
         .header("Referer", format!("{origin}/"))
         .header("X-YouTube-Client-Name", client_name_header(client.name))
-        .header("X-YouTube-Client-Version", client.version)
+        .header("X-YouTube-Client-Version", client.version);
+    if let Some(vd) = &visitor_data {
+        req = req.header("X-Goog-Visitor-Id", vd);
+    }
+    let data: Value = req
         .send_json(&body)
         .map_err(|error| format!("Lỗi mạng {}: {error}", client.name))?
         .body_mut()
@@ -227,11 +448,12 @@ fn resolve_with_client(video_id: &str, client: &InnerTubeClient) -> Result<Resol
         .read_json()
         .map_err(|error| format!("Dữ liệu phát không hợp lệ: {error}"))?;
 
-    parse_player_response(&data, Some(client.user_agent.to_owned()), cfg!(target_os = "ios"))
+    parse_player_candidates(&data, Some(client.user_agent.to_owned()), cfg!(target_os = "ios"))
 }
 
 fn client_name_header(name: &str) -> &'static str {
     match name {
+        "VISIONOS" => "101",
         "ANDROID_VR" => "28",
         "IOS" => "5",
         "ANDROID_MUSIC" => "21",
@@ -240,11 +462,20 @@ fn client_name_header(name: &str) -> &'static str {
     }
 }
 
+#[allow(dead_code)]
 pub fn parse_player_response(
     data: &Value,
     user_agent: Option<String>,
     prefer_m4a_only: bool,
 ) -> Result<ResolvedStream, String> {
+    parse_player_candidates(data, user_agent, prefer_m4a_only).map(|mut list| list.remove(0))
+}
+
+pub fn parse_player_candidates(
+    data: &Value,
+    user_agent: Option<String>,
+    prefer_m4a_only: bool,
+) -> Result<Vec<ResolvedStream>, String> {
     let status = data
         .pointer("/playabilityStatus/status")
         .and_then(Value::as_str)
@@ -313,13 +544,6 @@ pub fn parse_player_response(
         }
     }
 
-    if let Some((_, stream)) = best_m4a {
-        return Ok(stream);
-    }
-    if let Some((_, stream)) = best_webm {
-        return Ok(stream);
-    }
-
     for format in streaming["formats"].as_array().into_iter().flatten() {
         let Some(raw_url) = format["url"].as_str() else {
             continue;
@@ -355,14 +579,32 @@ pub fn parse_player_response(
         }
     }
 
-    best_fallback_mp4
-        .map(|(_, stream)| stream)
-        .ok_or_else(|| "Không có định dạng âm thanh tương thích trực tiếp".into())
+    let mut out = Vec::new();
+    if let Some((_, stream)) = best_m4a {
+        out.push(stream);
+    }
+    if let Some((_, stream)) = best_webm {
+        out.push(stream);
+    }
+    if let Some((_, stream)) = best_fallback_mp4 {
+        out.push(stream);
+    }
+    if out.is_empty() {
+        Err("Không có định dạng âm thanh tương thích trực tiếp".into())
+    } else {
+        Ok(out)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn visionos_is_primary_client_with_header_101() {
+        assert_eq!(CLIENTS[0].name, "VISIONOS");
+        assert_eq!(client_name_header(CLIENTS[0].name), "101");
+    }
 
     #[test]
     fn prefers_highest_bitrate_m4a_and_ignores_ciphered_streams() {
@@ -425,5 +667,49 @@ mod tests {
         });
         let err = parse_player_response(&payload, None, false).unwrap_err();
         assert!(err.contains("Sign in"));
+    }
+
+    #[test]
+    fn parse_player_candidates_returns_ordered_fallbacks_and_invalidate_clears_cache() {
+        let payload = json!({
+            "playabilityStatus": { "status": "OK" },
+            "streamingData": {
+                "adaptiveFormats": [
+                    {
+                        "mimeType": "audio/webm; codecs=\"opus\"",
+                        "url": "https://rr1.googlevideo.com/videoplayback?itag=251",
+                        "bitrate": 160000
+                    },
+                    {
+                        "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+                        "url": "https://rr1.googlevideo.com/videoplayback?itag=140",
+                        "bitrate": 128000
+                    }
+                ],
+                "formats": [
+                    {
+                        "mimeType": "video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"",
+                        "url": "https://rr1.googlevideo.com/videoplayback?itag=18",
+                        "bitrate": 512000
+                    }
+                ]
+            }
+        });
+        let candidates = parse_player_candidates(&payload, None, false).unwrap();
+        assert_eq!(candidates.len(), 3);
+        assert!(matches!(candidates[0].format, AudioFormat::M4a));
+        assert!(candidates[0].url.as_str().contains("itag=140"));
+        assert!(matches!(candidates[1].format, AudioFormat::Webm));
+        assert!(candidates[1].url.as_str().contains("itag=251"));
+        assert!(matches!(candidates[2].format, AudioFormat::M4a));
+        assert!(candidates[2].url.as_str().contains("itag=18"));
+
+        let test_id = "dQw4w9WgXcQ";
+        if let Ok(mut guard) = CACHE.lock() {
+            guard.insert(test_id.to_owned(), (Instant::now(), candidates[0].clone()));
+        }
+        assert!(cached(test_id).is_some());
+        invalidate(test_id);
+        assert!(cached(test_id).is_none());
     }
 }
