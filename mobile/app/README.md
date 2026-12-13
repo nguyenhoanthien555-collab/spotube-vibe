@@ -10,6 +10,8 @@ Trong **Thư viện → Nhạc trên máy**, bấm **Nhập tệp nhạc** để
 
 **Thư viện → Nghe gần đây** lưu tối đa 50 bài đã phát trên thiết bị. Có thể phát từng bài, phát tất cả hoặc thêm vào Hàng đợi. **Xóa lịch sử** chỉ xóa danh sách này sau khi xác nhận. Các bài đã lưu vẫn phát được khi offline.
 
+**Thư viện → Thống kê** hiển thị Mini Wrapped cho 7 ngày, 30 ngày hoặc toàn bộ lịch sử nghe trên thiết bị. Có thời gian nghe, lượt phát, chuỗi ngày, giờ nghe nhiều nhất, biểu đồ ngày, bài hát và nghệ sĩ đứng đầu. Mỗi lượt được tính từ 8 giây nghe. **Xóa thống kê** xóa lịch sử nghe dùng cho biểu đồ.
+
 Trong **Now Playing**, bấm **Tải bài** để lưu bài đang phát nếu nguồn cấp URL tải. Bài sẽ hiện trong **Đã tải** ngay khi lưu xong. **Trộn** và **Lặp** điều khiển cùng một hàng đợi với màn hình **Hàng đợi**.
 
 Nút đồng hồ trong **Now Playing** mở **Hẹn giờ tắt nhạc**. Có thể chọn 15, 30, 45, 60 phút, nhập 1–360 phút hoặc dừng khi hết bài hiện tại. Hẹn theo phút giảm dần âm lượng ở 8 giây cuối rồi tạm dừng. Dừng khi hết bài được ưu tiên trước Lặp và Auto-Radio.

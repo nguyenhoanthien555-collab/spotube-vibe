@@ -129,6 +129,14 @@ final class SoraMobileUITests: XCTestCase {
         tap(result, in: app)
         try waitForPlayback(second: 2)
         attachScreenshot("Playing a locally saved result from Search")
+
+        tap(try waitForText("Thư viện", where: { $0.midY < 0.13 }), in: app)
+        let stats = try scrollToText(in: app, matches: { $0.text.contains("Thống kê") })
+        tap(stats, in: app)
+        try waitForText("Mini Wrapped")
+        try waitForText("Lượt phát")
+        _ = try scrollToText(in: app, matches: { $0.text.contains(track) })
+        attachScreenshot("Listening statistics include the downloaded track")
     }
 
     private struct Line {

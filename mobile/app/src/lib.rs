@@ -5,6 +5,7 @@ mod google_account;
 mod import_audio;
 mod lyrics;
 mod player;
+mod stats;
 mod youtube;
 
 use catalog::Song;
@@ -16,6 +17,7 @@ use player::{Command, Media, Update};
 use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 use sora_mobile_core::{
     downloads::{AudioFormat, DownloadedTrack, Downloads, PlaybackSource},
+    listening::Summary as ListeningSummary,
     lyrics::Lyrics,
     queue::{Next, Previous, Queue, QueueWriter, Repeat, Track},
     settings::Settings,
@@ -69,6 +71,8 @@ struct State {
     downloading: HashSet<String>,
     queue: Queue,
     queue_writer: Option<QueueWriter>,
+    recorder: Option<stats::Recorder>,
+    listening_tracks: Vec<Track>,
     settings: Settings,
     settings_path: PathBuf,
     loaded: bool,
@@ -224,6 +228,7 @@ enum Event {
     Lyrics(u64, String, Result<Lyrics, String>),
     DownloadFinished(String, Result<(), String>),
     QueueWriteFailed(String),
+    Listening(stats::Update),
     #[cfg(any(target_os = "android", target_os = "ios"))]
     ImportFinished { saved: usize, existing: usize, unreadable: usize },
     Cover(u64, String, Option<image::RgbaImage>),
@@ -592,6 +597,53 @@ fn persist_queue(ui: &SoraWindow, state: &State) {
     }
 }
 
+fn listening_duration(ms: u64) -> String {
+    let seconds = ms / 1000;
+    match seconds {
+        0..=59 => format!("{seconds} giây"),
+        60..=3599 => format!("{} phút", seconds / 60),
+        _ => format!("{} giờ {} phút", seconds / 3600, seconds / 60 % 60),
+    }
+}
+
+fn render_listening(ui: &SoraWindow, state: &mut State, summary: ListeningSummary) {
+    ui.set_listening_notice(if summary.plays == 0 {
+        "Chưa có lượt nghe trong khoảng thời gian này.".into()
+    } else {
+        "".into()
+    });
+    ui.set_has_listening_history(summary.plays > 0);
+    let row = |label: &str, value: String| ListeningRow { label: label.into(), value: value.into() };
+    let peak = summary.peak_hour.map_or_else(|| "—".to_owned(), |hour| {
+        format!("{hour:02}:00 – {:02}:00", (hour + 1) % 24)
+    });
+    let totals = vec![
+        row("Thời gian nghe", listening_duration(summary.milliseconds)),
+        row("Lượt phát", summary.plays.to_string()),
+        row("Bài đã nghe", summary.tracks.to_string()),
+        row("Nghệ sĩ", summary.artists.to_string()),
+        row("Chuỗi ngày", format!("{} ngày", summary.streak)),
+        row("Giờ nghe nhiều nhất", peak),
+    ];
+    let max = summary.daily.iter().map(|(_, ms)| *ms).max().unwrap_or(0).max(1);
+    let days = summary.daily.into_iter().map(|(label, ms)| ListeningDay {
+        label: label.into(),
+        value: listening_duration(ms).into(),
+        progress: ms as f32 / max as f32,
+    }).collect::<Vec<_>>();
+    let mut tracks = Vec::new();
+    state.listening_tracks.clear();
+    for (track, plays) in summary.top_tracks {
+        tracks.push(row(&track.title, format!("{plays} lượt")));
+        state.listening_tracks.push(track);
+    }
+    let artists = summary.top_artists.into_iter().map(|(artist, ms)| row(&artist, listening_duration(ms))).collect::<Vec<_>>();
+    ui.set_listening_totals(ModelRc::new(VecModel::from(totals)));
+    ui.set_listening_days(ModelRc::new(VecModel::from(days)));
+    ui.set_listening_tracks(ModelRc::new(VecModel::from(tracks)));
+    ui.set_listening_artists(ModelRc::new(VecModel::from(artists)));
+}
+
 fn render_sleep_timer(ui: &SoraWindow, state: &State) {
     let status = if let Some(deadline) = state.sleep_deadline {
         let remaining = deadline.remaining(Instant::now());
@@ -731,6 +783,9 @@ fn play(
     downloads: &Downloads,
     controls: &mpsc::Sender<Command>,
 ) {
+    if let Some(recorder) = &mut state.recorder {
+        recorder.finish_track();
+    }
     save_queue(ui, state);
     state.loaded = false;
     state.opening = false;
@@ -851,12 +906,17 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let queue_writer = QueueWriter::start(queue_path, move |error| {
         let _ = queue_events.send(Event::QueueWriteFailed(error.to_string()));
     })?;
+    let listening_events = events.clone();
+    let recorder = stats::Recorder::start(data_directory.join("listening.json"), move |update| {
+        let _ = listening_events.send(Event::Listening(update));
+    })?;
     let state = Rc::new(RefCell::new(State {
         catalog: catalog::builtin().to_vec(),
         downloaded,
         saved_ids,
         queue,
         queue_writer: Some(queue_writer),
+        recorder: Some(recorder),
         settings,
         settings_path,
         google: GoogleSession::read(&google_path).unwrap_or_default(),
@@ -1073,6 +1133,46 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 let result = catalog::get(&address).map_err(|error| error.to_string());
                 let _ = events.send(Event::Catalog(generation, address, result));
             });
+        });
+    }
+    {
+        let (state, weak) = (state.clone(), ui.as_weak());
+        ui.on_show_listening_period(move |period| {
+            let Some(ui) = weak.upgrade() else { return };
+            ui.set_listening_period(period);
+            if !state.borrow_mut().recorder.as_mut().is_some_and(|recorder| recorder.summary(period)) {
+                ui.set_listening_notice("Không đọc được thống kê nghe nhạc".into());
+            }
+        });
+    }
+    {
+        let (state, weak) = (state.clone(), ui.as_weak());
+        ui.on_clear_listening(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut state = state.borrow_mut();
+            let playing = state.loaded.then(|| state.queue.current().cloned()).flatten();
+            if !state.recorder.as_mut().is_some_and(|recorder| recorder.clear(ui.get_listening_period(), playing)) {
+                ui.set_status("Không xóa được thống kê nghe nhạc".into());
+            }
+        });
+    }
+    {
+        let (state, weak, controls, downloads) = (
+            state.clone(), ui.as_weak(), controls.clone(), downloads.clone(),
+        );
+        ui.on_play_listening(move |index| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut state = state.borrow_mut();
+            let Some(track) = state.listening_tracks.get(index as usize).cloned() else { return };
+            let can_stream = !state.settings.offline
+                && track.source == "sora-pc"
+                && state.desktop.is_some();
+            if state.can_replay(&track) || can_stream {
+                state.queue.replace(vec![track], 0);
+                play(&ui, &mut state, &downloads, &controls);
+            } else {
+                ui.set_status("Nguồn phát của bài hát chưa sẵn sàng".into());
+            }
         });
     }
     {
@@ -1839,7 +1939,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     {
         let (state, controls) = (state.clone(), controls.clone());
         ui.on_seek_lyric(move |index| {
-            let state = state.borrow();
+            let mut state = state.borrow_mut();
             if state.loaded
                 && let Some(seconds) = state
                     .queue
@@ -1847,6 +1947,9 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     .and_then(|track| track.lyrics.as_ref())
                     .and_then(|lyrics| lyrics.seek_position(index as usize))
             {
+                if let Some(recorder) = &mut state.recorder {
+                    recorder.reset_sample();
+                }
                 let _ = controls.send(Command::Seek((seconds * 1000.0) as u32));
             }
         });
@@ -1863,8 +1966,11 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     {
-        let controls = controls.clone();
+        let (state, controls) = (state.clone(), controls.clone());
         ui.on_seek(move |elapsed| {
+            if let Some(recorder) = &mut state.borrow_mut().recorder {
+                recorder.reset_sample();
+            }
             let _ = controls.send(Command::Seek(elapsed as u32));
         });
     }
@@ -2416,6 +2522,20 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 Event::QueueWriteFailed(error) => {
                     ui.set_status(format!("Không lưu được hàng đợi: {error}").into());
                 }
+                Event::Listening(stats::Update::Summary(period, summary)) => {
+                    if period == ui.get_listening_period() {
+                        render_listening(&ui, &mut state, summary);
+                    }
+                }
+                Event::Listening(stats::Update::Cleared(period, summary)) => {
+                    if period == ui.get_listening_period() {
+                        render_listening(&ui, &mut state, summary);
+                    }
+                    ui.set_status("Đã xóa thống kê nghe nhạc".into());
+                }
+                Event::Listening(stats::Update::Error(error)) => {
+                    ui.set_listening_notice(format!("Không lưu được thống kê nghe nhạc: {error}").into());
+                }
                 #[cfg(any(target_os = "android", target_os = "ios"))]
                 Event::ImportFinished { saved, existing, unreadable } => {
                     ui.set_importing(false);
@@ -2476,12 +2596,28 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                         update_recent_rows(&state);
                         persist_queue(&ui, &state);
                     }
+                    if just_opened
+                        && let Some(track) = state.queue.current().cloned()
+                        && let Some(recorder) = &mut state.recorder
+                    {
+                        recorder.start_track(track);
+                    } else if !playing && let Some(recorder) = &mut state.recorder {
+                        recorder.reset_sample();
+                        recorder.flush();
+                    }
                 }
                 Ok(Update::Position {
                     elapsed,
                     duration,
                     playing,
                 }) => {
+                    let speed = state.settings.speed;
+                    if let Some(recorder) = &mut state.recorder
+                        && recorder.sample(elapsed.min(duration), playing, speed)
+                        && ui.get_page() == 13
+                    {
+                        recorder.summary(ui.get_listening_period());
+                    }
                     ui.set_elapsed(elapsed.min(duration) as f32);
                     ui.set_duration(duration as f32);
                     ui.set_active_lyric(
@@ -2498,6 +2634,9 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                         && elapsed >= duration.saturating_sub(300)
                     {
                         ui.set_playing(false);
+                        if let Some(recorder) = &mut state.recorder {
+                            recorder.finish_track();
+                        }
                         if state.sleep_at_end {
                             state.sleep_at_end = false;
                             state.loaded = false;
@@ -2519,6 +2658,10 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                         let _ = controls.send(Command::Pause);
                     }
                     ui.set_playing(false);
+                    if let Some(recorder) = &mut state.recorder {
+                        recorder.reset_sample();
+                        recorder.flush();
+                    }
                     render_sleep_timer(&ui, &state);
                     ui.set_status("Hẹn giờ tắt nhạc · Đã tạm dừng".into());
                 }
@@ -2526,6 +2669,9 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 Ok(Update::Paused) => ui.set_playing(false),
                 Ok(Update::Unchanged) => {}
                 Err(error) => {
+                    if let Some(recorder) = &mut state.recorder {
+                        recorder.finish_track();
+                    }
                     state.loaded = false;
                     state.opening = false;
                     ui.set_playing(false);
@@ -2547,6 +2693,9 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let result = ui.run();
     if let Some(writer) = state.borrow_mut().queue_writer.take() {
         writer.close().map_err(|_| std::io::Error::other("Không lưu được hàng đợi"))?;
+    }
+    if let Some(recorder) = state.borrow_mut().recorder.take() {
+        recorder.close();
     }
     result?;
     Ok(())

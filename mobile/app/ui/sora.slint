@@ -1,6 +1,8 @@
 import { Theme } from "theme.slint";
 import { Chip } from "controls.slint";
 import { SettingsPage } from "settings.slint";
+import { ListeningDay, ListeningPage, ListeningRow } from "stats.slint";
+export { ListeningDay, ListeningRow }
 export { Theme } from "theme.slint";
 import { LineEdit, ListView, Palette, ScrollView } from "std-widgets.slint";
 import "fonts/PlusJakartaSans.ttf";
@@ -286,6 +288,13 @@ export component SoraWindow inherits Window {
     in property <[SongRow]> songs;
     in property <[SongRow]> downloaded;
     in property <[SongRow]> local-songs;
+    in property <[ListeningRow]> listening-totals;
+    in property <[ListeningDay]> listening-days;
+    in property <[ListeningRow]> listening-tracks;
+    in property <[ListeningRow]> listening-artists;
+    in property <bool> has-listening-history;
+    in property <string> listening-notice;
+    in-out property <int> listening-period;
     in property <[SongRow]> recent-songs;
     property <bool> confirm-clear-recent;
     in property <bool> import-available;
@@ -392,6 +401,9 @@ export component SoraWindow inherits Window {
     callback sleep-after(string);
     callback sleep-after-track();
     callback cancel-sleep();
+    callback show-listening-period(int);
+    callback clear-listening();
+    callback play-listening(int);
     callback open-collection(string);
     callback back-from-collection();
     callback refresh-library();
@@ -481,7 +493,7 @@ export component SoraWindow inherits Window {
                 accessible-label: "Quay lại";
                 enabled: root.page != 9 || !root.playlist-busy;
                 selected => {
-                    if root.page == 10 || root.page == 11 { root.navigate(6); }
+                    if root.page == 10 || root.page == 11 || root.page == 13 { root.navigate(6); }
                     else if root.page == 12 { root.navigate(5); }
                     else if root.page == 9 { root.navigate(root.playlist-return-page); }
                     else if root.page == 8 {
@@ -811,7 +823,21 @@ export component SoraWindow inherits Window {
                 if root.import-available: HubLink { label: "Nhạc trên máy"; icon: @image-url("icons/local.svg"); selected => { root.navigate(10); } }
                 HubLink { label: "Đã tải"; icon: @image-url("icons/downloads.svg"); selected => { root.navigate(2); } }
                 HubLink { label: "Hàng đợi"; icon: @image-url("icons/queue.svg"); selected => { root.navigate(4); } }
+                HubLink { label: "Thống kê"; icon: @image-url("icons/stats.svg"); selected => { root.navigate(13); root.show-listening-period(root.listening-period); } }
             }
+        }
+
+        if root.page == 13: ListeningPage {
+            period: root.listening-period;
+            has-history: root.has-listening-history;
+            notice: root.listening-notice;
+            totals: root.listening-totals;
+            daily: root.listening-days;
+            tracks: root.listening-tracks;
+            artists: root.listening-artists;
+            show-period(value) => { root.show-listening-period(value); }
+            play(index) => { root.play-listening(index); }
+            clear => { root.clear-listening(); }
         }
 
         if root.page == 11: VerticalLayout {
@@ -1189,7 +1215,7 @@ export component SoraWindow inherits Window {
             spacing: 2px;
             NavItem { label: "Home"; icon: @image-url("icons/home.svg"); active: root.page == 0; selected => { root.navigate(0); } }
             NavItem { label: "Search"; icon: @image-url("icons/search.svg"); active: root.page == 1 || (root.page == 8 && root.collection-return-page == 1); selected => { root.navigate(1); } }
-            NavItem { label: "Thư viện"; icon: @image-url("icons/library.svg"); active: root.page == 6 || root.page == 7 || root.page == 10 || root.page == 11 || (root.page == 8 && root.collection-return-page == 7); selected => { root.navigate(6); } }
+            NavItem { label: "Thư viện"; icon: @image-url("icons/library.svg"); active: root.page == 6 || root.page == 7 || root.page == 10 || root.page == 11 || root.page == 13 || (root.page == 8 && root.collection-return-page == 7); selected => { root.navigate(6); } }
             NavItem { label: "Đã tải"; icon: @image-url("icons/downloads.svg"); active: root.page == 2; selected => { root.navigate(2); } }
             NavItem { label: "Hàng đợi"; icon: @image-url("icons/queue.svg"); active: root.page == 4; selected => { root.navigate(4); } }
         }

@@ -1,0 +1,133 @@
+import { Chip } from "controls.slint";
+import { Theme } from "theme.slint";
+import { ScrollView } from "std-widgets.slint";
+
+export struct ListeningRow {
+    label: string,
+    value: string,
+}
+
+export struct ListeningDay {
+    label: string,
+    value: string,
+    progress: float,
+}
+
+component ListeningTile inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    min-width: 0px;
+    preferred-width: 0px;
+    horizontal-stretch: 1;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: Theme.current.border;
+    background: Theme.current.surface;
+    VerticalLayout {
+        padding: 10px;
+        spacing: 5px;
+        Text { text: root.label; color: Theme.current.secondary; font-size: 12px; wrap: word-wrap; }
+        Text { text: root.value; color: Theme.current.text; font-weight: 700; font-size: 17px; wrap: word-wrap; }
+    }
+}
+
+export component ListeningPage inherits VerticalLayout {
+    in property <int> period;
+    in property <bool> has-history;
+    in property <string> notice;
+    in property <[ListeningRow]> totals;
+    in property <[ListeningDay]> daily;
+    in property <[ListeningRow]> tracks;
+    in property <[ListeningRow]> artists;
+    private property <bool> confirming;
+    callback show-period(int);
+    callback play(int);
+    callback clear();
+
+    vertical-stretch: 1;
+    spacing: 10px;
+    Text { text: "Mini Wrapped"; color: Theme.current.text; font-weight: 800; font-size: 27px; }
+    HorizontalLayout {
+        spacing: 6px;
+        for label[i] in ["7 ngày", "30 ngày", "Tất cả"]: Chip {
+            label: label;
+            horizontal-stretch: 1;
+            active: i == root.period;
+            selected => { root.confirming = false; root.show-period(i); }
+        }
+    }
+    ScrollView {
+        vertical-stretch: 1;
+        vertical-scrollbar-policy: always-off;
+        content-width: self.visible-width;
+        VerticalLayout {
+            alignment: start;
+            spacing: 10px;
+            if root.notice != "": Text {
+                text: root.notice;
+                color: Theme.current.secondary;
+                wrap: word-wrap;
+            }
+            if root.totals.length > 0: VerticalLayout {
+                spacing: 8px;
+                for pair in 3: HorizontalLayout {
+                    spacing: 8px;
+                    ListeningTile { label: root.totals[pair * 2].label; value: root.totals[pair * 2].value; }
+                    ListeningTile { label: root.totals[pair * 2 + 1].label; value: root.totals[pair * 2 + 1].value; }
+                }
+            }
+            if root.daily.length > 0: Text { text: "Hoạt động theo ngày"; color: Theme.current.text; font-weight: 700; }
+            if root.daily.length > 0: HorizontalLayout {
+                height: 110px;
+                spacing: 4px;
+                for day[i] in root.daily: Rectangle {
+                    horizontal-stretch: 1;
+                    accessible-role: text;
+                    accessible-label: day.label + " · " + day.value;
+                    Rectangle {
+                        width: parent.width;
+                        y: 0;
+                        height: parent.height - 21px;
+                        Rectangle {
+                            width: parent.width;
+                            height: max(2px, parent.height * day.progress);
+                            y: parent.height - self.height;
+                            border-radius: 3px;
+                            background: day.progress > 0 ? Theme.current.accent : Theme.current.border;
+                        }
+                    }
+                    if root.daily.length <= 7 || mod(i, 2) == 1: Text {
+                        text: day.label;
+                        y: parent.height - 18px;
+                        width: parent.width + (root.daily.length > 7 ? 14px : 0px);
+                        x: (parent.width - self.width) / 2;
+                        color: Theme.current.secondary;
+                        horizontal-alignment: center;
+                        font-size: 9px;
+                    }
+                }
+            }
+            if root.tracks.length > 0: Text { text: "Bài nghe nhiều nhất"; color: Theme.current.text; font-weight: 700; }
+            for track[i] in root.tracks: Chip {
+                label: track.label + " · " + track.value;
+                accessible-label: "Phát " + track.label;
+                selected => { root.play(i); }
+            }
+            if root.artists.length > 0: Text { text: "Nghệ sĩ nghe nhiều nhất"; color: Theme.current.text; font-weight: 700; }
+            for artist in root.artists: Text {
+                text: artist.label + " · " + artist.value;
+                color: Theme.current.secondary;
+                wrap: word-wrap;
+            }
+            if root.has-history && !root.confirming: Chip {
+                label: "Xóa dữ liệu thống kê";
+                selected => { root.confirming = true; }
+            }
+            if root.confirming: HorizontalLayout {
+                spacing: 8px;
+                Chip { label: "Hủy"; horizontal-stretch: 1; selected => { root.confirming = false; } }
+                Chip { label: "Xóa thống kê"; horizontal-stretch: 1; selected => { root.confirming = false; root.clear(); } }
+            }
+        }
+    }
+}

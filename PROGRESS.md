@@ -1,5 +1,11 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Mini Wrapped trên điện thoại (`2026-12-13 10:26 (+07:00)`)
+
+- **Thư viện → Thống kê** có bộ lọc 7 ngày, 30 ngày và toàn bộ, thời lượng nghe, lượt phát, chuỗi ngày, khung giờ, biểu đồ và xếp hạng. Có thể phát lại bài từ xếp hạng hoặc xóa thống kê sau khi xác nhận. Dữ liệu thống kê lưu theo thiết bị và được ghi trên luồng nền.
+- Đã thử trên Android trong Orca với “Lovers Rock” và “Cigarettes out the Window”. Sau hai lượt nghe, Mini Wrapped hiển thị 21 giây, 2 bài và 1 nghệ sĩ. Kéo thanh tua lúc tạm dừng giữ nguyên số giây nghe. Đã kiểm tra dữ liệu sau khi cài lại, ba bộ lọc, phát lại từ bảng xếp hạng, cuộn ở 329 dp, hủy rồi xác nhận xóa thống kê thử. Thư viện đã tải vẫn hiện đầy đủ. Đạt 21 kiểm thử lõi Rust và kiểm tra kiểu bộ ghi cho iPhone ARM64.
+- Ba thao tác tải, phát offline sau mở lại, và phát tiếp khi về Home đã qua kiểm thử trên iPhone 16 Simulator ở bản `55d2887`. [Kết quả iOS](https://github.com/nguyenhoanthien555-collab/spotube-vibe/actions/runs/49059759382)
+
 ### Dừng tìm kiếm cũ khi nhập từ khóa mới (`2026-12-13 10:12 (+07:00)`)
 
 - Khi nhập từ khóa khác hoặc đổi nguồn, Search đánh dấu truy vấn trước là hết hiệu lực. Yêu cầu đang chờ sẽ bỏ qua phần phân tích và các luồng kiểm tra thể loại YouTube ngừng mở thêm trang. Kết quả chỉ được đưa vào giao diện nếu truy vấn vẫn là truy vấn đang mở.
@@ -102,7 +108,7 @@
 | Thư viện | Đã kiểm tra Hub ở 329 dp, kết nối PC, sửa playlist cục bộ, thích và bỏ thích với quyền PC, tải theo nhóm, nhập MP3/WAV và phát lại từ Nghe gần đây. Google OAuth và phản hồi YouTube Music đã được kiểm thử bằng dữ liệu mô phỏng. Chỉnh playlist của YouTube Music và kiểm thử tài khoản thật còn mở. |
 | Hàng đợi, lời và hẹn giờ | Đã kiểm tra lưu và đổi thứ tự hàng đợi, gợi ý từ PC, tự cuộn lời và tua bằng dòng lời. Hẹn giờ theo phút và hết bài đã qua kiểm thử Android, gồm hẹn một phút khi app ở nền. Dịch và chỉnh lời còn thiếu. |
 | Settings và hiệu ứng | Settings có 22 preset. Đã kiểm tra đổi theme, âm lượng, tốc độ và Offline. Ảnh nền cá nhân, EQ, crossfade, reverb, visualizer và tải trước theo Deck 2 còn thiếu. |
-| Điểm riêng của PC | Thống kê nghe, khay Windows, Discord RPC và self-updater của bản PC chưa có chức năng tương ứng trên mobile. |
+| Thống kê và tích hợp hệ điều hành | Mini Wrapped lưu lịch sử theo thiết bị và đã qua kiểm thử Android. Khay Windows, Discord RPC và cơ chế tự cập nhật bản PC hiện là chức năng của bản Windows. |
 | Thiết bị và hiệu năng | Một lượt cuộn danh sách trên Android 15 trong Orca ghi nhận trung vị 16,7 ms và khoảng dài nhất 48 ms giữa 59 cặp khung hình. Gói iPhone ARM64 cần ký Apple để cài trên máy thật. Chưa đo hiệu năng trên điện thoại thật hoặc xác nhận phát nguồn YouTube trên iPhone thật. |
 
 ### Hiển thị sớm kết quả YouTube đã xác nhận là nhạc (`2026-12-12 14:02 (+07:00)`)
