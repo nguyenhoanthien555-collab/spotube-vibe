@@ -1,5 +1,11 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Hẹn giờ tắt nhạc trong Now Playing (`2026-12-13 10:01 (+07:00)`)
+
+- Thêm các mốc 15, 30, 45 và 60 phút, số phút tùy chỉnh từ 1 đến 360, đếm ngược và nút hủy. Chế độ theo phút giảm âm lượng trong 8 giây cuối. Chế độ **Hết bài hiện tại** được xử lý trước Lặp và Auto-Radio.
+- Trên APK Android trong Orca, phát “Lovers Rock” đã tải, thử hủy hẹn giờ 15 phút, hẹn một phút và xác nhận MediaPlayer tạm dừng đúng hạn. Bấm phát lại tiếp tục ở vị trí đã dừng. Đã thử riêng **Hết bài hiện tại** khi bật Lặp một bài và kiểm tra luồng quay lại từ Settings ở 329 dp.
+- Đạt 20 kiểm thử lõi Rust, gồm giới hạn số phút và tỉ lệ giảm âm lượng. Đã thêm bước mở, đặt và hủy hẹn giờ vào bài kiểm thử giao diện iPhone Simulator.
+
 ### Thích và bỏ thích trong Now Playing (`2026-12-13 09:47 (+07:00)`)
 
 - Điện thoại dùng cùng trạng thái thích bài của Sora PC. Chủ PC cấp quyền thích bài riêng khi bật kết nối. Link chỉ nghe xem được trạng thái và từ chối thao tác sửa. Trạng thái do API lưu riêng khỏi dữ liệu hàng đợi để lần tự lưu giao diện PC không ghi đè thay đổi từ điện thoại.

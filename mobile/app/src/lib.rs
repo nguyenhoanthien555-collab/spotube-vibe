@@ -19,6 +19,7 @@ use sora_mobile_core::{
     lyrics::Lyrics,
     queue::{Next, Previous, Queue, QueueWriter, Repeat, Track},
     settings::Settings,
+    sleep::SleepDeadline,
 };
 use std::{
     cell::RefCell,
@@ -26,7 +27,7 @@ use std::{
     path::PathBuf,
     rc::Rc,
     sync::{Arc, mpsc},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use youtube::SearchScope;
 
@@ -70,6 +71,9 @@ struct State {
     opening: bool,
     streaming: bool,
     playback_generation: u64,
+    sleep_deadline: Option<SleepDeadline>,
+    sleep_at_end: bool,
+    sleep_request: u64,
     rating_probe: Option<(u64, u64)>,
     rating_change: Option<(u64, String)>,
     rating_editable: bool,
@@ -583,6 +587,21 @@ fn persist_queue(ui: &SoraWindow, state: &State) {
     }
 }
 
+fn render_sleep_timer(ui: &SoraWindow, state: &State) {
+    let status = if let Some(deadline) = state.sleep_deadline {
+        let remaining = deadline.remaining(Instant::now());
+        let seconds = remaining.as_secs() + u64::from(remaining.subsec_nanos() != 0);
+        format!("Còn {}:{:02}", seconds / 60, seconds % 60)
+    } else if state.sleep_at_end {
+        "Dừng khi hết bài".to_owned()
+    } else {
+        String::new()
+    };
+    if ui.get_sleep_status().as_str() != status {
+        ui.set_sleep_status(status.into());
+    }
+}
+
 fn render_track(ui: &SoraWindow, state: &State) {
     let track = state.queue.current();
     let id = track.map_or("", |track| &track.id);
@@ -1049,6 +1068,58 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 let result = catalog::get(&address).map_err(|error| error.to_string());
                 let _ = events.send(Event::Catalog(generation, address, result));
             });
+        });
+    }
+    {
+        let (state, weak, controls) = (state.clone(), ui.as_weak(), controls.clone());
+        ui.on_sleep_after(move |value| {
+            let Some(ui) = weak.upgrade() else { return };
+            let Some(deadline) = value.trim().parse::<u32>().ok()
+                .and_then(|minutes| SleepDeadline::from_minutes(minutes, Instant::now()))
+            else {
+                ui.set_sleep_error("Nhập số phút từ 1 đến 360".into());
+                return;
+            };
+            let mut state = state.borrow_mut();
+            state.sleep_request += 1;
+            state.sleep_at_end = false;
+            state.sleep_deadline = Some(deadline);
+            let _ = controls.send(Command::SetSleep(Some((state.sleep_request, deadline))));
+            render_sleep_timer(&ui, &state);
+            ui.set_sleep_error("".into());
+            ui.set_sleep_minutes("".into());
+            ui.set_page(5);
+            ui.set_status("Đã đặt hẹn giờ tắt nhạc".into());
+        });
+    }
+    {
+        let (state, weak, controls) = (state.clone(), ui.as_weak(), controls.clone());
+        ui.on_sleep_after_track(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut state = state.borrow_mut();
+            state.sleep_request += 1;
+            state.sleep_deadline = None;
+            state.sleep_at_end = true;
+            let _ = controls.send(Command::SetSleep(None));
+            render_sleep_timer(&ui, &state);
+            ui.set_sleep_error("".into());
+            ui.set_page(5);
+            ui.set_status("Sora sẽ dừng khi hết bài".into());
+        });
+    }
+    {
+        let (state, weak, controls) = (state.clone(), ui.as_weak(), controls.clone());
+        ui.on_cancel_sleep(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut state = state.borrow_mut();
+            state.sleep_request += 1;
+            state.sleep_deadline = None;
+            state.sleep_at_end = false;
+            let _ = controls.send(Command::SetSleep(None));
+            render_sleep_timer(&ui, &state);
+            ui.set_sleep_error("".into());
+            ui.set_page(5);
+            ui.set_status("Đã hủy hẹn giờ tắt nhạc".into());
         });
     }
     {
@@ -1787,11 +1858,16 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     }
     let progress = Timer::default();
     {
-        let (controls, state) = (controls.clone(), state.clone());
+        let (controls, state, weak) = (controls.clone(), state.clone(), ui.as_weak());
         progress.start(TimerMode::Repeated, Duration::from_millis(300), move || {
             let state = state.borrow();
             if state.loaded && !state.opening {
                 let _ = controls.send(Command::Inspect);
+            }
+            if state.sleep_deadline.is_some()
+                && let Some(ui) = weak.upgrade()
+            {
+                render_sleep_timer(&ui, &state);
             }
         });
     }
@@ -2374,7 +2450,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         request_lyrics(&ui, &mut state, &cover_events);
         request_rating(&ui, &mut state, &cover_events);
         for (generation, status) in playback.borrow_mut().drain() {
-            if generation != state.playback_generation {
+            if generation != state.playback_generation && !matches!(status, Ok(Update::SleepElapsed { .. })) {
                 continue;
             }
             match status {
@@ -2409,12 +2485,32 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                         && elapsed >= duration.saturating_sub(300)
                     {
                         ui.set_playing(false);
-                        if let Some(index) = state.next_track(&downloads, false) {
+                        if state.sleep_at_end {
+                            state.sleep_at_end = false;
+                            state.loaded = false;
+                            render_sleep_timer(&ui, &state);
+                            ui.set_status("Hẹn giờ tắt nhạc · Đã dừng sau khi hết bài".into());
+                        } else if state.sleep_deadline.is_none_or(|deadline| !deadline.remaining(Instant::now()).is_zero())
+                            && let Some(index) = state.next_track(&downloads, false)
+                        {
                             state.queue.select(index);
                             play(&ui, &mut state, &downloads, &controls);
                         }
                     }
                 }
+                Ok(Update::SleepElapsed { request, reopen }) if request == state.sleep_request && state.sleep_deadline.is_some() => {
+                    state.sleep_deadline = None;
+                    if generation == state.playback_generation {
+                        state.loaded &= !reopen;
+                    } else {
+                        let _ = controls.send(Command::Pause);
+                    }
+                    ui.set_playing(false);
+                    render_sleep_timer(&ui, &state);
+                    ui.set_status("Hẹn giờ tắt nhạc · Đã tạm dừng".into());
+                }
+                Ok(Update::SleepElapsed { .. }) => {}
+                Ok(Update::Paused) => ui.set_playing(false),
                 Ok(Update::Unchanged) => {}
                 Err(error) => {
                     state.loaded = false;

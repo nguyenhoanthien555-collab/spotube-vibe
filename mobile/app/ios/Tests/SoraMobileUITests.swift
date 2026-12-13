@@ -98,6 +98,19 @@ final class SoraMobileUITests: XCTestCase {
         tap(recent, in: app)
         try waitForPlayback(second: 2)
         attachScreenshot("Playing the recent track in Offline mode")
+
+        tap(try waitForText(track, where: { $0.midY < 0.20 }), in: app)
+        try waitForText("Now Playing")
+        let clock = point(in: app, x: 0.80, y: 0.105)
+        clock.tap()
+        try waitForText("Hẹn giờ tắt nhạc")
+        tap(try waitForText("15 phút"), in: app)
+        try waitForText("Now Playing")
+        clock.tap()
+        try waitForText("Hủy hẹn giờ")
+        attachScreenshot("Sleep countdown")
+        tap(try waitForText("Hủy hẹn giờ"), in: app)
+        try waitForText("Now Playing")
     }
 
     private struct Line {

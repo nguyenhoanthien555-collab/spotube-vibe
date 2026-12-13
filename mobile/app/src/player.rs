@@ -1,4 +1,5 @@
-use std::{path::PathBuf, sync::mpsc};
+use sora_mobile_core::sleep::SleepDeadline;
+use std::{path::PathBuf, sync::mpsc, time::Instant};
 
 pub enum Media {
     Online(String),
@@ -9,19 +10,23 @@ pub enum Command {
     Load(u64, Media, f32, f32),
     Stop(u64),
     Toggle,
+    Pause,
     Seek(u32),
     SetVolume(f32),
     SetSpeed(f32),
+    SetSleep(Option<(u64, SleepDeadline)>),
     Inspect,
 }
 
 pub enum Update {
     Playing(bool),
+    Paused,
     Position {
         elapsed: u32,
         duration: u32,
         playing: bool,
     },
+    SleepElapsed { request: u64, reopen: bool },
     Unchanged,
 }
 
@@ -31,9 +36,7 @@ pub struct Events {
     #[cfg(target_os = "ios")]
     input: mpsc::Receiver<Command>,
     #[cfg(target_os = "ios")]
-    player: Option<PlatformPlayer>,
-    #[cfg(target_os = "ios")]
-    generation: u64,
+    player: Playback,
 }
 
 pub type PlaybackReport = (u64, Result<Update, String>);
@@ -44,59 +47,108 @@ impl Events {
         return self.states.try_iter().collect();
 
         #[cfg(target_os = "ios")]
-        self.input
-            .try_iter()
-            .map(|command| report(&mut self.player, &mut self.generation, command))
-            .collect()
+        {
+            let mut reports = Vec::new();
+            for command in self.input.try_iter() {
+                reports.push(self.player.report(command));
+            }
+            reports.extend(self.player.update_sleep());
+            reports
+        }
     }
 }
 
-fn report(
-    player: &mut Option<PlatformPlayer>,
-    generation: &mut u64,
-    command: Command,
-) -> PlaybackReport {
-    if let Command::Load(next, ..) | Command::Stop(next) = &command {
-        *generation = *next;
-    }
-    (*generation, dispatch(player, command))
+#[derive(Default)]
+struct Playback {
+    player: Option<PlatformPlayer>,
+    generation: u64,
+    volume: f32,
+    sleep: Option<(u64, SleepDeadline)>,
 }
 
-fn dispatch(player: &mut Option<PlatformPlayer>, command: Command) -> Result<Update, String> {
-    match command {
-        Command::Load(_, media, volume, speed) => {
-            player.take();
-            *player = Some(PlatformPlayer::open(media, volume, speed)?);
-            Ok(Update::Playing(true))
+impl Playback {
+    fn report(&mut self, command: Command) -> PlaybackReport {
+        if let Command::Load(next, ..) | Command::Stop(next) = &command {
+            self.generation = *next;
         }
-        Command::Stop(_) => {
-            player.take();
-            Ok(Update::Unchanged)
+        (self.generation, self.dispatch(command))
+    }
+
+    fn effective_volume(&self) -> f32 {
+        self.volume * self.sleep.map_or(1.0, |(_, deadline)| deadline.volume_ratio(Instant::now()))
+    }
+
+    fn apply_volume(&mut self) -> Result<Update, String> {
+        let volume = self.effective_volume();
+        if let Some(player) = self.player.as_mut() {
+            player.set_volume(volume)?;
         }
-        Command::Toggle => player.as_mut().map_or(Ok(Update::Unchanged), |player| {
-            player.toggle().map(Update::Playing)
-        }),
-        Command::Seek(elapsed) => {
-            if let Some(player) = player {
-                player.seek(elapsed)?;
+        Ok(Update::Unchanged)
+    }
+
+    fn update_sleep(&mut self) -> Option<PlaybackReport> {
+        let (request, deadline) = self.sleep?;
+        let now = Instant::now();
+        if !deadline.remaining(now).is_zero() {
+            if deadline.volume_ratio(now) < 1.0 {
+                let _ = self.apply_volume();
             }
-            Ok(Update::Unchanged)
+            return None;
         }
-        Command::SetVolume(volume) => {
-            if let Some(player) = player {
-                player.set_volume(volume)?;
+        self.sleep = None;
+        let reopen = self.player.as_mut().is_some_and(|player| player.pause().is_err());
+        if reopen {
+            self.player.take();
+        }
+        let _ = self.apply_volume();
+        Some((self.generation, Ok(Update::SleepElapsed { request, reopen })))
+    }
+
+    fn dispatch(&mut self, command: Command) -> Result<Update, String> {
+        match command {
+            Command::Load(_, media, volume, speed) => {
+                self.player.take();
+                self.volume = volume;
+                self.player = Some(PlatformPlayer::open(media, self.effective_volume(), speed)?);
+                Ok(Update::Playing(true))
             }
-            Ok(Update::Unchanged)
-        }
-        Command::SetSpeed(speed) => {
-            if let Some(player) = player {
-                player.set_speed(speed)?;
+            Command::Stop(_) => {
+                self.player.take();
+                Ok(Update::Unchanged)
             }
-            Ok(Update::Unchanged)
+            Command::Toggle => self.player.as_mut().map_or(Ok(Update::Unchanged), |player| {
+                player.toggle().map(Update::Playing)
+            }),
+            Command::Pause => {
+                if let Some(player) = self.player.as_mut() {
+                    player.pause()?;
+                }
+                Ok(Update::Paused)
+            }
+            Command::Seek(elapsed) => {
+                if let Some(player) = self.player.as_mut() {
+                    player.seek(elapsed)?;
+                }
+                Ok(Update::Unchanged)
+            }
+            Command::SetVolume(volume) => {
+                self.volume = volume;
+                self.apply_volume()
+            }
+            Command::SetSpeed(speed) => {
+                if let Some(player) = self.player.as_mut() {
+                    player.set_speed(speed)?;
+                }
+                Ok(Update::Unchanged)
+            }
+            Command::SetSleep(sleep) => {
+                self.sleep = sleep;
+                self.apply_volume()
+            }
+            Command::Inspect => self.player
+                .as_mut()
+                .map_or(Ok(Update::Unchanged), PlatformPlayer::position),
         }
-        Command::Inspect => player
-            .as_mut()
-            .map_or(Ok(Update::Unchanged), PlatformPlayer::position),
     }
 }
 
@@ -108,8 +160,7 @@ pub fn spawn() -> (mpsc::Sender<Command>, Events) {
         commands,
         Events {
             input,
-            player: None,
-            generation: 0,
+            player: Playback::default(),
         },
     );
 
@@ -117,13 +168,24 @@ pub fn spawn() -> (mpsc::Sender<Command>, Events) {
     {
         let (output, states) = mpsc::channel();
         std::thread::spawn(move || {
-            let mut player = None;
-            let mut generation = 0;
-            for command in input {
-                if output
-                    .send(report(&mut player, &mut generation, command))
-                    .is_err()
-                {
+            let mut player = Playback::default();
+            loop {
+                if let Some(report) = player.update_sleep()
+                    && output.send(report).is_err() {
+                    break;
+                }
+                let command = if let Some((_, deadline)) = player.sleep {
+                    match input.recv_timeout(deadline.next_check(Instant::now())) {
+                        Ok(command) => command,
+                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                } else if let Ok(command) = input.recv() {
+                    command
+                } else {
+                    break;
+                };
+                if output.send(player.report(command)).is_err() {
                     break;
                 }
             }
@@ -270,6 +332,16 @@ impl PlatformPlayer {
         })
     }
 
+    fn pause(&mut self) -> Result<(), String> {
+        let mut env = self.vm.attach_current_thread().map_err(|error| error.to_string())?;
+        env.call_method(&self.object, "pause", "()V", &[])
+            .map(|_| ())
+            .map_err(|error| {
+                let _ = env.exception_clear();
+                error.to_string()
+            })
+    }
+
     fn seek(&mut self, elapsed: u32) -> Result<(), String> {
         let mut env = self
             .vm
@@ -392,6 +464,11 @@ impl PlatformPlayer {
         }
     }
 
+    fn pause(&mut self) -> Result<(), String> {
+        unsafe { self.object.pause() };
+        Ok(())
+    }
+
     fn seek(&mut self, elapsed: u32) -> Result<(), String> {
         unsafe {
             self.object
@@ -443,6 +520,10 @@ impl PlatformPlayer {
 
     fn toggle(&mut self) -> Result<bool, String> {
         Ok(false)
+    }
+
+    fn pause(&mut self) -> Result<(), String> {
+        Ok(())
     }
 
     fn set_volume(&mut self, _volume: f32) -> Result<(), String> {

@@ -305,6 +305,9 @@ export component SoraWindow inherits Window {
     in property <bool> playing-playlist-eligible;
     in property <bool> playing-liked;
     in property <bool> rating-busy;
+    in property <string> sleep-status;
+    in-out property <string> sleep-minutes;
+    in property <string> sleep-error;
     in property <[SongRow]> playlist-choices;
     in property <string> playlist-track-title;
     in-out property <string> playlist-notice;
@@ -386,6 +389,9 @@ export component SoraWindow inherits Window {
     callback play-recent(int);
     callback clear-recent();
     callback toggle-rating();
+    callback sleep-after(string);
+    callback sleep-after-track();
+    callback cancel-sleep();
     callback open-collection(string);
     callback back-from-collection();
     callback refresh-library();
@@ -421,7 +427,9 @@ export component SoraWindow inherits Window {
             root.settings-return-page = root.page;
             root.settings-show-source = false;
         }
-        if (root.page != 3 && root.page != 5) { root.return-page = root.page; }
+        if destination == 5 && root.page != 3 && root.page != 5 && root.page != 12 {
+            root.return-page = root.page;
+        }
         root.page = destination;
     }
 
@@ -474,6 +482,7 @@ export component SoraWindow inherits Window {
                 enabled: root.page != 9 || !root.playlist-busy;
                 selected => {
                     if root.page == 10 || root.page == 11 { root.navigate(6); }
+                    else if root.page == 12 { root.navigate(5); }
                     else if root.page == 9 { root.navigate(root.playlist-return-page); }
                     else if root.page == 8 {
                         root.navigate(root.collection-return-page);
@@ -488,6 +497,12 @@ export component SoraWindow inherits Window {
                 Image { source: @image-url("../../../assets/sora.png"); width: 32px; height: 32px; y: (parent.height - self.height) / 2; image-fit: contain; }
             }
             Text { text: "Sora"; font-family: "Grand Hotel"; font-size: 32px; color: Theme.current.text; horizontal-stretch: 1; vertical-alignment: center; }
+            if root.page == 5: TransportAction {
+                icon: @image-url("icons/recent.svg");
+                description: root.sleep-status == "" ? "Hẹn giờ tắt nhạc" : "Hẹn giờ tắt nhạc · " + root.sleep-status;
+                active: root.sleep-status != "";
+                activated => { root.navigate(12); }
+            }
             if root.page != 3: TransportAction { icon: @image-url("icons/settings.svg"); description: "Cài đặt"; activated => { root.open-detail(3); } }
         }
 
@@ -973,6 +988,41 @@ export component SoraWindow inherits Window {
                 }
             }
             if root.playlist-mode <= 3: Rectangle { vertical-stretch: 1; }
+        }
+
+        if root.page == 12: ScrollView {
+            vertical-stretch: 1;
+            vertical-scrollbar-policy: always-off;
+            content-width: self.visible-width;
+            VerticalLayout {
+                alignment: start;
+                spacing: 10px;
+                Text { text: "Hẹn giờ tắt nhạc"; color: Theme.current.text; font-weight: 800; font-size: 27px; }
+                if root.sleep-status != "": Text { text: root.sleep-status; color: Theme.current.secondary; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Chip { label: "15 phút"; horizontal-stretch: 1; selected => { blur.focus(); root.sleep-after("15"); } }
+                    Chip { label: "30 phút"; horizontal-stretch: 1; selected => { blur.focus(); root.sleep-after("30"); } }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Chip { label: "45 phút"; horizontal-stretch: 1; selected => { blur.focus(); root.sleep-after("45"); } }
+                    Chip { label: "60 phút"; horizontal-stretch: 1; selected => { blur.focus(); root.sleep-after("60"); } }
+                }
+                Chip { label: "Hết bài hiện tại"; selected => { blur.focus(); root.sleep-after-track(); } }
+                HorizontalLayout {
+                    spacing: 8px;
+                    LineEdit {
+                        text <=> root.sleep-minutes;
+                        placeholder-text: "Số phút (1–360)";
+                        input-type: number;
+                        accepted(value) => { blur.focus(); root.sleep-after(value); }
+                    }
+                    Chip { label: "Đặt"; width: 60px; selected => { blur.focus(); root.sleep-after(root.sleep-minutes); } }
+                }
+                if root.sleep-error != "": Text { text: root.sleep-error; color: Theme.current.secondary; wrap: word-wrap; }
+                if root.sleep-status != "": Chip { label: "Hủy hẹn giờ"; selected => { blur.focus(); root.cancel-sleep(); } }
+            }
         }
 
         if root.page == 5: VerticalLayout {
