@@ -1,4 +1,4 @@
-import { ScrollView, Slider } from "std-widgets.slint";
+import { LineEdit, ScrollView, Slider } from "std-widgets.slint";
 import { Chip, IconButton, ToggleSwitch } from "controls.slint";
 import { Theme } from "theme.slint";
 
@@ -146,6 +146,7 @@ export component SettingsPage inherits VerticalLayout {
     // Progressive disclosure drawers
     private property <bool> show-eq-bands: false;
     private property <bool> show-advanced-audio: false;
+    private property <bool> show-cookie-paste: false;
 
     callback connect(string);
     callback connect-desktop(string);
@@ -219,15 +220,40 @@ export component SettingsPage inherits VerticalLayout {
                     }
                 }
                 if root.google-name.is-empty: SettingDescription {
-                    text: "Đăng nhập tài khoản Google để đồng bộ bài hát đã thích, playlist & gợi ý cá nhân trên điện thoại.";
+                    text: "Chọn tệp ytmusic_session.json (từ Sora PC) hoặc dán cookie từ music.youtube.com trên Chrome.";
                 }
-                if root.google-name.is-empty: Chip {
-                    label: root.account-busy ? "Đang mở trang đăng nhập…" : "Đăng nhập Google";
-                    icon: @image-url("icons/artists.svg");
-                    has-icon: true;
-                    accent-style: true;
-                    enabled: root.google-available && !root.account-busy && !root.offline;
-                    selected => { dismiss-keyboard.focus(); root.google-sign-in(); }
+                if root.google-name.is-empty: HorizontalLayout {
+                    spacing: 8px;
+                    Chip {
+                        label: root.account-busy ? "Đang mở…" : "Chọn tệp phiên";
+                        accent-style: true;
+                        horizontal-stretch: 1;
+                        enabled: root.google-available && !root.account-busy && !root.offline;
+                        selected => { dismiss-keyboard.focus(); root.google-sign-in(); }
+                    }
+                    Chip {
+                        label: root.show-cookie-paste ? "Đóng ô dán" : "Dán cookie";
+                        horizontal-stretch: 1;
+                        enabled: !root.account-busy && !root.offline;
+                        selected => { root.show-cookie-paste = !root.show-cookie-paste; }
+                    }
+                }
+                if root.google-name.is-empty && root.show-cookie-paste: VerticalLayout {
+                    spacing: 8px;
+                    LineEdit {
+                        placeholder-text: "Dán cookie, cURL hoặc nội dung .json…";
+                        text <=> root.google-code;
+                        accepted => {
+                            dismiss-keyboard.focus();
+                            if root.google-code != "" { root.google-confirm(root.google-code); }
+                        }
+                    }
+                    Chip {
+                        label: "Xác nhận đăng nhập";
+                        accent-style: true;
+                        enabled: root.google-code != "" && !root.account-busy && !root.offline;
+                        selected => { dismiss-keyboard.focus(); root.google-confirm(root.google-code); }
+                    }
                 }
                 if !root.google-name.is-empty: HorizontalLayout {
                     spacing: 8px;

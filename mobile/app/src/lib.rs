@@ -20,7 +20,7 @@ use desktop::{Collection, DesktopSource, LibraryContent, LibraryKind, PlaylistCh
 #[cfg(any(target_os = "android", target_os = "ios"))]
 use google_account::BrowserReturn;
 use google_account::{AccountStatus, GoogleClient, GoogleFlow, GoogleSession};
-use player::{Command, DspConfig, Media, Update};
+use player::{Command, DspConfig, Media, RemoteCommand, Update};
 use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 use sora_mobile_core::{
     downloads::{AudioFormat, DownloadedTrack, Downloads, PlaybackSource},
@@ -46,6 +46,10 @@ use std::{
 use youtube::SearchScope;
 
 slint::include_modules!();
+
+thread_local! {
+    static UI_PLAYBACK_WAKE: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
+}
 
 struct AnimeSpec {
     id: &'static str,
@@ -141,6 +145,10 @@ struct State {
     streaming: bool,
     playing_active: bool,
     playback_retried: bool,
+    last_elapsed_ms: u32,
+    pending_seek_ms: u32,
+    mid_song_retries: u8,
+    opening_since: Option<Instant>,
     viz_phase: f32,
     playback_generation: u64,
     sleep_deadline: Option<SleepDeadline>,
@@ -1340,6 +1348,18 @@ fn play(
     controls: &mpsc::Sender<Command>,
     events: &mpsc::Sender<Event>,
 ) {
+    play_from(ui, state, downloads, controls, events, 0, false);
+}
+
+fn play_from(
+    ui: &SoraWindow,
+    state: &mut State,
+    downloads: &Downloads,
+    controls: &mpsc::Sender<Command>,
+    events: &mpsc::Sender<Event>,
+    resume_ms: u32,
+    force_refresh: bool,
+) {
     if let Some(recorder) = &mut state.recorder {
         recorder.finish_track();
     }
@@ -1349,15 +1369,25 @@ fn play(
     state.streaming = false;
     state.playing_active = false;
     state.playback_retried = false;
+    state.last_elapsed_ms = resume_ms;
+    state.pending_seek_ms = resume_ms;
+    if !force_refresh {
+        state.mid_song_retries = 0;
+    }
+    state.opening_since = Some(Instant::now());
     state.playback_generation += 1;
     state.search_radio_generation = None;
-    ui.set_elapsed(0.0);
-    ui.set_duration(0.0);
+    ui.set_elapsed(resume_ms as f32);
+    if resume_ms == 0 {
+        ui.set_duration(0.0);
+    }
     ui.set_playing(false);
     render_track(ui, state);
     let Some(track) = state.queue.current().cloned() else {
+        player::stop_service();
         return;
     };
+    player::update_service_metadata(&track.title, &track.artist);
 
     // Update cover & ambient immediately
     if track.thumbnail != state.cover_for {
@@ -1378,7 +1408,7 @@ fn play(
 
     match downloads.playback_source(&track.id, !state.settings.offline) {
         PlaybackSource::Downloaded(path) => {
-            ui.set_engine_state(2);
+            ui.set_engine_state(1);
             ui.set_status("Đang mở bài hát…".into());
             state.streaming = false;
             state.loaded = controls
@@ -1388,12 +1418,14 @@ fn play(
                     vol,
                     spd,
                     dsp,
+                    resume_ms,
                 ))
                 .is_ok();
             state.opening = state.loaded;
         }
         PlaybackSource::UnavailableOffline => {
             let _ = controls.send(Command::Stop(state.playback_generation));
+            player::stop_service();
             ui.set_engine_state(0);
             ui.set_status("Bật Offline · bài này chưa tải".into());
         }
@@ -1402,7 +1434,7 @@ fn play(
                 && let Some(desktop) = state.desktop.as_ref()
                 && let Some(song) = desktop.song(track.clone())
             {
-                ui.set_engine_state(2);
+                ui.set_engine_state(1);
                 ui.set_status("Đang mở bài hát…".into());
                 state.streaming = true;
                 state.loaded = controls
@@ -1412,11 +1444,14 @@ fn play(
                         vol,
                         spd,
                         dsp,
+                        resume_ms,
                     ))
                     .is_ok();
                 state.opening = state.loaded;
             } else if stream_resolver::valid_video_id(&track.id) {
-                if let Some(cached) = stream_resolver::cached(&track.id) {
+                if !force_refresh
+                    && let Some(cached) = stream_resolver::cached(&track.id)
+                {
                     let media = match stream_proxy::register(&track.id, cached.clone()) {
                         Ok(proxy_url) => Media::Online(proxy_url),
                         Err(_) => Media::OnlineWithHeaders(
@@ -1424,7 +1459,7 @@ fn play(
                             cached.user_agent,
                         ),
                     };
-                    ui.set_engine_state(2);
+                    ui.set_engine_state(1);
                     ui.set_status("Đang phát tức thì…".into());
                     state.streaming = true;
                     state.loaded = controls
@@ -1434,24 +1469,30 @@ fn play(
                             vol,
                             spd,
                             dsp,
+                            resume_ms,
                         ))
                         .is_ok();
                     state.opening = state.loaded;
                 } else {
+                    let _ = controls.send(Command::Stop(state.playback_generation));
                     ui.set_engine_state(1);
-                    ui.set_status("Đang tải luồng phát…".into());
+                    ui.set_status(if force_refresh {
+                        "Đang khôi phục luồng phát…".into()
+                    } else {
+                        "Đang tải luồng phát…".into()
+                    });
                     state.streaming = true;
                     state.opening = true;
                     let generation = state.playback_generation;
                     let id = track.id.clone();
                     let events = events.clone();
                     std::thread::spawn(move || {
-                        let res = stream_resolver::resolve(&id, false);
+                        let res = stream_resolver::resolve(&id, force_refresh);
                         let _ = events.send(Event::StreamResolved(generation, id, res));
                     });
                 }
             } else if let Some(song) = state.song(&track.id) {
-                ui.set_engine_state(2);
+                ui.set_engine_state(1);
                 ui.set_status("Đang mở bài hát…".into());
                 state.streaming = true;
                 state.loaded = controls
@@ -1461,11 +1502,13 @@ fn play(
                         vol,
                         spd,
                         dsp,
+                        resume_ms,
                     ))
                     .is_ok();
                 state.opening = state.loaded;
             } else {
                 let _ = controls.send(Command::Stop(state.playback_generation));
+                player::stop_service();
                 ui.set_engine_state(0);
                 ui.set_status("Bài hát này chưa sẵn sàng để phát".into());
             }
@@ -1657,7 +1700,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let (controls, playback) = player::spawn();
-    let playback = RefCell::new(playback);
+    let playback = Rc::new(RefCell::new(playback));
     {
         let mut state = state.borrow_mut();
         ui.set_home_songs(ModelRc::from(state.home_rows.clone()));
@@ -2387,7 +2430,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // Standalone YouTube Music / Google WebView Auth
+    // Standalone YouTube Music Session Import (File / Cookie / cURL)
     {
         let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
         ui.on_refresh_account(move || {
@@ -2418,7 +2461,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             match ytm_auth::open_login() {
                 Ok(()) => {
                     ui.set_account_busy(true);
-                    ui.set_account_notice("Đang mở trang đăng nhập Google…".into());
+                    ui.set_account_notice("Chọn tệp ytmusic_session.json hoặc .txt chứa cookie…".into());
                 }
                 Err(error) => {
                     ui.set_account_busy(false);
@@ -2429,9 +2472,32 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     }
     {
         let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
-        ui.on_google_confirm(move |_code| {
-            let Some(_ui) = weak.upgrade() else { return };
-            let _ = (&state, &events);
+        ui.on_google_confirm(move |raw| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut state = state.borrow_mut();
+            if state.settings.offline || ui.get_account_busy() {
+                return;
+            }
+            let Some(cookies) = ytm_auth::parse_session_input(raw.as_str()) else {
+                ui.set_account_notice("Không tìm thấy SAPISID trong dữ liệu dán. Hãy dán cookie, cURL hoặc nội dung tệp ytmusic_session.json.".into());
+                return;
+            };
+            state.google_generation += 1;
+            ui.set_google_code("".into());
+            let session = ytm_auth::YtmSession {
+                cookies,
+                name: String::new(),
+                handle: String::new(),
+            };
+            store_ytm_session(&ui, &mut state, Some(session));
+            ui.set_account_notice("Đang xác minh tài khoản Google…".into());
+            refresh_account(&ui, &mut state, &events);
+            let generation = state.catalog_generation;
+            let ev = events.clone();
+            std::thread::spawn(move || {
+                let feed = youtube::home_feed().map_err(|e| e.to_string());
+                let _ = ev.send(Event::YtmHome(generation, feed));
+            });
         });
     }
     {
@@ -3051,11 +3117,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         );
         ui.unwrap().on_toggle_play(move || {
             let mut state = state.borrow_mut();
-            if state.loaded {
-                let _ = controls.send(Command::Toggle);
-            } else {
-                play(&ui.unwrap(), &mut state, &downloads, &controls, &events);
-            }
+            toggle_or_reopen(&ui.unwrap(), &mut state, &downloads, &controls, &events);
         });
     }
     {
@@ -3072,7 +3134,10 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 if let Some(recorder) = &mut state.recorder {
                     recorder.reset_sample();
                 }
-                let _ = controls.send(Command::Seek((seconds * 1000.0) as u32));
+                let ms = (seconds * 1000.0) as u32;
+                state.last_elapsed_ms = ms;
+                state.pending_seek_ms = ms;
+                let _ = controls.send(Command::Seek(ms));
             }
         });
     }
@@ -3113,10 +3178,14 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     {
         let (state, controls) = (state.clone(), controls.clone());
         ui.on_seek(move |elapsed| {
-            if let Some(recorder) = &mut state.borrow_mut().recorder {
+            let mut state = state.borrow_mut();
+            if let Some(recorder) = &mut state.recorder {
                 recorder.reset_sample();
             }
-            let _ = controls.send(Command::Seek(elapsed as u32));
+            let ms = elapsed.max(0.0) as u32;
+            state.last_elapsed_ms = ms;
+            state.pending_seek_ms = ms;
+            let _ = controls.send(Command::Seek(ms));
         });
     }
 
@@ -3201,6 +3270,39 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    // Wake main event loop immediately when background Java MediaPlayer / Foreground Service changes state
+    {
+        let (wake_ui, wake_state, wake_playback, wake_dl, wake_ctrl, wake_ev) = (
+            ui.as_weak(),
+            state.clone(),
+            playback.clone(),
+            downloads.clone(),
+            controls.clone(),
+            events.clone(),
+        );
+        UI_PLAYBACK_WAKE.with(|slot| {
+            *slot.borrow_mut() = Some(Rc::new(move || {
+                let Some(ui) = wake_ui.upgrade() else { return };
+                let Ok(mut state) = wake_state.try_borrow_mut() else {
+                    return;
+                };
+                if player::take_java_wake() && state.loaded {
+                    let _ = wake_ctrl.send(Command::Inspect);
+                }
+                drain_playback_state(&ui, &mut state, &wake_playback, &wake_dl, &wake_ctrl, &wake_ev);
+            }));
+        });
+        player::set_wake_callback(Arc::new(|| {
+            let _ = slint::invoke_from_event_loop(|| {
+                UI_PLAYBACK_WAKE.with(|slot| {
+                    if let Some(cb) = slot.borrow().as_ref().cloned() {
+                        cb();
+                    }
+                });
+            });
+        }));
+    }
+
     // Main reactive UI loop (90ms) — zero idle Model churn, targeted cover patching, Now-Playing-only visualizer
     let timer = Timer::default();
     let weak = ui.as_weak();
@@ -3226,6 +3328,10 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                         let feed = youtube::home_feed().map_err(|e| e.to_string());
                         let _ = ev.send(Event::YtmHome(generation, feed));
                     });
+                }
+                ytm_auth::LoginReturn::Invalid => {
+                    ui.set_account_busy(false);
+                    ui.set_account_notice("Tệp đã chọn không chứa cookie YouTube Music (thiếu SAPISID).".into());
                 }
                 ytm_auth::LoginReturn::Cancelled => {
                     ui.set_account_busy(false);
@@ -3424,7 +3530,8 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                                     resolved.user_agent,
                                 ),
                             };
-                            ui.set_engine_state(2);
+                            ui.set_engine_state(1);
+                            let resume_ms = state.pending_seek_ms;
                             state.loaded = controls
                                 .send(Command::Load(
                                     generation,
@@ -3432,17 +3539,21 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                                     vol,
                                     spd,
                                     dsp,
+                                    resume_ms,
                                 ))
                                 .is_ok();
                             state.opening = state.loaded;
+                            state.opening_since = Some(Instant::now());
                             if !state.loaded {
                                 ui.set_status("Không mở được trình phát".into());
                             }
                         }
                         Err(error) => {
                             state.opening = false;
+                            state.opening_since = None;
                             state.loaded = false;
                             state.playing_active = false;
+                            player::stop_service();
                             ui.set_engine_state(0);
                             ui.set_playing(false);
                             ui.set_status(format!("Không phát được ({id}): {error}").into());
@@ -3999,134 +4110,8 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             state.last_synced_page = page;
         }
 
-        for (generation, status) in playback.borrow_mut().drain() {
-            if generation != state.playback_generation
-                && !matches!(status, Ok(Update::SleepElapsed { .. }))
-            {
-                continue;
-            }
-            match status {
-                Ok(Update::Playing(playing)) => {
-                    let just_opened = state.opening && playing;
-                    state.opening = false;
-                    state.playing_active = playing;
-                    ui.set_playing(playing);
-                    ui.set_engine_state(if playing { 2 } else { 0 });
-                    ui.set_status("".into());
-                    if just_opened && state.queue.record_current_playback() {
-                        update_recent_rows(&state);
-                        persist_queue(&ui, &state);
-                    }
-                    if just_opened
-                        && let Some(track) = state.queue.current().cloned()
-                        && let Some(recorder) = &mut state.recorder
-                    {
-                        recorder.start_track(track);
-                    } else if !playing && let Some(recorder) = &mut state.recorder {
-                        recorder.reset_sample();
-                        recorder.flush();
-                    }
-                }
-                Ok(Update::Position { elapsed, duration, playing }) => {
-                    state.playing_active = playing;
-                    let speed = state.settings.speed;
-                    if let Some(recorder) = &mut state.recorder
-                        && recorder.sample(elapsed.min(duration), playing, speed)
-                        && ui.get_page() == 13
-                    {
-                        recorder.summary(ui.get_listening_period());
-                    }
-                    ui.set_elapsed(elapsed.min(duration) as f32);
-                    ui.set_duration(duration as f32);
-                    ui.set_active_lyric(
-                        state
-                            .queue
-                            .current()
-                            .and_then(|track| track.lyrics.as_ref())
-                            .and_then(|lyrics| lyrics.active_line(f64::from(elapsed) / 1000.0))
-                            .map_or(-1, |index| index as i32),
-                    );
-                    if !playing
-                        && ui.get_playing()
-                        && duration > 0
-                        && elapsed >= duration.saturating_sub(300)
-                    {
-                        state.playing_active = false;
-                        ui.set_playing(false);
-                        if let Some(recorder) = &mut state.recorder {
-                            recorder.finish_track();
-                        }
-                        if state.sleep_at_end {
-                            state.sleep_at_end = false;
-                            state.loaded = false;
-                            render_sleep_timer(&ui, &state);
-                            ui.set_status("Hẹn giờ tắt nhạc · Đã dừng sau khi hết bài".into());
-                        } else if state
-                            .sleep_deadline
-                            .is_none_or(|deadline| !deadline.remaining(Instant::now()).is_zero())
-                            && let Some(index) = state.next_track(&downloads, false)
-                        {
-                            state.queue.select(index);
-                            play(&ui, &mut state, &downloads, &controls, &bg_events);
-                        }
-                    }
-                }
-                Ok(Update::SleepElapsed { request, reopen })
-                    if request == state.sleep_request && state.sleep_deadline.is_some() =>
-                {
-                    state.sleep_deadline = None;
-                    state.playing_active = false;
-                    if generation == state.playback_generation {
-                        state.loaded &= !reopen;
-                    } else {
-                        let _ = controls.send(Command::Pause);
-                    }
-                    ui.set_playing(false);
-                    if let Some(recorder) = &mut state.recorder {
-                        recorder.reset_sample();
-                        recorder.flush();
-                    }
-                    render_sleep_timer(&ui, &state);
-                    ui.set_status("Hẹn giờ tắt nhạc · Đã tạm dừng".into());
-                }
-                Ok(Update::SleepElapsed { .. }) => {}
-                Ok(Update::Paused) => {
-                    state.playing_active = false;
-                    ui.set_playing(false);
-                }
-                Ok(Update::Unchanged) => {}
-                Err(error) => {
-                    let retry_id = (state.opening && state.streaming && !state.playback_retried)
-                        .then(|| state.queue.current().map(|t| t.id.clone()))
-                        .flatten()
-                        .filter(|id| stream_resolver::valid_video_id(id));
-                    if let Some(id) = retry_id {
-                        state.playback_retried = true;
-                        state.loaded = false;
-                        state.opening = true;
-                        ui.set_playing(false);
-                        ui.set_engine_state(1);
-                        ui.set_status("Đang làm mới luồng phát…".into());
-                        let generation = state.playback_generation;
-                        let ev = bg_events.clone();
-                        std::thread::spawn(move || {
-                            let res = stream_resolver::resolve(&id, true);
-                            let _ = ev.send(Event::StreamResolved(generation, id, res));
-                        });
-                    } else {
-                        if let Some(recorder) = &mut state.recorder {
-                            recorder.finish_track();
-                        }
-                        state.loaded = false;
-                        state.opening = false;
-                        state.playing_active = false;
-                        ui.set_playing(false);
-                        ui.set_engine_state(0);
-                        ui.set_status(format!("Không phát được: {error}").into());
-                    }
-                }
-            }
-        }
+        // Drain playback updates & remote notifications/MediaSession controls
+        drain_playback_state(&ui, &mut state, &playback, &downloads, &controls, &bg_events);
     });
 
     // Standalone Account Check + Home Feed + Background Self-Update Check on boot
@@ -4158,6 +4143,10 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let result = ui.run();
+    UI_PLAYBACK_WAKE.with(|slot| {
+        slot.borrow_mut().take();
+    });
+    player::stop_service();
     if let Some(writer) = state.borrow_mut().queue_writer.take() {
         writer.close().map_err(|_| std::io::Error::other("Không lưu được hàng đợi"))?;
     }
@@ -4166,6 +4155,290 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     }
     result?;
     Ok(())
+}
+
+fn toggle_or_reopen(
+    ui: &SoraWindow,
+    state: &mut State,
+    downloads: &Downloads,
+    controls: &mpsc::Sender<Command>,
+    events: &mpsc::Sender<Event>,
+) {
+    let stuck_opening = state.opening
+        && state
+            .opening_since
+            .is_some_and(|t| t.elapsed() > Duration::from_secs(10));
+    if !state.loaded || stuck_opening {
+        let resume = state.last_elapsed_ms;
+        state.mid_song_retries = 0;
+        play_from(ui, state, downloads, controls, events, resume, false);
+    } else {
+        let _ = controls.send(Command::Toggle);
+    }
+}
+
+fn mark_playback_started(ui: &SoraWindow, state: &mut State) {
+    state.opening = false;
+    state.opening_since = None;
+    ui.set_playing(true);
+    ui.set_engine_state(2);
+    ui.set_status("".into());
+    if state.queue.record_current_playback() {
+        update_recent_rows(state);
+        persist_queue(ui, state);
+    }
+    if let Some(track) = state.queue.current().cloned()
+        && let Some(recorder) = &mut state.recorder
+    {
+        recorder.start_track(track);
+    }
+}
+
+fn finish_or_advance_track(
+    ui: &SoraWindow,
+    state: &mut State,
+    downloads: &Downloads,
+    controls: &mpsc::Sender<Command>,
+    events: &mpsc::Sender<Event>,
+) {
+    state.playing_active = false;
+    state.opening = false;
+    state.opening_since = None;
+    ui.set_playing(false);
+    if let Some(recorder) = &mut state.recorder {
+        recorder.finish_track();
+    }
+    if state.sleep_at_end {
+        state.sleep_at_end = false;
+        state.loaded = false;
+        ui.set_engine_state(0);
+        player::stop_service();
+        render_sleep_timer(ui, state);
+        ui.set_status("Hẹn giờ tắt nhạc · Đã dừng sau khi hết bài".into());
+    } else if state
+        .sleep_deadline
+        .is_none_or(|deadline| !deadline.remaining(Instant::now()).is_zero())
+        && let Some(index) = state.next_track(downloads, false)
+    {
+        state.queue.select(index);
+        play(ui, state, downloads, controls, events);
+    } else {
+        state.loaded = false;
+        ui.set_engine_state(0);
+        player::stop_service();
+    }
+}
+
+fn try_mid_song_recover(
+    ui: &SoraWindow,
+    state: &mut State,
+    downloads: &Downloads,
+    controls: &mpsc::Sender<Command>,
+    events: &mpsc::Sender<Event>,
+    resume_ms: u32,
+) -> bool {
+    if !state.streaming || state.mid_song_retries >= 2 {
+        return false;
+    }
+    let Some(track) = state.queue.current() else {
+        return false;
+    };
+    if !stream_resolver::valid_video_id(&track.id) {
+        return false;
+    }
+    let next_retry = state.mid_song_retries + 1;
+    let resume = resume_ms.max(state.last_elapsed_ms);
+    play_from(ui, state, downloads, controls, events, resume, true);
+    state.mid_song_retries = next_retry;
+    true
+}
+
+fn drain_playback_state(
+    ui: &SoraWindow,
+    state: &mut State,
+    playback: &RefCell<player::Events>,
+    downloads: &Downloads,
+    controls: &mpsc::Sender<Command>,
+    events: &mpsc::Sender<Event>,
+) {
+    let reports = playback.borrow_mut().drain();
+    for (generation, status) in reports {
+        if generation != state.playback_generation
+            && !matches!(status, Ok(Update::SleepElapsed { .. }))
+        {
+            continue;
+        }
+        match status {
+            Ok(Update::Preparing) => {
+                state.opening = true;
+                ui.set_engine_state(1);
+            }
+            Ok(Update::Playing(playing)) => {
+                let just_opened = state.opening && playing;
+                state.opening = false;
+                state.opening_since = None;
+                state.playing_active = playing;
+                if just_opened {
+                    mark_playback_started(ui, state);
+                } else {
+                    ui.set_playing(playing);
+                    ui.set_engine_state(if playing { 2 } else { 0 });
+                    if playing {
+                        ui.set_status("".into());
+                    } else if let Some(recorder) = &mut state.recorder {
+                        recorder.reset_sample();
+                        recorder.flush();
+                    }
+                }
+            }
+            Ok(Update::Position { elapsed, duration, playing }) => {
+                let just_opened = state.opening && playing;
+                if state.opening {
+                    state.opening = false;
+                    state.opening_since = None;
+                }
+                state.playing_active = playing;
+                if elapsed > 0 {
+                    state.last_elapsed_ms = elapsed;
+                }
+                if playing && elapsed > state.pending_seek_ms.saturating_add(5_000) {
+                    state.mid_song_retries = 0;
+                }
+                if just_opened {
+                    mark_playback_started(ui, state);
+                } else if ui.get_playing() != playing {
+                    ui.set_playing(playing);
+                    ui.set_engine_state(if playing { 2 } else { 0 });
+                    if !playing && let Some(recorder) = &mut state.recorder {
+                        recorder.reset_sample();
+                        recorder.flush();
+                    }
+                }
+                let speed = state.settings.speed;
+                if let Some(recorder) = &mut state.recorder
+                    && recorder.sample(elapsed.min(duration), playing, speed)
+                    && ui.get_page() == 13
+                {
+                    recorder.summary(ui.get_listening_period());
+                }
+                ui.set_elapsed(elapsed.min(duration) as f32);
+                ui.set_duration(duration as f32);
+                ui.set_active_lyric(
+                    state
+                        .queue
+                        .current()
+                        .and_then(|track| track.lyrics.as_ref())
+                        .and_then(|lyrics| lyrics.active_line(f64::from(elapsed) / 1000.0))
+                        .map_or(-1, |index| index as i32),
+                );
+            }
+            Ok(Update::Completed { elapsed, duration }) => {
+                let resume = elapsed.max(state.last_elapsed_ms);
+                let premature = state.streaming
+                    && duration > 10_000
+                    && resume.saturating_add(4_500) < duration;
+                if premature && try_mid_song_recover(ui, state, downloads, controls, events, resume) {
+                    continue;
+                }
+                finish_or_advance_track(ui, state, downloads, controls, events);
+            }
+            Ok(Update::NeedsReopen { resume_ms }) => {
+                let resume = resume_ms.max(state.last_elapsed_ms);
+                state.mid_song_retries = 0;
+                play_from(ui, state, downloads, controls, events, resume, state.streaming);
+            }
+            Ok(Update::SleepElapsed { request, reopen })
+                if request == state.sleep_request && state.sleep_deadline.is_some() =>
+            {
+                state.sleep_deadline = None;
+                state.playing_active = false;
+                if generation == state.playback_generation {
+                    state.loaded &= !reopen;
+                } else {
+                    let _ = controls.send(Command::Pause);
+                }
+                ui.set_playing(false);
+                ui.set_engine_state(0);
+                if let Some(recorder) = &mut state.recorder {
+                    recorder.reset_sample();
+                    recorder.flush();
+                }
+                render_sleep_timer(ui, state);
+                ui.set_status("Hẹn giờ tắt nhạc · Đã tạm dừng".into());
+            }
+            Ok(Update::SleepElapsed { .. }) => {}
+            Ok(Update::Paused) => {
+                state.opening = false;
+                state.opening_since = None;
+                state.playing_active = false;
+                ui.set_playing(false);
+                ui.set_engine_state(0);
+                if let Some(recorder) = &mut state.recorder {
+                    recorder.reset_sample();
+                    recorder.flush();
+                }
+            }
+            Ok(Update::Unchanged) => {}
+            Err(error) => {
+                let resume = state.last_elapsed_ms;
+                if try_mid_song_recover(ui, state, downloads, controls, events, resume) {
+                    continue;
+                }
+                if let Some(recorder) = &mut state.recorder {
+                    recorder.finish_track();
+                }
+                state.loaded = false;
+                state.opening = false;
+                state.opening_since = None;
+                state.playing_active = false;
+                player::stop_service();
+                ui.set_playing(false);
+                ui.set_engine_state(0);
+                ui.set_status(format!("Không phát được: {error}").into());
+            }
+        }
+    }
+
+    for remote in player::take_remote_commands() {
+        match remote {
+            RemoteCommand::Toggle => {
+                toggle_or_reopen(ui, state, downloads, controls, events);
+            }
+            RemoteCommand::Play => {
+                if !state.loaded {
+                    toggle_or_reopen(ui, state, downloads, controls, events);
+                } else if !state.playing_active && !state.opening {
+                    let _ = controls.send(Command::Toggle);
+                }
+            }
+            RemoteCommand::Pause => {
+                if state.loaded {
+                    let _ = controls.send(Command::Pause);
+                }
+            }
+            RemoteCommand::Next => {
+                if let Some(index) = state.next_track(downloads, true) {
+                    state.queue.select(index);
+                    play(ui, state, downloads, controls, events);
+                }
+            }
+            RemoteCommand::Prev => {
+                match state
+                    .queue
+                    .previous_available(ui.get_elapsed() as u64, |track| state.can_play(track, downloads))
+                {
+                    Previous::Play(index) => {
+                        state.queue.select(index);
+                        play(ui, state, downloads, controls, events);
+                    }
+                    Previous::Restart => {
+                        let _ = controls.send(Command::Seek(0));
+                    }
+                    Previous::Stop => {}
+                }
+            }
+        }
+    }
 }
 
 #[cfg(target_os = "android")]

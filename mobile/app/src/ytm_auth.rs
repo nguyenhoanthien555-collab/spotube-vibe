@@ -39,6 +39,7 @@ impl YtmSession {
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub enum LoginReturn {
     Cookies(String),
+    Invalid,
     Cancelled,
 }
 
@@ -97,6 +98,126 @@ pub fn extract_sapisid(cookie_header: &str) -> Option<String> {
         }
     }
     fallback
+}
+
+/// Accepts raw cookie string, HTTP `Cookie:` header, `cURL` command (`-H 'cookie: ...'` or `-b '...'`),
+/// or `ytmusic_session.json` (`{"cookies":"..."}` / `{"cookie":"..."}`) and extracts a clean cookie header.
+pub fn parse_session_input(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_start_matches('\u{feff}');
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    // 1. JSON format (e.g. Sora PC's data/ytmusic_session.json or {"cookie": "..."})
+    if trimmed.starts_with('{')
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed)
+    {
+        for key in ["cookies", "cookie", "Cookie"] {
+            if let Some(s) = val.get(key).and_then(serde_json::Value::as_str)
+                && let Some(clean) = finalize_cookie_candidate(s)
+            {
+                return Some(clean);
+            }
+        }
+    }
+
+    // Normalize line continuations used in DevTools "Copy as cURL" (bash `\` and cmd `^`)
+    let normalized = trimmed
+        .replace("\\\r\n", " ")
+        .replace("\\\n", " ")
+        .replace("^\r\n", " ")
+        .replace("^\n", " ");
+
+    // 2. Scan quoted cURL arguments or header lines for `-b` / `--cookie` or `cookie:`
+    if let Some(found) = extract_from_curl_or_headers(&normalized) {
+        return Some(found);
+    }
+
+    // 3. Single-line `Cookie: ...` prefix or plain cookie string
+    finalize_cookie_candidate(trimmed)
+}
+
+fn extract_from_curl_or_headers(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    for needle in ["cookie:", "cookie :"] {
+        let mut search_from = 0;
+        while let Some(pos) = lower[search_from..].find(needle) {
+            let abs = search_from + pos + needle.len();
+            let rest = text[abs..].trim_start();
+            // Bound either to the closing quote (if cURL `-H 'cookie: ...'`) or end of line.
+            let candidate = take_until_header_end(text, abs);
+            if let Some(clean) = finalize_cookie_candidate(candidate) {
+                return Some(clean);
+            }
+            if rest.is_empty() || abs >= text.len() {
+                break;
+            }
+            search_from = abs;
+        }
+    }
+
+    for flag in [" -b ", "\t-b ", "--cookie "] {
+        if let Some(pos) = text.find(flag) {
+            let after = text[pos + flag.len()..].trim_start();
+            if let Some(clean) = extract_quoted_or_line(after).and_then(finalize_cookie_candidate) {
+                return Some(clean);
+            }
+        }
+    }
+    None
+}
+
+fn take_until_header_end(full: &str, value_start: usize) -> &str {
+    // Check character immediately before `cookie:` to see if wrapped in single/double quotes (cURL `-H '...'`)
+    let prefix = full[..value_start].trim_end();
+    let quote_char = prefix
+        .rfind(|c: char| matches!(c, '\'' | '"'))
+        .and_then(|q_idx| {
+            let between = &prefix[q_idx + 1..];
+            between.to_ascii_lowercase().starts_with("cookie").then(|| prefix.as_bytes()[q_idx] as char)
+        });
+    let rest = &full[value_start..];
+    if let Some(q) = quote_char {
+        rest.split(q).next().unwrap_or(rest)
+    } else {
+        rest.lines().next().unwrap_or(rest)
+    }
+}
+
+fn extract_quoted_or_line(s: &str) -> Option<&str> {
+    let s = s.trim_start();
+    if let Some(inner) = s.strip_prefix('\'') {
+        return Some(inner.split('\'').next().unwrap_or(inner));
+    }
+    if let Some(inner) = s.strip_prefix('"') {
+        return Some(inner.split('"').next().unwrap_or(inner));
+    }
+    s.lines().next()
+}
+
+fn finalize_cookie_candidate(raw: &str) -> Option<String> {
+    let mut cleaned = raw.trim().replace(['\r', '\n'], "");
+    loop {
+        let trimmed = cleaned.trim();
+        let next = if trimmed.len() >= 2
+            && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+                || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+        {
+            trimmed[1..trimmed.len() - 1].to_owned()
+        } else if let Some((k, v)) = trimmed.split_once(':')
+            && k.trim().eq_ignore_ascii_case("cookie")
+        {
+            v.trim().to_owned()
+        } else {
+            break;
+        };
+        cleaned = next;
+    }
+    let cleaned = cleaned.trim().to_owned();
+    if cleaned.len() > 64 * 1024 || extract_sapisid(&cleaned).is_none() {
+        return None;
+    }
+    Some(cleaned)
 }
 
 pub fn sapisid_hash(sapisid: &str, timestamp: u64, origin: &str) -> String {
@@ -175,7 +296,7 @@ pub fn open_login() -> io::Result<()> {
     let result = (|| -> jni::errors::Result<()> {
         let intent = env.new_object("android/content/Intent", "()V", &[])?;
         let package = env.new_string("app.soravibe.mobile")?;
-        let activity = env.new_string("app.soravibe.mobile.YtmLoginActivity")?;
+        let activity = env.new_string("app.soravibe.mobile.ImportSessionActivity")?;
         env.call_method(
             &intent,
             "setClassName",
@@ -210,52 +331,34 @@ pub fn open_login() -> io::Result<()> {
     let _ = take_login_return();
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
-        "Đăng nhập trực tiếp hỗ trợ trên Android",
+        "Chọn tệp hỗ trợ trên Android; hãy dùng mục Dán cookie",
     ))
 }
 
-#[cfg(target_os = "android")]
-pub fn clear_webview_cookies() {
-    use jni::JavaVM;
-    let context = ndk_context::android_context();
-    let Ok(vm) = (unsafe { JavaVM::from_raw(context.vm().cast()) }) else {
-        return;
-    };
-    let Ok(mut env) = vm.attach_current_thread() else {
-        return;
-    };
-    let _ = env.call_static_method(
-        "app/soravibe/mobile/YtmLoginActivity",
-        "clearCookies",
-        "()V",
-        &[],
-    );
-    let _ = env.exception_clear();
-}
-
-#[cfg(not(target_os = "android"))]
 pub fn clear_webview_cookies() {}
 
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_app_soravibe_mobile_YtmLoginActivity_onCookies(
+pub extern "system" fn Java_app_soravibe_mobile_ImportSessionActivity_onSessionText(
     mut env: jni::JNIEnv<'_>,
     _class: jni::objects::JClass<'_>,
-    cookies: jni::objects::JString<'_>,
+    content: jni::objects::JString<'_>,
 ) {
-    if let Ok(text) = env.get_string(&cookies) {
-        let header: String = text.into();
-        if extract_sapisid(&header).is_some()
-            && let Ok(mut guard) = LOGIN_RETURN.lock()
-        {
-            *guard = Some(LoginReturn::Cookies(header));
+    if let Ok(text) = env.get_string(&content) {
+        let raw: String = text.into();
+        let next = match parse_session_input(&raw) {
+            Some(cookies) => LoginReturn::Cookies(cookies),
+            None => LoginReturn::Invalid,
+        };
+        if let Ok(mut guard) = LOGIN_RETURN.lock() {
+            *guard = Some(next);
         }
     }
 }
 
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_app_soravibe_mobile_YtmLoginActivity_onCancelled(
+pub extern "system" fn Java_app_soravibe_mobile_ImportSessionActivity_onCancelled(
     _env: jni::JNIEnv<'_>,
     _class: jni::objects::JClass<'_>,
 ) {
@@ -289,5 +392,41 @@ mod tests {
         let header = sapisid_hash("secret_sapi", 1_700_000_000, YTM_ORIGIN);
         assert!(header.starts_with("SAPISIDHASH 1700000000_"));
         assert_eq!(header.len(), "SAPISIDHASH 1700000000_".len() + 40);
+    }
+
+    #[test]
+    fn parses_json_curl_header_and_raw_cookies() {
+        let json_input = r#"{"cookies":"SID=abc; __Secure-3PAPISID=sapi_json","savedAt":1700000000}"#;
+        assert_eq!(
+            parse_session_input(json_input).as_deref(),
+            Some("SID=abc; __Secure-3PAPISID=sapi_json")
+        );
+
+        let curl_bash = "curl 'https://music.youtube.com/' \\\n  -H 'accept: */*' \\\n  -H 'cookie: PREF=tz=Asia; SAPISID=sapi_curl; SID=xyz'";
+        assert_eq!(
+            parse_session_input(curl_bash).as_deref(),
+            Some("PREF=tz=Asia; SAPISID=sapi_curl; SID=xyz")
+        );
+
+        let curl_b = "curl https://music.youtube.com/ -b \"__Secure-3PAPISID=sapi_flag; SID=1\"";
+        assert_eq!(
+            parse_session_input(curl_b).as_deref(),
+            Some("__Secure-3PAPISID=sapi_flag; SID=1")
+        );
+
+        let header_line = "Cookie: SID=123; SAPISID=sapi_hdr\n";
+        assert_eq!(
+            parse_session_input(header_line).as_deref(),
+            Some("SID=123; SAPISID=sapi_hdr")
+        );
+
+        let plain = "  SAPISID=plain_sapi; VISITOR_INFO1_LIVE=v  ";
+        assert_eq!(
+            parse_session_input(plain).as_deref(),
+            Some("SAPISID=plain_sapi; VISITOR_INFO1_LIVE=v")
+        );
+
+        assert_eq!(parse_session_input("{\"cookies\":\"SID=no_sapi\"}"), None);
+        assert_eq!(parse_session_input("hello world"), None);
     }
 }

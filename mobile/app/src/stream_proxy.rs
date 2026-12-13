@@ -7,7 +7,7 @@ use std::{
     net::{TcpListener, TcpStream},
     sync::{
         Arc, LazyLock, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
     time::Duration,
@@ -15,7 +15,7 @@ use std::{
 
 const CHUNK_SIZE: u64 = 512 * 1024;
 const MAX_CACHED_CHUNKS_PER_STREAM: usize = 32;
-const MAX_ACTIVE_STREAMS: usize = 4;
+const MAX_ACTIVE_STREAMS: usize = 3;
 
 static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
 
@@ -25,6 +25,8 @@ struct StreamEntry {
     total_len: Mutex<Option<u64>>,
     chunks: Mutex<HashMap<u64, Arc<Vec<u8>>>>,
     fetch_guard: Mutex<()>,
+    cancelled: AtomicBool,
+    prefetching: AtomicBool,
 }
 
 struct ProxyServer {
@@ -37,9 +39,9 @@ static PROXY: LazyLock<Result<Arc<ProxyServer>, String>> = LazyLock::new(start_s
 fn http_agent() -> &'static ureq::Agent {
     static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
         ureq::Agent::config_builder()
-            .timeout_connect(Some(Duration::from_secs(6)))
-            .timeout_per_read(Some(Duration::from_secs(12)))
-            .timeout_global(Some(Duration::from_secs(20)))
+            .timeout_connect(Some(Duration::from_secs(5)))
+            .timeout_per_read(Some(Duration::from_secs(8)))
+            .timeout_global(Some(Duration::from_secs(12)))
             .max_redirects(4)
             .build()
             .into()
@@ -98,18 +100,47 @@ pub fn register(video_id: &str, stream: ResolvedStream) -> Result<String, String
         total_len: Mutex::new(total),
         chunks: Mutex::new(HashMap::new()),
         fetch_guard: Mutex::new(()),
+        cancelled: AtomicBool::new(false),
+        prefetching: AtomicBool::new(false),
     });
     if let Ok(mut map) = server.streams.lock() {
         map.insert(token, entry);
         while map.len() > MAX_ACTIVE_STREAMS {
             if let Some(oldest) = map.keys().next().copied() {
-                map.remove(&oldest);
+                if let Some(removed) = map.remove(&oldest) {
+                    removed.cancelled.store(true, Ordering::Relaxed);
+                    if let Ok(mut chunks) = removed.chunks.lock() {
+                        chunks.clear();
+                    }
+                }
             } else {
                 break;
             }
         }
     }
     Ok(format!("http://127.0.0.1:{}/stream/{token}.{ext}", server.port))
+}
+
+/// Cancels an active loopback stream proxy URL and drops its cached buffers immediately
+/// so blocked upstream reads and TCP writers abort cleanly on track switch or stop.
+pub fn cancel_url(url: &str) {
+    let Ok(server) = &*PROXY else {
+        return;
+    };
+    let path = url::Url::parse(url)
+        .map(|parsed| parsed.path().to_owned())
+        .unwrap_or_else(|_| url.to_owned());
+    let Some(token) = parse_token_from_path(&path) else {
+        return;
+    };
+    if let Ok(mut map) = server.streams.lock()
+        && let Some(entry) = map.remove(&token)
+    {
+        entry.cancelled.store(true, Ordering::Relaxed);
+        if let Ok(mut chunks) = entry.chunks.lock() {
+            chunks.clear();
+        }
+    }
 }
 
 /// Streams a resolved YouTube track to `Downloads` using fast bounded 512 KB
@@ -178,7 +209,8 @@ impl Read for ChunkedRangeReader {
                 return Ok(0);
             }
             let end = (self.offset + CHUNK_SIZE - 1).min(self.total_len - 1);
-            let bytes = fetch_upstream_range(&self.stream, self.offset, end)
+            let never_cancelled = AtomicBool::new(false);
+            let bytes = fetch_upstream_range(&self.stream, self.offset, end, &never_cancelled)
                 .map_err(io::Error::other)?;
             if bytes.is_empty() {
                 return Ok(0);
@@ -246,6 +278,10 @@ fn handle_connection(server: &ProxyServer, mut tcp: TcpStream) {
         let _ = write_http_error(&mut tcp, "404 Not Found");
         return;
     };
+    if entry.cancelled.load(Ordering::Relaxed) {
+        let _ = write_http_error(&mut tcp, "410 Gone");
+        return;
+    }
 
     let Ok(total_len) = ensure_total_length(&entry) else {
         let _ = write_http_error(&mut tcp, "502 Bad Gateway");
@@ -294,10 +330,14 @@ fn handle_connection(server: &ProxyServer, mut tcp: TcpStream) {
 
     let mut pos = start;
     while pos <= end {
+        if entry.cancelled.load(Ordering::Relaxed) {
+            break;
+        }
         let chunk_idx = pos / CHUNK_SIZE;
         let Ok(chunk) = get_or_fetch_chunk(&entry, chunk_idx, total_len) else {
             break;
         };
+        maybe_prefetch_next(&entry, chunk_idx + 1, total_len);
         let chunk_base = chunk_idx * CHUNK_SIZE;
         let offset_in_chunk = (pos - chunk_base) as usize;
         if offset_in_chunk >= chunk.len() {
@@ -306,7 +346,7 @@ fn handle_connection(server: &ProxyServer, mut tcp: TcpStream) {
         let wanted = ((end - pos) + 1) as usize;
         let avail = chunk.len() - offset_in_chunk;
         let slice = &chunk[offset_in_chunk..offset_in_chunk + wanted.min(avail)];
-        if write_slice_chunked(&mut tcp, slice).is_err() {
+        if write_slice_chunked(&mut tcp, slice, &entry.cancelled).is_err() {
             break;
         }
         pos += slice.len() as u64;
@@ -326,8 +366,11 @@ fn write_all_retry(tcp: &mut TcpStream, mut buf: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-fn write_slice_chunked(tcp: &mut TcpStream, data: &[u8]) -> io::Result<()> {
+fn write_slice_chunked(tcp: &mut TcpStream, data: &[u8], cancelled: &AtomicBool) -> io::Result<()> {
     for sub in data.chunks(16 * 1024) {
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(io::Error::from(io::ErrorKind::ConnectionAborted));
+        }
         write_all_retry(tcp, sub)?;
     }
     Ok(())
@@ -400,17 +443,48 @@ fn probe_total_length(stream: &ResolvedStream) -> Result<Option<u64>, String> {
     Ok(None)
 }
 
+fn maybe_prefetch_next(entry: &Arc<StreamEntry>, next_idx: u64, total_len: u64) {
+    if entry.cancelled.load(Ordering::Relaxed) || next_idx * CHUNK_SIZE >= total_len {
+        return;
+    }
+    if let Ok(guard) = entry.chunks.lock()
+        && guard.contains_key(&next_idx)
+    {
+        return;
+    }
+    if entry
+        .prefetching
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+        .is_err()
+    {
+        return;
+    }
+    let entry_bg = Arc::clone(entry);
+    let _ = thread::Builder::new()
+        .name("sora-proxy-prefetch".into())
+        .spawn(move || {
+            let _ = get_or_fetch_chunk(&entry_bg, next_idx, total_len);
+            entry_bg.prefetching.store(false, Ordering::Release);
+        });
+}
+
 fn get_or_fetch_chunk(
     entry: &StreamEntry,
     chunk_idx: u64,
     total_len: u64,
 ) -> Result<Arc<Vec<u8>>, String> {
+    if entry.cancelled.load(Ordering::Relaxed) {
+        return Err("Đã hủy luồng phát".into());
+    }
     if let Ok(guard) = entry.chunks.lock()
         && let Some(cached) = guard.get(&chunk_idx)
     {
         return Ok(cached.clone());
     }
     let _fetch_lock = entry.fetch_guard.lock();
+    if entry.cancelled.load(Ordering::Relaxed) {
+        return Err("Đã hủy luồng phát".into());
+    }
     if let Ok(guard) = entry.chunks.lock()
         && let Some(cached) = guard.get(&chunk_idx)
     {
@@ -426,25 +500,28 @@ fn get_or_fetch_chunk(
         .lock()
         .map_err(|_| "Lỗi khóa luồng".to_owned())?
         .clone();
-    let fetched = match fetch_upstream_range(&current_stream, start, end) {
+    let fetched = match fetch_upstream_range(&current_stream, start, end, &entry.cancelled) {
         Ok(bytes) => bytes,
         Err(first_err) => {
+            if entry.cancelled.load(Ordering::Relaxed) {
+                return Err(first_err);
+            }
             if crate::stream_resolver::valid_video_id(&entry.video_id) {
                 let fresh = crate::stream_resolver::resolve(&entry.video_id, true)
                     .map_err(|resolve_err| format!("{first_err}; {resolve_err}"))?;
-                let fresh_len = fresh.content_length;
-                if let Ok(mut s) = entry.stream.lock() {
-                    *s = fresh.clone();
+                if entry.cancelled.load(Ordering::Relaxed) {
+                    return Err("Đã hủy luồng phát".into());
                 }
+                let fresh_len = fresh.content_length;
                 if let Some(new_total) = fresh_len
                     && new_total != total_len
                 {
-                    if let Ok(mut tl) = entry.total_len.lock() {
-                        *tl = Some(new_total);
-                    }
-                    if let Ok(mut chunks) = entry.chunks.lock() {
-                        chunks.clear();
-                    }
+                    // Stream codec/size changed mid-track; abort this HTTP response cleanly so the player
+                    // triggers seamless reopen at current position with matching stream headers.
+                    return Err("Luồng phát đã đổi định dạng".into());
+                }
+                if let Ok(mut s) = entry.stream.lock() {
+                    *s = fresh.clone();
                 }
                 let retry_end = (start + CHUNK_SIZE - 1).min(
                     fresh_len.unwrap_or(total_len).saturating_sub(1),
@@ -452,14 +529,16 @@ fn get_or_fetch_chunk(
                 if start > retry_end {
                     return Err("Đoạn dữ liệu vượt kích thước tệp".into());
                 }
-                fetch_upstream_range(&fresh, start, retry_end)?
+                fetch_upstream_range(&fresh, start, retry_end, &entry.cancelled)?
             } else {
                 return Err(first_err);
             }
         }
     };
     let data = Arc::new(fetched);
-    if let Ok(mut guard) = entry.chunks.lock() {
+    if !entry.cancelled.load(Ordering::Relaxed)
+        && let Ok(mut guard) = entry.chunks.lock()
+    {
         if guard.len() >= MAX_CACHED_CHUNKS_PER_STREAM {
             let evict_key = guard
                 .keys()
@@ -475,11 +554,19 @@ fn get_or_fetch_chunk(
     Ok(data)
 }
 
-fn fetch_upstream_range(stream: &ResolvedStream, start: u64, end: u64) -> Result<Vec<u8>, String> {
+fn fetch_upstream_range(
+    stream: &ResolvedStream,
+    start: u64,
+    end: u64,
+    cancelled: &AtomicBool,
+) -> Result<Vec<u8>, String> {
     let range_val = format!("bytes={start}-{end}");
     let mut last_err = String::new();
-    const BACKOFF_MS: [u64; 3] = [250, 600, 1200];
-    for attempt in 0..4 {
+    const BACKOFF_MS: [u64; 1] = [250];
+    for attempt in 0..2 {
+        if cancelled.load(Ordering::Relaxed) {
+            return Err("Đã hủy luồng phát".into());
+        }
         let mut req = http_agent()
             .get(stream.url.as_str())
             .header("Range", &range_val);
@@ -497,11 +584,18 @@ fn fetch_upstream_range(stream: &ResolvedStream, start: u64, end: u64) -> Result
                 return Ok(bytes);
             }
             Ok(resp) => {
-                last_err = format!("HTTP {}", resp.status());
+                let code = resp.status().as_u16();
+                last_err = format!("HTTP {code}");
+                if matches!(code, 403 | 404 | 410) {
+                    break;
+                }
             }
             Err(err) => {
                 last_err = err.to_string();
             }
+        }
+        if cancelled.load(Ordering::Relaxed) {
+            return Err("Đã hủy luồng phát".into());
         }
         if let Some(&delay) = BACKOFF_MS.get(attempt) {
             thread::sleep(Duration::from_millis(delay));
@@ -569,5 +663,27 @@ mod tests {
         assert_eq!(parse_content_range_total("bytes 0-0/3464738"), Some(3464738));
         assert_eq!(parse_content_range_total("bytes 0-511/1024"), Some(1024));
         assert_eq!(parse_content_range_total("bytes 0-511/*"), None);
+    }
+
+    #[test]
+    fn cancel_url_marks_entry_cancelled_and_removes_token() {
+        let resolved = ResolvedStream {
+            url: url::Url::parse("https://example.com/audio.m4a").unwrap(),
+            mime: "audio/mp4".into(),
+            format: AudioFormat::M4a,
+            user_agent: None,
+            duration_ms: 180_000,
+            content_length: Some(1024),
+        };
+        let proxy_url = register("dQw4w9WgXcQ", resolved).expect("register stream");
+        let parsed = url::Url::parse(&proxy_url).unwrap();
+        let token = parse_token_from_path(parsed.path()).expect("token");
+        let server = PROXY.as_ref().expect("proxy started");
+        let entry = server.streams.lock().unwrap().get(&token).cloned().expect("entry present");
+        assert!(!entry.cancelled.load(Ordering::Relaxed));
+
+        cancel_url(&proxy_url);
+        assert!(entry.cancelled.load(Ordering::Relaxed));
+        assert!(server.streams.lock().unwrap().get(&token).is_none());
     }
 }
