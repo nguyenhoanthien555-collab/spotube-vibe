@@ -285,6 +285,9 @@ export component SoraWindow inherits Window {
     in property <[SongRow]> home-songs;
     in property <[SongRow]> songs;
     in property <[SongRow]> downloaded;
+    in property <[SongRow]> local-songs;
+    in property <bool> import-available;
+    in property <bool> importing;
     in property <[SongRow]> queue-rows;
     in property <[SongRow]> library-tracks;
     in property <[SongRow]> library-collections;
@@ -383,6 +386,7 @@ export component SoraWindow inherits Window {
     callback submit-playlist(int, string);
     callback play-catalog(int);
     callback play-download(int);
+    callback import-audio();
     callback download(string);
     callback toggle-play();
     callback next();
@@ -452,7 +456,8 @@ export component SoraWindow inherits Window {
                 accessible-label: "Quay lại";
                 enabled: root.page != 9 || !root.playlist-busy;
                 selected => {
-                    if root.page == 9 { root.navigate(root.playlist-return-page); }
+                    if root.page == 10 { root.navigate(6); }
+                    else if root.page == 9 { root.navigate(root.playlist-return-page); }
                     else if root.page == 8 {
                         root.navigate(root.collection-return-page);
                         if root.page == 7 { root.back-from-collection(); }
@@ -762,8 +767,33 @@ export component SoraWindow inherits Window {
                     selected => { root.collection-return-page = 7; root.navigate(7); root.open-library(index); }
                 }
                 Text { text: "Trên thiết bị"; color: Theme.current.secondary; font-weight: 650; }
+                if root.import-available: HubLink { label: "Nhạc trên máy"; icon: @image-url("icons/library.svg"); selected => { root.navigate(10); } }
                 HubLink { label: "Đã tải"; icon: @image-url("icons/downloads.svg"); selected => { root.navigate(2); } }
                 HubLink { label: "Hàng đợi"; icon: @image-url("icons/queue.svg"); selected => { root.navigate(4); } }
+            }
+        }
+
+        if root.page == 10: VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 10px;
+            Text { text: "Nhạc trên máy"; color: Theme.current.text; font-weight: 800; font-size: 27px; }
+            Chip {
+                label: root.importing ? "Đang nhập nhạc…" : "Nhập tệp nhạc";
+                enabled: root.import-available && !root.importing;
+                selected => { root.import-audio(); }
+            }
+            if root.local-songs.length == 0 && !root.importing: Text {
+                text: "Tệp đã nhập sẽ hiện ở đây để nghe offline.";
+                color: Theme.current.secondary;
+                wrap: word-wrap;
+            }
+            ListView {
+                vertical-stretch: 1;
+                for track[i] in root.local-songs: TrackRow {
+                    song: track;
+                    play => { root.play-download(i); }
+                    enqueue => { root.enqueue(i, true); }
+                }
             }
         }
 
@@ -1037,7 +1067,7 @@ export component SoraWindow inherits Window {
             spacing: 2px;
             NavItem { label: "Home"; icon: @image-url("icons/home.svg"); active: root.page == 0; selected => { root.navigate(0); } }
             NavItem { label: "Search"; icon: @image-url("icons/search.svg"); active: root.page == 1 || (root.page == 8 && root.collection-return-page == 1); selected => { root.navigate(1); } }
-            NavItem { label: "Thư viện"; icon: @image-url("icons/library.svg"); active: root.page == 6 || root.page == 7 || (root.page == 8 && root.collection-return-page == 7); selected => { root.navigate(6); } }
+            NavItem { label: "Thư viện"; icon: @image-url("icons/library.svg"); active: root.page == 6 || root.page == 7 || root.page == 10 || (root.page == 8 && root.collection-return-page == 7); selected => { root.navigate(6); } }
             NavItem { label: "Đã tải"; icon: @image-url("icons/downloads.svg"); active: root.page == 2; selected => { root.navigate(2); } }
             NavItem { label: "Hàng đợi"; icon: @image-url("icons/queue.svg"); active: root.page == 4; selected => { root.navigate(4); } }
         }

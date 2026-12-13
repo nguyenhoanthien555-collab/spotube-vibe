@@ -6,6 +6,8 @@
 
 Thanh dưới có **Home**, **Search**, **Thư viện**, **Đã tải** và **Hàng đợi**. **Thư viện** mở Playlists, Liked Songs, Albums và Artists của Sora PC, cùng các mục trên thiết bị. Chạm tên bài ở thanh phát để mở **Now Playing**. Nút quay lại đưa về mục đang mở trước đó. Bánh răng ở góc trên mở **Settings**.
 
+Trong **Thư viện → Nhạc trên máy**, bấm **Nhập tệp nhạc** để chọn một hoặc nhiều tệp bằng bộ chọn của Android hoặc iOS. Sora lưu một bản sao ngay trong phiên, đọc tên bài và nghệ sĩ khi có, rồi mở được bài khi offline. Tìm lại bài đã nhập qua mục **Trong Sora**. Nhập lại nội dung đã có giữ một bản trong thư viện.
+
 Trong **Now Playing**, bấm **Tải bài** để lưu bài đang phát nếu nguồn cấp URL tải. Bài sẽ hiện trong **Đã tải** ngay khi lưu xong. **Trộn** và **Lặp** điều khiển cùng một hàng đợi với màn hình **Hàng đợi**.
 
 Trong album, playlist hoặc mục bài hát đã thích, bấm **Tải tất cả** để xếp các bài có nguồn tải, chưa lưu trên máy, vào hàng đợi tải. Mỗi bài xuất hiện trong **Đã tải** ngay khi hoàn tất. Thư viện qua Wi-Fi mở được các bài có nguồn trực tuyến trong playlist lưu trên PC.

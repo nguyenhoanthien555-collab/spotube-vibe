@@ -20,6 +20,19 @@ pub enum AudioFormat {
 }
 
 impl AudioFormat {
+    pub fn from_extension(extension: &str) -> Option<Self> {
+        match extension.to_ascii_lowercase().as_str() {
+            "aac" => Some(Self::Aac),
+            "flac" => Some(Self::Flac),
+            "m4a" => Some(Self::M4a),
+            "mp3" => Some(Self::Mp3),
+            "ogg" | "oga" => Some(Self::Ogg),
+            "wav" => Some(Self::Wav),
+            "webm" => Some(Self::Webm),
+            _ => None,
+        }
+    }
+
     fn filename(self) -> &'static str {
         match self {
             Self::Aac => "audio.aac",
@@ -134,7 +147,7 @@ impl Downloads {
         &self,
         track: Track,
         format: AudioFormat,
-        mut audio: impl Read,
+        audio: impl Read,
         expected_bytes: Option<u64>,
     ) -> io::Result<DownloadedTrack> {
         if track.id.trim().is_empty() {
@@ -146,12 +159,44 @@ impl Downloads {
         if let Some(entry) = self.library.lock().unwrap().tracks.get(&track.id).cloned() {
             return Ok(entry);
         }
+        self.stage(track, format, audio, expected_bytes, false)
+            .map(|(entry, _)| entry)
+    }
 
+    /// Imports an audio document under a stable ID derived from the complete file contents.
+    pub fn import(
+        &self,
+        mut metadata: Track,
+        format: AudioFormat,
+        audio: impl Read,
+        expected_bytes: Option<u64>,
+    ) -> io::Result<bool> {
+        metadata.source = "local".into();
+        metadata.path = None;
+        self.stage(metadata, format, audio, expected_bytes, true)
+            .map(|(_, imported)| imported)
+    }
+
+    fn stage(
+        &self,
+        mut track: Track,
+        format: AudioFormat,
+        mut audio: impl Read,
+        expected_bytes: Option<u64>,
+        importing: bool,
+    ) -> io::Result<(DownloadedTrack, bool)> {
         let staging = tempfile::Builder::new()
             .prefix(".partial-")
             .tempdir_in(&self.root)?;
         let mut file = File::create(staging.path().join(format.filename()))?;
-        let bytes = io::copy(&mut audio, &mut file)?;
+        let bytes = if importing {
+            let mut hasher = Sha256::new();
+            let bytes = io::copy(&mut HashingReader(&mut audio, &mut hasher), &mut file)?;
+            track.id = format!("local::{:x}", hasher.finalize());
+            bytes
+        } else {
+            io::copy(&mut audio, &mut file)?
+        };
         if bytes == 0 || expected_bytes.is_some_and(|expected| expected != bytes) {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
@@ -177,7 +222,7 @@ impl Downloads {
         ));
         let mut library = self.library.lock().unwrap();
         if let Some(entry) = library.tracks.get(&metadata.track.id) {
-            return Ok(entry.clone());
+            return Ok((entry.clone(), false));
         }
         fs::rename(staging.path(), &directory)?;
         let entry = metadata.into_entry(&directory)?;
@@ -185,6 +230,16 @@ impl Downloads {
         library
             .listeners
             .retain(|listener| listener.send(entry.clone()).is_ok());
-        Ok(entry)
+        Ok((entry, true))
+    }
+}
+
+struct HashingReader<'a, R>(&'a mut R, &'a mut Sha256);
+
+impl<R: Read> Read for HashingReader<'_, R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let read = self.0.read(buffer)?;
+        self.1.update(&buffer[..read]);
+        Ok(read)
     }
 }

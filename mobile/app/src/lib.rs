@@ -1,6 +1,8 @@
 mod catalog;
 mod desktop;
 mod google_account;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod import_audio;
 mod lyrics;
 mod player;
 mod youtube;
@@ -52,6 +54,7 @@ struct State {
     home_rows: Rc<VecModel<SongRow>>,
     search_rows: Rc<VecModel<SongRow>>,
     download_rows: Rc<VecModel<SongRow>>,
+    local_rows: Rc<VecModel<SongRow>>,
     queue_rows: Rc<VecModel<SongRow>>,
     library_rows: Rc<VecModel<SongRow>>,
     collection_rows: Rc<VecModel<SongRow>>,
@@ -78,6 +81,10 @@ struct State {
 }
 
 impl State {
+    fn saved_tracks(&self, local: bool) -> impl Iterator<Item = &DownloadedTrack> {
+        self.downloaded.iter().filter(move |entry| (entry.track.source == "local") == local)
+    }
+
     fn google_account(&self) -> Option<&GoogleSession> {
         let source = self.desktop.as_ref()?;
         self.google
@@ -195,6 +202,8 @@ enum Event {
     Google(u64, AccountUpdate),
     Lyrics(u64, String, Result<Lyrics, String>),
     DownloadFinished(String, Result<(), String>),
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    ImportFinished { saved: usize, existing: usize, unreadable: usize },
     Cover(u64, String, Option<image::RgbaImage>),
 }
 
@@ -289,7 +298,7 @@ fn render_downloads(ui: &SoraWindow, state: &mut State) {
         .sum();
     ui.set_saved_storage(
         format!(
-            "Đã tải · {} bài · {:.1} MB",
+            "Nhạc trên thiết bị · {} bài · {:.1} MB",
             state.downloaded.len(),
             bytes as f64 / 1_000_000.0
         )
@@ -299,14 +308,14 @@ fn render_downloads(ui: &SoraWindow, state: &mut State) {
 }
 
 fn update_download_rows(state: &State) {
-    update_rows(
-        &state.download_rows,
-        state
-            .downloaded
-            .iter()
-            .map(|entry| track_row(state, &entry.track, "", false))
-            .collect(),
-    );
+    for (local, model) in [(false, &state.download_rows), (true, &state.local_rows)] {
+        update_rows(
+            model,
+            state.saved_tracks(local)
+                .map(|entry| track_row(state, &entry.track, "", false))
+                .collect(),
+        );
+    }
 }
 
 fn save_settings(ui: &SoraWindow, state: &State) {
@@ -784,6 +793,8 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         ui.set_home_songs(ModelRc::from(state.home_rows.clone()));
         ui.set_songs(ModelRc::from(state.search_rows.clone()));
         ui.set_downloaded(ModelRc::from(state.download_rows.clone()));
+        ui.set_local_songs(ModelRc::from(state.local_rows.clone()));
+        ui.set_import_available(cfg!(any(target_os = "android", target_os = "ios")));
         ui.set_queue_rows(ModelRc::from(state.queue_rows.clone()));
         ui.set_library_tracks(ModelRc::from(state.library_rows.clone()));
         ui.set_library_collections(ModelRc::from(state.collection_rows.clone()));
@@ -1416,14 +1427,14 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         );
         ui.unwrap().on_play_download(move |index| {
             let mut state = state.borrow_mut();
+            let ui = ui.unwrap();
             let tracks = state
-                .downloaded
-                .iter()
+                .saved_tracks(ui.get_page() == 10)
                 .map(|song| song.track.clone())
                 .collect::<Vec<_>>();
             if (index as usize) < tracks.len() {
                 state.queue.replace(tracks, index as usize);
-                play(&ui.unwrap(), &mut state, &downloads, &controls);
+                play(&ui, &mut state, &downloads, &controls);
             }
         });
     }
@@ -1519,8 +1530,8 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             let mut state = state.borrow_mut();
             let track = if local {
                 state
-                    .downloaded
-                    .get(index as usize)
+                    .saved_tracks(ui.get_page() == 10)
+                    .nth(index as usize)
                     .map(|entry| entry.track.clone())
             } else {
                 let songs = state.tracks_on_page(ui.get_page());
@@ -1649,6 +1660,38 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 ui.set_status(format!("Đã xếp {queued} bài để tải xuống").into());
                 refresh_catalog(&ui, &state);
             }
+        });
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let (weak, events, downloads) = (ui.as_weak(), events.clone(), downloads.clone());
+        ui.on_import_audio(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if ui.get_importing() {
+                return;
+            }
+            let (sender, selected) = mpsc::channel();
+            if let Err(error) = import_audio::open(sender) {
+                ui.set_status(format!("Không mở được bộ chọn tệp: {error}").into());
+                return;
+            }
+            ui.set_importing(true);
+            let (events, downloads) = (events.clone(), downloads.clone());
+            std::thread::spawn(move || {
+                let (mut saved, mut existing, mut unreadable) = (0, 0, 0);
+                for selection in selected {
+                    match selection {
+                        import_audio::Selection::File(audio) => match audio.save(&downloads) {
+                            Ok(true) => saved += 1,
+                            Ok(false) => existing += 1,
+                            Err(_) => unreadable += 1,
+                        },
+                        import_audio::Selection::Unreadable => unreadable += 1,
+                    }
+                }
+                let _ = events.send(Event::ImportFinished { saved, existing, unreadable });
+            });
         });
     }
 
@@ -2070,6 +2113,24 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     match result {
                         Ok(()) => ui.set_status("Đã lưu vào mục Đã tải".into()),
                         Err(error) => ui.set_status(format!("Tải chưa xong: {error}").into()),
+                    }
+                }
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                Event::ImportFinished { saved, existing, unreadable } => {
+                    ui.set_importing(false);
+                    let status = if saved > 0 && unreadable > 0 {
+                        format!("Đã nhập {saved} bài. Không đọc được {unreadable} tệp.")
+                    } else if saved > 0 {
+                        format!("Đã nhập {saved} bài vào Nhạc trên máy")
+                    } else if unreadable > 0 {
+                        "Không đọc được tệp nhạc đã chọn".into()
+                    } else if existing > 0 {
+                        "Tệp đã có trong Nhạc trên máy".into()
+                    } else {
+                        String::new()
+                    };
+                    if !status.is_empty() {
+                        ui.set_status(status.into());
                     }
                 }
             }

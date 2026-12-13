@@ -72,6 +72,40 @@ impl Read for PausedDownload {
 }
 
 #[test]
+fn importing_identical_audio_under_another_name_publishes_once() {
+    let root = tempfile::tempdir().unwrap();
+    let downloads = Downloads::open(root.path().to_owned()).unwrap();
+    let (_, changes) = downloads.subscribe();
+    let contents = b"sample document";
+    assert!(
+        downloads
+            .import(track(), AudioFormat::Mp3, &contents[..], Some(15))
+            .unwrap()
+    );
+    let entry = changes.try_recv().unwrap();
+    assert!(entry.track.id.starts_with("local::"));
+    assert_eq!(entry.track.source, "local");
+    assert!(entry.track.path.is_none());
+    let mut renamed = track();
+    renamed.title = "Renamed".into();
+    assert!(
+        !downloads
+            .import(renamed, AudioFormat::Mp3, &contents[..], None)
+            .unwrap()
+    );
+    assert!(changes.try_recv().is_err());
+    assert!(matches!(
+        downloads.playback_source(&entry.track.id, false),
+        PlaybackSource::Downloaded(_)
+    ));
+    assert_eq!(fs::read(&entry.audio_path).unwrap(), contents);
+
+    let reopened = Downloads::open(root.path().to_owned()).unwrap();
+    assert_eq!(reopened.subscribe().0.len(), 1);
+    assert_eq!(reopened.audio_path(&entry.track.id), Some(entry.audio_path));
+}
+
+#[test]
 fn interrupted_download_is_hidden_and_can_be_retried() {
     let root = tempfile::tempdir().unwrap();
     let downloads = Downloads::open(root.path().to_owned()).unwrap();
