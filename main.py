@@ -25,6 +25,24 @@ def _log(msg: str) -> None:
         pass
 
 
+def _trim_log_if_large(max_bytes: int = 5 * 1024 * 1024, keep_bytes: int = 256 * 1024) -> None:
+    try:
+        if _LOG_PATH.exists() and _LOG_PATH.stat().st_size > max_bytes:
+            with open(_LOG_PATH, "rb") as f:
+                f.seek(-keep_bytes, os.SEEK_END)
+                tail = f.read()
+            nl = tail.find(b"\n")
+            if nl != -1:
+                tail = tail[nl + 1:]
+            tmp = _LOG_PATH.with_suffix(".log.tmp")
+            tmp.write_bytes(tail)
+            tmp.replace(_LOG_PATH)
+    except Exception:
+        pass
+
+
+_trim_log_if_large()
+
 # Guarantee stdio is never None under pythonw.exe BEFORE importing any third-party libraries
 if sys.stdout is None:
     sys.stdout = open(_LOG_PATH, "a", encoding="utf-8")
@@ -641,6 +659,16 @@ class DesktopBridge:
 
 
 def start_server(port: int) -> None:
+    import asyncio
+
+    def _ignore_win10054(loop: asyncio.AbstractEventLoop, context: dict) -> None:
+        exc = context.get("exception")
+        if isinstance(exc, ConnectionResetError) or (
+            isinstance(exc, OSError) and getattr(exc, "winerror", None) == 10054
+        ):
+            return
+        loop.default_exception_handler(context)
+
     config = uvicorn.Config(
         fastapi_app,
         host="127.0.0.1",
@@ -650,7 +678,13 @@ def start_server(port: int) -> None:
         log_config=None,
     )
     server = uvicorn.Server(config)
-    server.run()
+
+    def _loop_factory() -> asyncio.AbstractEventLoop:
+        loop = asyncio.new_event_loop()
+        loop.set_exception_handler(_ignore_win10054)
+        return loop
+
+    asyncio.run(server.serve(), loop_factory=_loop_factory)
 
 
 def _show_error_box(title: str, text: str) -> None:

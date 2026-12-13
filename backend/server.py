@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import requests
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -44,14 +44,40 @@ app.add_middleware(
 )
 
 
-@app.middleware("http")
-async def _no_stale_static_cache(request: Request, call_next):
-    response = await call_next(request)
-    if request.url.path.startswith("/static/"):
-        response.headers["Cache-Control"] = "no-cache, must-revalidate"
-    elif request.url.path.startswith("/api/mobile/google/"):
-        response.headers["Cache-Control"] = "no-store"
-    return response
+class _CacheControlMiddleware:
+    """Pure ASGI middleware to set Cache-Control without BaseHTTPMiddleware streaming overhead."""
+
+    def __init__(self, asgi_app: Any) -> None:
+        self.app = asgi_app
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        path = scope.get("path") or ""
+        if path.startswith("/static/"):
+            cache_val = b"no-cache, must-revalidate"
+        elif path.startswith("/api/mobile/google/"):
+            cache_val = b"no-store"
+        else:
+            await self.app(scope, receive, send)
+            return
+
+        async def _send_wrapper(message: dict[str, Any]) -> None:
+            if message["type"] == "http.response.start":
+                headers = [
+                    (k, v)
+                    for (k, v) in message.get("headers", [])
+                    if k.lower() != b"cache-control"
+                ]
+                headers.append((b"cache-control", cache_val))
+                message["headers"] = headers
+            await send(message)
+
+        await self.app(scope, receive, _send_wrapper)
+
+
+app.add_middleware(_CacheControlMiddleware)
 
 
 state_store = AppState(DATA_DIR)
@@ -246,8 +272,7 @@ def get_state() -> dict[str, Any]:
 
 
 @app.post("/api/state")
-async def update_state(req: Request) -> dict[str, Any]:
-    body = await req.json()
+def update_state(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     res = state_store.update(body)
     if isinstance(body, dict):
         if isinstance(body.get("desktop"), dict):
@@ -673,6 +698,12 @@ def api_stream(
     if not audio_format:
         audio_engine.prefetch_tracks([video_id])
 
+    resolved_total = head[1] if (head and head[1] > 0) else si.content_length
+    if resolved_total > 0:
+        total_len = resolved_total
+        if end is None or end >= total_len:
+            end = total_len - 1
+
     out_headers: dict[str, str] = {
         "Accept-Ranges": "bytes",
         "X-Sora-Cache": "HEAD-HIT" if (head is not None and start < len(head[0])) else "MISS",
@@ -680,7 +711,7 @@ def api_stream(
         "X-Sora-Bitrate": str(int(si.abr)),
     }
     status_code = 206 if is_partial else 200
-    if total_len > 0 and end is not None:
+    if total_len > 0 and end is not None and end >= start:
         out_headers["Content-Length"] = str(end - start + 1)
         if is_partial:
             out_headers["Content-Range"] = f"bytes {start}-{end}/{total_len}"

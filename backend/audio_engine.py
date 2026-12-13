@@ -46,6 +46,22 @@ MIME_MAP = {
 }
 
 
+class _NullYdlLogger:
+    """Suppress expected yt-dlp client fallback chatter from filling sora.log."""
+
+    def debug(self, msg: str) -> None:
+        pass
+
+    def warning(self, msg: str) -> None:
+        pass
+
+    def error(self, msg: str) -> None:
+        pass
+
+
+_NULL_YDL_LOGGER = _NullYdlLogger()
+
+
 @dataclass
 class StreamInfo:
     video_id: str
@@ -82,8 +98,9 @@ class AudioEngine:
         self._head_lock = threading.Lock()
         self._locks_guard = threading.Lock()
         self._video_locks: dict[str, threading.Lock] = {}
-        self._ydl_pool_lock = threading.Lock()
-        self._ydl_pool: dict[str, tuple[threading.Lock, yt_dlp.YoutubeDL]] = {}
+        self._tls = threading.local()
+        self._stats_lock = threading.Lock()
+        self._stats_cache: tuple[float, dict[str, Any]] | None = None
         self._prefetch_state: dict[str, str] = {}  # video_id -> "queued"|"caching"|"ready"|"error"
         self._prewarm_inflight: set[str] = set()
         self._executor = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="prefetch")
@@ -100,29 +117,33 @@ class AudioEngine:
         self._jobs_lock = threading.RLock()
         self._dl_jobs: dict[str, dict[str, Any]] = {}
 
-    def _get_ydl(self, client: list[str] | None, audio_format: str | None = None) -> tuple[threading.Lock, yt_dlp.YoutubeDL]:
+    def _get_ydl(self, client: list[str] | None, audio_format: str | None = None) -> yt_dlp.YoutubeDL:
+        pool = getattr(self._tls, "ydl_pool", None)
+        if pool is None:
+            pool = {}
+            self._tls.ydl_pool = pool
         key = _stream_key(",".join(client) if client else "default", audio_format)
-        with self._ydl_pool_lock:
-            entry = self._ydl_pool.get(key)
-            if entry is None:
-                opts: dict[str, Any] = {
-                    "format": (
-                        "bestaudio[ext=m4a]" if audio_format == "m4a"
-                        else "bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio/best"
-                    ),
-                    "quiet": True,
-                    "no_warnings": True,
-                    "skip_download": True,
-                    "noplaylist": True,
-                    "socket_timeout": 8,
+        ydl = pool.get(key)
+        if ydl is None:
+            opts: dict[str, Any] = {
+                "format": (
+                    "bestaudio[ext=m4a]" if audio_format == "m4a"
+                    else "bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio/best"
+                ),
+                "quiet": True,
+                "no_warnings": True,
+                "logger": _NULL_YDL_LOGGER,
+                "skip_download": True,
+                "noplaylist": True,
+                "socket_timeout": 8,
+            }
+            if client is not None:
+                opts["extractor_args"] = {
+                    "youtube": {"player_client": client, "skip": ["translated_subs", "hls", "dash"]}
                 }
-                if client is not None:
-                    opts["extractor_args"] = {
-                        "youtube": {"player_client": client, "skip": ["translated_subs", "hls", "dash"]}
-                    }
-                entry = (threading.Lock(), yt_dlp.YoutubeDL(opts))
-                self._ydl_pool[key] = entry
-            return entry
+            ydl = yt_dlp.YoutubeDL(opts)
+            pool[key] = ydl
+        return ydl
 
     def _get_lock(self, video_id: str) -> threading.Lock:
         with self._locks_guard:
@@ -198,10 +219,9 @@ class AudioEngine:
             last_err: Exception | None = None
             url_target = f"https://www.youtube.com/watch?v={video_id}"
             for client in PLAYER_CLIENTS:
-                ydl_lock, ydl = self._get_ydl(client, audio_format)
+                ydl = self._get_ydl(client, audio_format)
                 try:
-                    with ydl_lock:
-                        info = ydl.extract_info(url_target, download=False)
+                    info = ydl.extract_info(url_target, download=False)
                     stream_url = info.get("url")
                     if not stream_url:
                         continue
@@ -219,7 +239,7 @@ class AudioEngine:
                         mime=mime,
                         abr=float(info.get("abr") or 128.0),
                         duration=int(info.get("duration") or 0),
-                        content_length=int(info.get("filesize") or info.get("filesize_approx") or 0),
+                        content_length=int(info.get("filesize") or 0),
                         http_headers=hdrs,
                         resolved_at=time.time(),
                         client_used=",".join(client) if client else "default",
@@ -303,6 +323,7 @@ class AudioEngine:
         use_head: bool = True,
     ) -> Iterator[bytes]:
         """Yield bytes from [start..end] using chunked Range requests (immune to YouTube single-GET throttling)."""
+        orig_si = si
         offset = start
         target_end = end if end is not None else (si.content_length - 1 if si.content_length > 0 else None)
 
@@ -359,12 +380,19 @@ class AudioEngine:
                 resp.close()
                 break
             cr = resp.headers.get("Content-Range", "")
-            if "/" in cr and target_end is None:
+            if "/" in cr:
                 try:
                     parsed_total = int(cr.split("/")[-1])
                     if parsed_total > 0:
-                        si.content_length = parsed_total
-                        target_end = parsed_total - 1
+                        if si.content_length <= 0:
+                            si.content_length = parsed_total
+                        if orig_si.content_length <= 0:
+                            orig_si.content_length = parsed_total
+                            orig_si.mime = si.mime
+                            orig_si.abr = si.abr
+                            orig_si.client_used = si.client_used
+                        if target_end is None or target_end >= parsed_total:
+                            target_end = parsed_total - 1
                 except ValueError:
                     pass
             got = 0
@@ -494,6 +522,7 @@ class AudioEngine:
             if part_path.exists() and written > 16384:
                 part_path.replace(final_path)
                 self._prefetch_state[video_id] = "ready"
+                self._invalidate_stats_cache()
                 self._enforce_cache_limit()
             else:
                 part_path.unlink(missing_ok=True)
@@ -590,6 +619,10 @@ class AudioEngine:
                 )
         return out
 
+    def _invalidate_stats_cache(self) -> None:
+        with self._stats_lock:
+            self._stats_cache = None
+
     def _enforce_cache_limit(self) -> None:
         limit_bytes = self.max_cache_mb * 1024 * 1024
         files = [p for p in self.cache_dir.glob("*.*") if not p.name.endswith((".part", ".json", ".tmp")) and p.is_file()]
@@ -597,6 +630,7 @@ class AudioEngine:
         if total <= limit_bytes:
             return
         files.sort(key=lambda p: p.stat().st_atime)
+        removed_any = False
         for p in files:
             if total <= limit_bytes * 0.8:
                 break
@@ -604,18 +638,28 @@ class AudioEngine:
             try:
                 p.unlink()
                 total -= sz
+                removed_any = True
             except OSError:
                 pass
+        if removed_any:
+            self._invalidate_stats_cache()
 
     def cache_stats(self) -> dict[str, Any]:
+        now = time.monotonic()
+        with self._stats_lock:
+            if self._stats_cache is not None and (now - self._stats_cache[0]) < 4.0:
+                return dict(self._stats_cache[1])
         files = [p for p in self.cache_dir.glob("*.*") if not p.name.endswith((".part", ".json", ".tmp")) and p.is_file()]
         total_bytes = sum(p.stat().st_size for p in files)
-        return {
+        res = {
             "count": len(files),
             "sizeMb": round(total_bytes / (1024 * 1024), 2),
             "maxMb": self.max_cache_mb,
             "cacheDir": str(self.cache_dir),
         }
+        with self._stats_lock:
+            self._stats_cache = (time.monotonic(), res)
+        return dict(res)
 
     def clear_cache(self) -> int:
         removed = 0
@@ -627,6 +671,7 @@ class AudioEngine:
                 except OSError:
                     pass
         self._prefetch_state.clear()
+        self._invalidate_stats_cache()
         return removed
 
     def _resolve_m4a_preferred(self, video_id: str) -> StreamInfo:
@@ -637,6 +682,7 @@ class AudioEngine:
                 "format": "bestaudio[ext=m4a]/bestaudio[ext=mp4]/bestaudio[ext=webm]/bestaudio/best",
                 "quiet": True,
                 "no_warnings": True,
+                "logger": _NULL_YDL_LOGGER,
                 "skip_download": True,
                 "noplaylist": True,
                 "socket_timeout": 8,
@@ -660,7 +706,7 @@ class AudioEngine:
                     mime=mime,
                     abr=float(info.get("abr") or 128.0),
                     duration=int(info.get("duration") or 0),
-                    content_length=int(info.get("filesize") or info.get("filesize_approx") or 0),
+                    content_length=int(info.get("filesize") or 0),
                     http_headers=hdrs,
                     resolved_at=time.time(),
                     client_used=",".join(client) if client else "default",

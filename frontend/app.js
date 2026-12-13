@@ -712,6 +712,9 @@ class DualDeckEngine {
     this.isLoading = false;
     this.playToken = 0;
     this.retryCount = 0;
+    this.usedRefreshRetry = false;
+    this.consecutiveErrors = 0;
+    this.handledErrorKey = "";
     this.lastTimeCheck = 0;
     this.stallTicks = 0;
     this.advancingForToken = -1;
@@ -725,6 +728,9 @@ class DualDeckEngine {
         if (idx !== this.activeIdx) return;
         this.isLoading = false;
         this.retryCount = 0;
+        this.usedRefreshRetry = false;
+        this.consecutiveErrors = 0;
+        this.handledErrorKey = "";
         this.stallTicks = 0;
         updateTransportUI();
       });
@@ -802,6 +808,8 @@ class DualDeckEngine {
     this.playToken++;
     const myToken = this.playToken;
     this.retryCount = 0;
+    this.usedRefreshRetry = false;
+    this.handledErrorKey = "";
     this.stallTicks = 0;
     this.advancingForToken = -1;
     this.crossfadeInFlightForToken = -1;
@@ -885,7 +893,13 @@ class DualDeckEngine {
       } catch (err) {
         if (this.playToken === myToken && err?.name !== "AbortError") {
           this.isLoading = false;
-          updateTransportUI();
+          if (err?.name === "NotAllowedError") {
+            this.isPlayingIntent = false;
+            updateTransportUI();
+          } else {
+            updateTransportUI();
+            this.handleStreamError();
+          }
         }
       }
     }
@@ -898,17 +912,21 @@ class DualDeckEngine {
     const track = appState.queue[appState.currentIndex];
     if (!track) return;
     const deck = this.active;
-    if (!deck.src) {
+    if (!deck.src || deck.error || deck.readyState === 0) {
+      this.consecutiveErrors = 0;
       this.loadAndPlay(appState.currentIndex, { autoplay: true });
       return;
     }
     if (deck.paused) {
+      this.consecutiveErrors = 0;
       this.dsp.ensureInit();
       this.dsp.resetSleepFade();
       this.dsp.applyConfig(appState.audioDsp);
       this.isPlayingIntent = true;
-      deck.play().catch(() => {
-        this.loadAndPlay(appState.currentIndex, { autoplay: true, refresh: true });
+      deck.play().catch((err) => {
+        if (err?.name !== "AbortError") {
+          this.loadAndPlay(appState.currentIndex, { autoplay: true, refresh: false });
+        }
       });
     } else {
       this.isPlayingIntent = false;
@@ -926,6 +944,7 @@ class DualDeckEngine {
   }
 
   async next(manual = true) {
+    if (manual) this.consecutiveErrors = 0;
     const nextIdx = this.getNextIndex(manual);
     if (nextIdx !== -1) {
       await this.loadAndPlay(nextIdx, { autoplay: true });
@@ -945,6 +964,7 @@ class DualDeckEngine {
   }
 
   async prev() {
+    this.consecutiveErrors = 0;
     if (this.active.currentTime > 3.5) {
       this.seekTo(0);
       return;
@@ -1022,6 +1042,10 @@ class DualDeckEngine {
 
   async handleStreamError() {
     if (!this.isPlayingIntent) return;
+    const errKey = `${this.playToken}:${this.retryCount}`;
+    if (this.handledErrorKey === errKey) return;
+    this.handledErrorKey = errKey;
+
     const track = appState.queue[appState.currentIndex];
     if (!track) return;
 
@@ -1031,14 +1055,36 @@ class DualDeckEngine {
       return;
     }
 
-    if (this.retryCount < 1 && track.source !== "local") {
+    const isCached = appState.prefetchStatuses[track.id] === "ready";
+    if (track.source !== "local" && (this.retryCount === 0 || (this.retryCount === 1 && !this.usedRefreshRetry))) {
+      const useRefresh = !isCached || this.retryCount >= 1;
       this.retryCount++;
-      toast(`Đang làm mới luồng phát: ${track.title}...`, 2200);
+      this.usedRefreshRetry = useRefresh;
+      this.stallTicks = 0;
+      toast(
+        useRefresh ? `Đang làm mới luồng phát: ${track.title}...` : `Đang thử phát lại từ cache: ${track.title}...`,
+        2200,
+      );
       const pos = this.active.currentTime || 0;
-      this.active.src = streamUrlFor(track, true);
+      this.active.src = streamUrlFor(track, useRefresh);
       this.active.load();
       if (pos > 1) this.active.currentTime = pos;
-      this.active.play().catch(() => {});
+      this.active.play().catch((err) => {
+        if (err?.name !== "AbortError") {
+          this.isLoading = false;
+          updateTransportUI();
+        }
+      });
+      return;
+    }
+
+    this.consecutiveErrors++;
+    if (this.consecutiveErrors >= 3) {
+      this.isPlayingIntent = false;
+      this.isLoading = false;
+      this.active.pause();
+      updateTransportUI();
+      toast("Tạm dừng phát do nhiều bài liên tiếp lỗi luồng — bấm Phát để thử lại");
       return;
     }
 
@@ -1120,7 +1166,9 @@ class DualDeckEngine {
 const player = new DualDeckEngine();
 
 // Poll prefetch statuses smoothly every 1.8s so standby deck preloads as soon as cache finishes
+let prefetchPollInFlight = false;
 setInterval(() => {
+  if (prefetchPollInFlight) return;
   const nextIdx = player.getNextIndex(false);
   if (nextIdx === -1 || nextIdx === appState.currentIndex) return;
   const ids = [];
@@ -1129,6 +1177,7 @@ setInterval(() => {
     if (i < appState.queue.length) ids.push(appState.queue[i].id);
   }
   if (!ids.length) return;
+  prefetchPollInFlight = true;
   fetch(`/api/prefetch/status?ids=${encodeURIComponent(ids.join(","))}`)
     .then((r) => r.json())
     .then((data) => {
@@ -1139,7 +1188,10 @@ setInterval(() => {
       renderQueueIfOpen();
       updateNowPlayingNextChip();
     })
-    .catch(() => {});
+    .catch(() => {})
+    .finally(() => {
+      prefetchPollInFlight = false;
+    });
 }, 1800);
 
 /* ==========================================================================
@@ -1422,6 +1474,7 @@ window.addEventListener("focus", async () => {
 function playTracksList(tracks, startIndex = 0) {
   if (!tracks || !tracks.length) return;
   appState.queue = tracks.map((t) => ({ ...t }));
+  player.consecutiveErrors = 0;
   player.standbyTrackId = null;
   player.loadAndPlay(startIndex, { autoplay: true });
   renderQueueIfOpen();
@@ -1430,6 +1483,7 @@ function playTracksList(tracks, startIndex = 0) {
 async function playSearchTrackHybrid(track) {
   if (!track) return;
   appState.queue = [{ ...track }];
+  player.consecutiveErrors = 0;
   player.standbyTrackId = null;
   player.loadAndPlay(0, { autoplay: true });
   renderQueueIfOpen();
@@ -3071,6 +3125,7 @@ function renderQueueIfOpen() {
         player.triggerUpcomingPrefetch();
         return;
       }
+      player.consecutiveErrors = 0;
       player.loadAndPlay(qIdx, { autoplay: true });
     });
   });
