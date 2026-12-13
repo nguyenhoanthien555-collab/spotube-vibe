@@ -1,6 +1,13 @@
 use crate::lyrics::Lyrics;
 use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, fs::File, io, path::Path};
+use std::{
+    collections::HashSet,
+    fs::File,
+    io,
+    path::{Path, PathBuf},
+    sync::mpsc,
+    thread,
+};
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Track {
@@ -45,7 +52,7 @@ pub enum Previous {
     Stop,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", from = "SavedQueue")]
 pub struct Queue {
     queue: Vec<Track>,
@@ -53,6 +60,42 @@ pub struct Queue {
     shuffle: bool,
     repeat: Repeat,
     endless_playback: bool,
+}
+
+pub struct QueueWriter {
+    pending: mpsc::Sender<Queue>,
+    worker: thread::JoinHandle<()>,
+}
+
+impl QueueWriter {
+    pub fn start(
+        path: PathBuf,
+        report_error: impl Fn(io::Error) + Send + 'static,
+    ) -> io::Result<Self> {
+        let (pending, updates) = mpsc::channel::<Queue>();
+        let worker = thread::Builder::new()
+            .name("sora-queue-save".into())
+            .spawn(move || {
+                while let Ok(mut newest) = updates.recv() {
+                    for update in updates.try_iter() {
+                        newest = update;
+                    }
+                    if let Err(error) = newest.save(&path) {
+                        report_error(error);
+                    }
+                }
+            })?;
+        Ok(Self { pending, worker })
+    }
+
+    pub fn enqueue(&self, queue: &Queue) -> bool {
+        self.pending.send(queue.clone()).is_ok()
+    }
+
+    pub fn close(self) -> thread::Result<()> {
+        drop(self.pending);
+        self.worker.join()
+    }
 }
 
 #[derive(Deserialize)]

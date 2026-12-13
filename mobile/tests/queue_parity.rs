@@ -1,4 +1,4 @@
-use sora_mobile_core::queue::{Next, Previous, Queue, Repeat, Track};
+use sora_mobile_core::queue::{Next, Previous, Queue, QueueWriter, Repeat, Track};
 
 fn tracks() -> Vec<Track> {
     serde_json::from_str(
@@ -123,4 +123,26 @@ fn persists_queue_selection_reorder_and_modes_between_sessions() {
     assert_eq!(restored.tracks()[2].id, "b");
     assert!(restored.shuffle());
     assert_eq!(restored.repeat(), Repeat::All);
+}
+
+#[test]
+fn queued_writes_flush_the_latest_state_when_the_app_closes() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("queue.json");
+    let writer =
+        QueueWriter::start(path.clone(), |error| panic!("queue save failed: {error}")).unwrap();
+    let mut queue = Queue::default();
+    queue.replace(tracks(), 0);
+    assert!(writer.enqueue(&queue));
+    assert!(queue.move_upcoming(2, 1));
+    assert!(writer.enqueue(&queue));
+    assert!(queue.select(1));
+    queue.set_repeat(Repeat::One);
+    assert!(writer.enqueue(&queue));
+    writer.close().unwrap();
+
+    let saved = Queue::read(&path).unwrap();
+    assert_eq!(saved.current().unwrap().id, "c");
+    assert_eq!(saved.tracks()[2].id, "b");
+    assert_eq!(saved.repeat(), Repeat::One);
 }

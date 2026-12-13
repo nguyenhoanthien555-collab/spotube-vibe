@@ -1,5 +1,10 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Ghi hàng đợi trên luồng nền (`2026-12-13 09:10 (+07:00)`)
+
+- Khi đổi bài, sắp xếp hoặc bật chế độ phát, Sora cập nhật giao diện trước và gửi bản mới nhất cho luồng ghi hàng đợi. Tệp vẫn được thay thế nguyên tử. 17 kiểm thử Rust đã đạt, gồm lưu đúng thứ tự và bài đang chọn sau nhiều cập nhật liên tiếp.
+- Trên APK Android trong Orca, đã đổi thứ tự, bỏ bài, bật tắt Trộn và Lặp, chọn bài thứ hai rồi đóng và mở lại. Hàng đợi khôi phục đúng bài đang chọn, thứ tự và chế độ lặp.
+
 ### Giảm công việc trên luồng giao diện khi cập nhật Thư viện (`2026-12-13 09:01 (+07:00)`)
 
 - Danh sách dùng số byte đã xác thực trong thư viện để cập nhật dung lượng, cùng chỉ mục ID để nhận diện bài đã lưu. Khi làm mới, giao diện không cần đọc lại kích thước từng tệp hoặc duyệt tất cả bài đã lưu cho mỗi hàng.

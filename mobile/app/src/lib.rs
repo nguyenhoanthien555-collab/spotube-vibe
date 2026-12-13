@@ -17,7 +17,7 @@ use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 use sora_mobile_core::{
     downloads::{AudioFormat, DownloadedTrack, Downloads, PlaybackSource},
     lyrics::Lyrics,
-    queue::{Next, Previous, Queue, Repeat, Track},
+    queue::{Next, Previous, Queue, QueueWriter, Repeat, Track},
     settings::Settings,
 };
 use std::{
@@ -62,7 +62,7 @@ struct State {
     saved_ids: HashSet<String>,
     downloading: HashSet<String>,
     queue: Queue,
-    queue_path: PathBuf,
+    queue_writer: Option<QueueWriter>,
     settings: Settings,
     settings_path: PathBuf,
     loaded: bool,
@@ -203,6 +203,7 @@ enum Event {
     Google(u64, AccountUpdate),
     Lyrics(u64, String, Result<Lyrics, String>),
     DownloadFinished(String, Result<(), String>),
+    QueueWriteFailed(String),
     #[cfg(any(target_os = "android", target_os = "ios"))]
     ImportFinished { saved: usize, existing: usize, unreadable: usize },
     Cover(u64, String, Option<image::RgbaImage>),
@@ -549,8 +550,12 @@ fn render_queue(ui: &SoraWindow, state: &State) {
 
 fn save_queue(ui: &SoraWindow, state: &State) {
     render_queue(ui, state);
-    if let Err(error) = state.queue.save(&state.queue_path) {
-        ui.set_status(format!("Không lưu được hàng đợi: {error}").into());
+    persist_queue(ui, state);
+}
+
+fn persist_queue(ui: &SoraWindow, state: &State) {
+    if !state.queue_writer.as_ref().is_some_and(|writer| writer.enqueue(&state.queue)) {
+        ui.set_status("Không lưu được hàng đợi".into());
     }
 }
 
@@ -761,19 +766,23 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     ui.set_offline(settings.offline);
     ui.set_desktop_url(settings.desktop_url.as_str().into());
     ui.set_version(env!("CARGO_PKG_VERSION").into());
+    let (events, updates) = mpsc::channel();
+    let queue_events = events.clone();
+    let queue_writer = QueueWriter::start(queue_path, move |error| {
+        let _ = queue_events.send(Event::QueueWriteFailed(error.to_string()));
+    })?;
     let state = Rc::new(RefCell::new(State {
         catalog: catalog::builtin().to_vec(),
         downloaded,
         saved_ids,
         queue,
-        queue_path,
+        queue_writer: Some(queue_writer),
         settings,
         settings_path,
         google: GoogleSession::read(&google_path).unwrap_or_default(),
         google_path,
         ..State::default()
     }));
-    let (events, updates) = mpsc::channel();
     let (download_jobs, download_queue) = mpsc::channel::<Song>();
     {
         let (downloads, events) = (downloads.clone(), events.clone());
@@ -1699,6 +1708,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
 
     let timer = Timer::default();
     let weak = ui.as_weak();
+    let event_state = state.clone();
     timer.start(TimerMode::Repeated, Duration::from_millis(80), move || {
         let Some(ui) = weak.upgrade() else {
             return;
@@ -1716,7 +1726,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 BrowserReturn::Cancelled => ui.invoke_google_cancel(),
             }
         }
-        let mut state = state.borrow_mut();
+        let mut state = event_state.borrow_mut();
         let mut catalog_changed = false;
         let mut covers_changed = false;
         let cover = state.queue.current().map_or("", |track| &track.thumbnail);
@@ -1977,9 +1987,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                             ui.set_lyrics_retry(false);
                             if state.queue.save_current_lyrics(&id, lyrics) {
                                 render_lyrics(&ui, state.queue.current().and_then(|track| track.lyrics.as_ref()));
-                                if let Err(error) = state.queue.save(&state.queue_path) {
-                                    ui.set_lyrics_status(format!("Không lưu được lời bài hát: {error}").into());
-                                }
+                                persist_queue(&ui, &state);
                             }
                         }
                         Ok(_) => {
@@ -2117,6 +2125,9 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                         Err(error) => ui.set_status(format!("Tải chưa xong: {error}").into()),
                     }
                 }
+                Event::QueueWriteFailed(error) => {
+                    ui.set_status(format!("Không lưu được hàng đợi: {error}").into());
+                }
                 #[cfg(any(target_os = "android", target_os = "ios"))]
                 Event::ImportFinished { saved, existing, unreadable } => {
                     ui.set_importing(false);
@@ -2218,7 +2229,11 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     if !ui.get_offline() && !ui.get_desktop_url().trim().is_empty() {
         ui.invoke_connect_desktop(ui.get_desktop_url());
     }
-    ui.run()?;
+    let result = ui.run();
+    if let Some(writer) = state.borrow_mut().queue_writer.take() {
+        writer.close().map_err(|_| std::io::Error::other("Không lưu được hàng đợi"))?;
+    }
+    result?;
     Ok(())
 }
 
