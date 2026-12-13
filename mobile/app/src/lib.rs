@@ -55,6 +55,7 @@ struct State {
     search_rows: Rc<VecModel<SongRow>>,
     download_rows: Rc<VecModel<SongRow>>,
     local_rows: Rc<VecModel<SongRow>>,
+    recent_rows: Rc<VecModel<SongRow>>,
     queue_rows: Rc<VecModel<SongRow>>,
     library_rows: Rc<VecModel<SongRow>>,
     collection_rows: Rc<VecModel<SongRow>>,
@@ -119,9 +120,15 @@ impl State {
                     .queue
                     .tracks()
                     .iter()
+                    .chain(self.queue.recent())
                     .find(|track| track.id == id && track.source == "sora-pc")?;
                 self.desktop.as_ref()?.song(track.clone())
             })
+    }
+
+    fn can_replay(&self, track: &Track) -> bool {
+        self.saved_ids.contains(&track.id)
+            || (!self.settings.offline && self.song(&track.id).is_some())
     }
 
     fn tracks_on_page(&self, page: i32) -> &[Song] {
@@ -317,6 +324,18 @@ fn update_download_rows(state: &State) {
                 .collect(),
         );
     }
+}
+
+fn update_recent_rows(state: &State) {
+    update_rows(
+        &state.recent_rows,
+        state
+            .queue
+            .recent()
+            .iter()
+            .map(|track| track_row(state, track, "", false))
+            .collect(),
+    );
 }
 
 fn save_settings(ui: &SoraWindow, state: &State) {
@@ -805,6 +824,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         ui.set_songs(ModelRc::from(state.search_rows.clone()));
         ui.set_downloaded(ModelRc::from(state.download_rows.clone()));
         ui.set_local_songs(ModelRc::from(state.local_rows.clone()));
+        ui.set_recent_songs(ModelRc::from(state.recent_rows.clone()));
         ui.set_import_available(cfg!(any(target_os = "android", target_os = "ios")));
         ui.set_queue_rows(ModelRc::from(state.queue_rows.clone()));
         ui.set_library_tracks(ModelRc::from(state.library_rows.clone()));
@@ -812,6 +832,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         if state.settings.offline {
             filter_catalog(&mut state, "");
         }
+        update_recent_rows(&state);
     }
     render_downloads(&ui, &mut state.borrow_mut());
     render_queue(&ui, &state.borrow());
@@ -1456,6 +1477,53 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             downloads.clone(),
             controls.clone(),
         );
+        ui.unwrap().on_play_recent(move |index| {
+            let mut state = state.borrow_mut();
+            let ui = ui.unwrap();
+            let recent = state.queue.recent();
+            let selected = if index < 0 {
+                recent.iter().find(|track| state.can_replay(track))
+            } else {
+                recent.get(index as usize)
+            };
+            let Some(selected) = selected.filter(|track| state.can_replay(track)) else {
+                let status = if state.settings.offline {
+                    "Bật Offline · bài này chưa tải"
+                } else {
+                    "Nguồn phát của bài hát chưa sẵn sàng"
+                };
+                ui.set_status(status.into());
+                return;
+            };
+            let tracks = recent
+                .iter()
+                .filter(|track| state.can_replay(track))
+                .cloned()
+                .collect::<Vec<_>>();
+            if let Some(index) = tracks.iter().position(|track| track.id == selected.id) {
+                state.queue.replace(tracks, index);
+                play(&ui, &mut state, &downloads, &controls);
+            }
+        });
+    }
+    {
+        let (state, ui) = (state.clone(), ui.as_weak());
+        ui.unwrap().on_clear_recent(move || {
+            let ui = ui.unwrap();
+            let mut state = state.borrow_mut();
+            state.queue.clear_recent();
+            update_recent_rows(&state);
+            persist_queue(&ui, &state);
+            ui.set_status("Đã xóa lịch sử nghe gần đây".into());
+        });
+    }
+    {
+        let (state, ui, downloads, controls) = (
+            state.clone(),
+            ui.as_weak(),
+            downloads.clone(),
+            controls.clone(),
+        );
         ui.unwrap().on_next(move || {
             let mut state = state.borrow_mut();
             if let Some(index) = state.next_track(&downloads, true) {
@@ -1539,7 +1607,14 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         ui.unwrap().on_enqueue(move |index, local| {
             let ui = ui.unwrap();
             let mut state = state.borrow_mut();
-            let track = if local {
+            let track = if ui.get_page() == 11 {
+                state
+                    .queue
+                    .recent()
+                    .get(index as usize)
+                    .filter(|track| state.can_replay(track))
+                    .cloned()
+            } else if local {
                 state
                     .saved_tracks(ui.get_page() == 10)
                     .nth(index as usize)
@@ -1562,6 +1637,13 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                         render_track(&ui, &state);
                     }
                 }
+            } else if ui.get_page() == 11 {
+                let status = if state.settings.offline {
+                    "Bật Offline · bài này chưa tải"
+                } else {
+                    "Nguồn phát của bài hát chưa sẵn sàng"
+                };
+                ui.set_status(status.into());
             }
         });
     }
@@ -2166,6 +2248,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         if covers_changed {
             ui.set_cover_count(state.covers.len() as i32);
             update_download_rows(&state);
+            update_recent_rows(&state);
             render_collections(&state, &state.library_collections, &state.collection_rows);
         }
         if catalog_changed || covers_changed {
@@ -2178,9 +2261,14 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             }
             match status {
                 Ok(Update::Playing(playing)) => {
+                    let just_opened = state.opening && playing;
                     state.opening = false;
                     ui.set_playing(playing);
                     ui.set_status("".into());
+                    if just_opened && state.queue.record_current_playback() {
+                        update_recent_rows(&state);
+                        persist_queue(&ui, &state);
+                    }
                 }
                 Ok(Update::Position {
                     elapsed,

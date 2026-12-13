@@ -146,3 +146,35 @@ fn queued_writes_flush_the_latest_state_when_the_app_closes() {
     assert_eq!(saved.tracks()[2].id, "b");
     assert_eq!(saved.repeat(), Repeat::One);
 }
+
+#[test]
+fn recent_tracks_survive_restart_and_keep_one_entry_per_played_track() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("queue.json");
+    let mut queue = Queue::default();
+    let example = &tracks()[0];
+    let library: Vec<_> = (0..51)
+        .map(|index| Track {
+            id: format!("song-{index}"),
+            ..example.clone()
+        })
+        .collect();
+    queue.replace(library, 0);
+    for index in 0..51 {
+        assert!(queue.select(index));
+        assert!(queue.record_current_playback());
+    }
+    assert!(queue.select(40));
+    assert!(queue.record_current_playback());
+    assert!(!queue.record_current_playback());
+    queue.save(&path).unwrap();
+
+    let mut saved = Queue::read(&path).unwrap();
+    assert_eq!(saved.recent().len(), 50);
+    assert_eq!(saved.recent()[0].id, "song-40");
+    assert_eq!(saved.recent()[1].id, "song-50");
+    assert_eq!(saved.recent()[49].id, "song-1");
+    saved.clear_recent();
+    saved.save(&path).unwrap();
+    assert!(Queue::read(&path).unwrap().recent().is_empty());
+}

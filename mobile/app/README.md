@@ -8,6 +8,8 @@ Thanh dưới có **Home**, **Search**, **Thư viện**, **Đã tải** và **H�
 
 Trong **Thư viện → Nhạc trên máy**, bấm **Nhập tệp nhạc** để chọn một hoặc nhiều tệp bằng bộ chọn của Android hoặc iOS. Sora lưu một bản sao ngay trong phiên, đọc tên bài và nghệ sĩ khi có, rồi mở được bài khi offline. Tìm lại bài đã nhập qua mục **Trong Sora**. Nhập lại nội dung đã có giữ một bản trong thư viện.
 
+**Thư viện → Nghe gần đây** lưu tối đa 50 bài đã phát trên thiết bị. Có thể phát từng bài, phát tất cả hoặc thêm vào Hàng đợi. **Xóa lịch sử** chỉ xóa danh sách này sau khi xác nhận. Các bài đã lưu vẫn phát được khi offline.
+
 Trong **Now Playing**, bấm **Tải bài** để lưu bài đang phát nếu nguồn cấp URL tải. Bài sẽ hiện trong **Đã tải** ngay khi lưu xong. **Trộn** và **Lặp** điều khiển cùng một hàng đợi với màn hình **Hàng đợi**.
 
 Trong album, playlist hoặc mục bài hát đã thích, bấm **Tải tất cả** để xếp các bài có nguồn tải, chưa lưu trên máy, vào hàng đợi tải. Mỗi bài xuất hiện trong **Đã tải** ngay khi hoàn tất. Thư viện qua Wi-Fi mở được các bài có nguồn trực tuyến trong playlist lưu trên PC.
@@ -18,7 +20,9 @@ Trên Sora PC, chọn **Cho phép sửa playlist cục bộ từ điện thoại
 
 Mobile dùng bảng màu và 22 preset của Sora PC. **Audio Pro** có chỉnh âm lượng, tốc độ và Auto-Radio. Auto-Radio bổ sung bài chưa có trong hàng đợi từ danh mục đang mở, ưu tiên cùng nghệ sĩ. **Offline** chỉ phát bài đã tải và tự bỏ qua bài cần mạng khi chuyển bài. **Cache & Cập nhật** hiển thị dung lượng tải xuống, phiên bản và thao tác dọn ảnh bìa trong bộ nhớ. Theme, âm lượng, tốc độ, chế độ Offline và Auto-Radio được lưu qua lần mở lại.
 
-Đăng nhập YouTube Music, ảnh nền Anime hoặc ảnh từ máy, EQ 10 dải, Crossfade, Reverb, Visualizer, tải trước, cập nhật in-app, khay hệ thống và Discord Rich Presence hiện có trên bản PC.
+Khi máy chủ Sora đã bật OAuth, **Settings → Tài khoản YouTube Music** cho phép đăng nhập Google để mở playlist và bài đã thích của tài khoản. Máy chủ sử dụng `SORA_GOOGLE_CLIENT_ID`, `SORA_GOOGLE_CLIENT_SECRET` và `SORA_GOOGLE_REDIRECT_URI`.
+
+Ảnh nền Anime hoặc ảnh từ máy, EQ 10 dải, Crossfade, Reverb, Visualizer, tải trước, cập nhật in-app, khay hệ thống và Discord Rich Presence hiện có trên bản PC.
 
 ## Nguồn nhạc
 

@@ -16,6 +16,7 @@ final class SoraMobileUITests: XCTestCase {
         try waitForText("Liked Songs")
         try waitForText("Albums")
         try waitForText("Artists")
+        try waitForText("Nghe gần đây")
         tap(try waitForText("Nhạc trên máy"), in: app)
         tap(try waitForText("Nhập tệp nhạc"), in: app)
         let pickerTitle = try waitForText("Recents", timeout: 25, where: { $0.midY > 0.72 })
@@ -86,6 +87,13 @@ final class SoraMobileUITests: XCTestCase {
         tap(downloaded, in: app)
         try waitForPlayback(second: 4)
         attachScreenshot("Playing the saved track in Offline mode")
+
+        tap(try waitForText("Thư viện", where: { $0.midY < 0.13 }), in: app)
+        tap(try waitForText("Nghe gần đây", where: { $0.midY < 0.8 }), in: app)
+        let recent = try waitForText(track, where: { $0.midY > 0.65 })
+        tap(recent, in: app)
+        try waitForPlayback(second: 2)
+        attachScreenshot("Playing the recent track in Offline mode")
     }
 
     private struct Line {

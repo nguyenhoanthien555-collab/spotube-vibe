@@ -1,5 +1,13 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Căn lại vùng chạm ở Hub và thêm Nghe gần đây (`2026-12-13 09:26 (+07:00)`)
+
+- Hub dùng các biểu tượng của Sora PC cho Playlists, Liked Songs, Albums, Artists và Nhạc trên máy. Hàng điều hướng giữ trọn vùng chạm tới mép phải. Vuốt dọc trong Hub, Search, danh sách bài và Hàng đợi dùng vùng cuộn của từng màn.
+- **Nghe gần đây** lưu tối đa 50 bài đã phát trên thiết bị, xếp bài mới nhất trước. Có thể phát từng bài, phát cả danh sách, thêm bài vào Hàng đợi hoặc xóa lịch sử qua bước xác nhận. Bài đã lưu có thể phát lại khi mất mạng.
+- Trên APK cuối trong Orca, chạm sát mép phải ở 329 dp mở đúng cả tám mục Hub. Đã kiểm tra danh sách Nhạc trên máy cuộn qua nhiều hàng, giữ nguyên thanh phát, và các danh sách Đã tải, Hàng đợi và Nghe gần đây có dữ liệu. Một lượt cuộn danh sách trên giả lập có trung vị 16,8 ms và khoảng dài nhất 49,4 ms giữa 58 cặp khung hình.
+- Trên cùng APK, đã tắt Wi-Fi và dữ liệu, tìm MP3 đã nhập trong Search, phát trong Sora và thấy bài xuất hiện đầu Nghe gần đây. Đã kiểm tra phát tất cả, thêm vào Hàng đợi, hủy và xác nhận xóa danh sách nghe gần đây với dữ liệu thử. Đạt 18 kiểm thử lõi Rust và 7 kiểm thử bridge/OAuth Python.
+- Bản iOS trước thay đổi Hub (`7f53057`) đã qua XCTest trên iPhone 16 Simulator, gồm mở rồi đóng bộ chọn tệp, Settings, tải bài và phát offline sau khi mở lại. [Kết quả iOS](https://github.com/nguyenhoanthien555-collab/spotube-vibe/actions/runs/49054361428)
+
 ### Ghi hàng đợi trên luồng nền (`2026-12-13 09:10 (+07:00)`)
 
 - Khi đổi bài, sắp xếp hoặc bật chế độ phát, Sora cập nhật giao diện trước và gửi bản mới nhất cho luồng ghi hàng đợi. Tệp vẫn được thay thế nguyên tử. 17 kiểm thử Rust đã đạt, gồm lưu đúng thứ tự và bài đang chọn sau nhiều cập nhật liên tiếp.

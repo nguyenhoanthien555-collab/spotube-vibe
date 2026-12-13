@@ -56,6 +56,7 @@ pub enum Previous {
 #[serde(rename_all = "camelCase", from = "SavedQueue")]
 pub struct Queue {
     queue: Vec<Track>,
+    recent: Vec<Track>,
     current_index: usize,
     shuffle: bool,
     repeat: Repeat,
@@ -102,6 +103,7 @@ impl QueueWriter {
 #[serde(default, rename_all = "camelCase")]
 struct SavedQueue {
     queue: Vec<Track>,
+    recent: Vec<Track>,
     current_index: i64,
     shuffle: bool,
     repeat: Repeat,
@@ -112,6 +114,7 @@ impl Default for SavedQueue {
     fn default() -> Self {
         Self {
             queue: Vec::new(),
+            recent: Vec::new(),
             current_index: 0,
             shuffle: false,
             repeat: Repeat::Off,
@@ -124,6 +127,7 @@ impl From<SavedQueue> for Queue {
     fn from(saved: SavedQueue) -> Self {
         let mut queue = Self {
             queue: Vec::new(),
+            recent: saved.recent,
             current_index: 0,
             shuffle: saved.shuffle,
             repeat: saved.repeat,
@@ -133,6 +137,7 @@ impl From<SavedQueue> for Queue {
             saved.queue,
             usize::try_from(saved.current_index.max(0)).unwrap_or(usize::MAX),
         );
+        queue.recent.truncate(50);
         queue
     }
 }
@@ -190,6 +195,33 @@ impl Queue {
 
     pub fn tracks(&self) -> &[Track] {
         &self.queue
+    }
+
+    pub fn recent(&self) -> &[Track] {
+        &self.recent
+    }
+
+    pub fn record_current_playback(&mut self) -> bool {
+        let Some(track) = self.current().filter(|track| !track.id.is_empty()) else {
+            return false;
+        };
+        if self
+            .recent
+            .first()
+            .is_some_and(|recent| recent.id == track.id)
+        {
+            return false;
+        }
+        let mut track = track.clone();
+        track.lyrics = None;
+        self.recent.retain(|recent| recent.id != track.id);
+        self.recent.insert(0, track);
+        self.recent.truncate(50);
+        true
+    }
+
+    pub fn clear_recent(&mut self) {
+        self.recent.clear();
     }
 
     pub fn current_index(&self) -> Option<usize> {
