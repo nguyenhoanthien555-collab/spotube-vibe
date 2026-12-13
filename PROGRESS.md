@@ -1,5 +1,13 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Phát hành Sora Mobile v0.2.0 (`versionCode = 2`) qua Self-Updater (`2026-12-13 21:15 (+07:00)`)
+
+- **Nâng phiên bản Sora Mobile (`v0.1.0` → `v0.2.0`, `versionCode = 2`)** trong `mobile/app/Cargo.toml`, `mobile/app/Cargo.lock` và `mobile/app/android/AndroidManifest.xml` (giữ nguyên hoàn toàn Sora PC `v1.7.0` tại `version.json` / `Spotube_released/version.json`).
+- **Đóng gói & phát hành lên `Spotube_released` (`958d6d2`)**:
+  - Build & ký ARM64 `Sora-Android-ARM64.apk` (`13,746,820` bytes, SHA-256 `1172ea10be1b9a9478b910a866bbf8348195fcc5daa082e0ed0ec26b19dc57b1`, cùng chứng chỉ `CN=Android Debug` để app trên điện thoại tự cập nhật trực tiếp).
+  - Xuất bản `mobile_version.json` (`version: "0.2.0"`, `versionCode: 2`) và `Sora-Android-ARM64.apk` lên `nguyenhoanthien555-collab/Spotube_released` nhánh `main`.
+  - Xác minh sống GitHub Raw đều trả HTTP `200` (`mobile_version.json` đọc chuẩn tiếng Việt, `HEAD Sora-Android-ARM64.apk` khớp `Content-Length: 13746820`), `llvm-nm -u` báo **0** ký hiệu thiếu `__hash_memory`, `sora-mobile-core` **27/27 pass**.
+
 ### Sửa triệt để lỗi dừng nhạc khi chạy nền & Nâng cấp nhập phiên YouTube Music Mobile (`2026-12-13 20:01 (+07:00)`)
 
 - **Giải quyết dứt điểm lỗi tab ra ngoài màn hình chính / khóa màn hình làm nhạc tự dừng và không bật lại được**:
