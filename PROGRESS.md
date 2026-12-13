@@ -1,5 +1,11 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Giảm công việc trên luồng giao diện khi cập nhật Thư viện (`2026-12-13 09:01 (+07:00)`)
+
+- Danh sách dùng số byte đã xác thực trong thư viện để cập nhật dung lượng, cùng chỉ mục ID để nhận diện bài đã lưu. Khi làm mới, giao diện không cần đọc lại kích thước từng tệp hoặc duyệt tất cả bài đã lưu cho mỗi hàng.
+- Trên APK Android trong Orca, đã nhập 32 tệp WAV, cuộn danh sách khi tệp còn đang được lưu, mở lại app và xác nhận Settings hiển thị đủ 40 bài gồm các bài đã tải trước đó. Một lượt cuộn danh sách ghi nhận trung vị 16,9 ms và khoảng dài nhất 66,5 ms giữa các khung hình. Kết quả chỉ mô tả lượt đo trên giả lập.
+- Đã kiểm tra lại album *Who Really Cares* từ YouTube Music, phát và tải “Cigarettes out the Window” qua Sora PC. Tab YouTube trả kết quả nhạc cho “Lovers Rock TV Girl” và danh sách trống cho truy vấn hướng dẫn Python.
+
 ### Nhập tệp và phát nhạc trên máy (`2026-12-13 08:52 (+07:00)`)
 
 - **Thư viện → Nhạc trên máy** mở bộ chọn tệp của Android và iOS, nhận nhiều tệp, đọc tên bài và nghệ sĩ khi có, rồi lưu vào thư viện trong phiên đang mở. Một nội dung đã có chỉ giữ một bản theo mã băm của tệp.

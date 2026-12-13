@@ -59,6 +59,7 @@ struct State {
     library_rows: Rc<VecModel<SongRow>>,
     collection_rows: Rc<VecModel<SongRow>>,
     downloaded: Vec<DownloadedTrack>,
+    saved_ids: HashSet<String>,
     downloading: HashSet<String>,
     queue: Queue,
     queue_path: PathBuf,
@@ -132,7 +133,7 @@ impl State {
     }
 
     fn download_action(&self, id: &str, has_url: bool) -> (&'static str, bool) {
-        if self.downloaded.iter().any(|entry| entry.track.id == id) {
+        if self.saved_ids.contains(id) {
             ("Đã tải", false)
         } else if self.downloading.contains(id) {
             ("Đang tải", false)
@@ -293,8 +294,7 @@ fn render_downloads(ui: &SoraWindow, state: &mut State) {
     let bytes: u64 = state
         .downloaded
         .iter()
-        .filter_map(|entry| entry.audio_path.metadata().ok())
-        .map(|file| file.len())
+        .map(|entry| entry.bytes)
         .sum();
     ui.set_saved_storage(
         format!(
@@ -738,6 +738,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let ui = SoraWindow::new()?;
     let downloads = Arc::new(Downloads::open(data_directory.join("downloads"))?);
     let (downloaded, new_downloads) = downloads.subscribe();
+    let saved_ids = downloaded.iter().map(|entry| entry.track.id.clone()).collect();
     let queue_path = data_directory.join("queue.json");
     let queue = Queue::read(&queue_path).unwrap_or_else(|error| {
         ui.set_status(format!("Không đọc được hàng đợi: {error}").into());
@@ -763,6 +764,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let state = Rc::new(RefCell::new(State {
         catalog: catalog::builtin().to_vec(),
         downloaded,
+        saved_ids,
         queue,
         queue_path,
         settings,
@@ -2136,7 +2138,11 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         let count = state.downloaded.len();
-        state.downloaded.extend(new_downloads.try_iter());
+        for entry in new_downloads.try_iter() {
+            if state.saved_ids.insert(entry.track.id.clone()) {
+                state.downloaded.push(entry);
+            }
+        }
         if state.downloaded.len() != count {
             render_downloads(&ui, &mut state);
             if state.settings.offline

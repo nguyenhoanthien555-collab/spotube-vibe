@@ -37,6 +37,7 @@ fn publishes_completed_audio_to_an_open_library_and_resolves_it_offline() {
     let event = changes.recv_timeout(Duration::from_secs(1)).unwrap();
     assert_eq!(event.track, track());
     assert_eq!(event.audio_path, saved.audio_path);
+    assert_eq!(event.bytes, contents.len() as u64);
     assert_eq!(fs::read(&event.audio_path).unwrap(), contents);
     assert_eq!(
         downloads.playback_source("track-a", false),
@@ -46,6 +47,7 @@ fn publishes_completed_audio_to_an_open_library_and_resolves_it_offline() {
     let reopened = Downloads::open(root.path().to_owned()).unwrap();
     let (snapshot, _) = reopened.subscribe();
     assert_eq!(snapshot[0].audio_path, event.audio_path);
+    assert_eq!(snapshot[0].bytes, event.bytes);
     let lyrics = snapshot[0].track.lyrics.as_ref().unwrap();
     assert_eq!(lyrics.synced[0].text, "Một");
     assert_eq!(lyrics.active_line(3.5), Some(1));

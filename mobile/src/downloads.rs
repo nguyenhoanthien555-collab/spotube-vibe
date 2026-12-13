@@ -50,6 +50,7 @@ impl AudioFormat {
 pub struct DownloadedTrack {
     pub track: Track,
     pub audio_path: PathBuf,
+    pub bytes: u64,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -79,6 +80,7 @@ impl DownloadMetadata {
         Ok(DownloadedTrack {
             track: self.track,
             audio_path,
+            bytes: self.bytes,
         })
     }
 }
