@@ -1,5 +1,10 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Dừng tìm kiếm cũ khi nhập từ khóa mới (`2026-12-13 10:12 (+07:00)`)
+
+- Khi nhập từ khóa khác hoặc đổi nguồn, Search đánh dấu truy vấn trước là hết hiệu lực. Yêu cầu đang chờ sẽ bỏ qua phần phân tích và các luồng kiểm tra thể loại YouTube ngừng mở thêm trang. Kết quả chỉ được đưa vào giao diện nếu truy vấn vẫn là truy vấn đang mở.
+- Trên APK Android trong Orca, đã đổi từ truy vấn hướng dẫn Python sang “Lovers Rock TV Girl”, rồi chuyển nhanh qua YouTube Music, YouTube và Trong Sora. Kết quả cuối giữ đúng bài MP3 và phát được. Tìm lại hướng dẫn Python ở tab YouTube trả danh sách trống. Đạt 8 kiểm thử ứng dụng Rust.
+
 ### Phiên phát nhạc của iOS (`2026-12-13 10:06 (+07:00)`)
 
 - iOS cấu hình phiên `AVAudioSession` cho nhạc và bật chế độ âm thanh nền. App kích hoạt phiên khi bắt đầu phát hoặc tiếp tục, và báo lỗi nguồn nhạc nếu AVPlayer trả trạng thái thất bại.

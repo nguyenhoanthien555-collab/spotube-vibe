@@ -26,7 +26,11 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
     rc::Rc,
-    sync::{Arc, mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 use youtube::SearchScope;
@@ -85,7 +89,7 @@ struct State {
     cover_generation: u64,
     catalog_generation: u64,
     desktop_generation: u64,
-    search_generation: u64,
+    search_generation: Arc<AtomicU64>,
     lyrics_attempt: Option<(u64, String)>,
 }
 
@@ -426,6 +430,7 @@ fn search_catalog(
     source: Option<&DesktopSource>,
     query: &str,
     scope: SearchScope,
+    cancelled: &(impl Fn() -> bool + Sync),
     preview: impl FnOnce(Vec<Song>),
 ) -> Result<Vec<Song>, String> {
     if let Some(source) =
@@ -444,7 +449,7 @@ fn search_catalog(
             .collect(),
         None => songs,
     };
-    youtube::search(query, scope, |songs| preview(from_source(songs)))
+    youtube::search(query, scope, cancelled, |songs| preview(from_source(songs)))
         .map(from_source)
         .map_err(|error| error.to_string())
 }
@@ -1178,8 +1183,8 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             };
             let mut state = state.borrow_mut();
             let query = query.trim().to_owned();
-            state.search_generation += 1;
-            let generation = state.search_generation;
+            let search_generation = state.search_generation.clone();
+            let generation = search_generation.fetch_add(1, Ordering::Relaxed) + 1;
             debounce.stop();
             ui.set_search_status("".into());
             state.search_collections.clear();
@@ -1213,14 +1218,19 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 Duration::from_millis(250),
                 move || {
                     let (events, source, query) = (events.clone(), source.clone(), query.clone());
+                    let search_generation = search_generation.clone();
                     std::thread::spawn(move || {
+                        let cancelled = || search_generation.load(Ordering::Relaxed) != generation;
+                        if cancelled() {
+                            return;
+                        }
                         let result = if let (Some(source), Some(kind)) = (&source, kind) {
                             source
                                 .search_collections(&query, kind)
                                 .map(SearchResults::Collections)
                                 .map_err(|error| error.to_string())
                         } else {
-                            search_catalog(source.as_ref(), &query, scope, |songs| {
+                            search_catalog(source.as_ref(), &query, scope, &cancelled, |songs| {
                                 let _ = events.send(Event::Search(
                                     generation,
                                     Ok(SearchResults::Songs(songs)),
@@ -1228,7 +1238,9 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                             })
                             .map(SearchResults::Songs)
                         };
-                        let _ = events.send(Event::Search(generation, result));
+                        if !cancelled() {
+                            let _ = events.send(Event::Search(generation, result));
+                        }
                     });
                 },
             );
@@ -2277,7 +2289,8 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 }
                 Event::Lyrics(..) => {}
                 Event::Search(generation, result)
-                    if generation == state.search_generation && !state.settings.offline =>
+                    if generation == state.search_generation.load(Ordering::Relaxed)
+                        && !state.settings.offline =>
                 {
                     match result {
                         Ok(SearchResults::Songs(songs)) => {

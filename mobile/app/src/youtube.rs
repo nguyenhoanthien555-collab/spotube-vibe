@@ -49,9 +49,10 @@ pub fn is_external(track: &Track) -> bool {
 pub fn search(
     query: &str,
     scope: SearchScope,
+    cancelled: &(impl Fn() -> bool + Sync),
     preview: impl FnOnce(Vec<Song>),
 ) -> Result<Vec<Song>, Box<dyn std::error::Error>> {
-    if scope == SearchScope::Local || query.trim().is_empty() {
+    if cancelled() || scope == SearchScope::Local || query.trim().is_empty() {
         return Ok(Vec::new());
     }
     if let Some((id, scope)) = link_id(query) {
@@ -85,12 +86,15 @@ pub fn search(
         .with_config()
         .limit(3 * 1024 * 1024)
         .read_json()?;
+    if cancelled() {
+        return Ok(Vec::new());
+    }
     let contents = data
         .get("contents")
         .ok_or_else(|| io::Error::other("Nguồn tìm kiếm trả dữ liệu chưa hỗ trợ"))?;
     let songs = parse_results(contents, scope);
     Ok(if scope == SearchScope::Videos {
-        only_music_videos(songs, preview)
+        only_music_videos(songs, cancelled, preview)
     } else {
         songs
     })
@@ -100,7 +104,11 @@ pub fn is_watch_link(query: &str) -> bool {
     link_id(query).is_some()
 }
 
-fn only_music_videos(mut candidates: Vec<Song>, preview: impl FnOnce(Vec<Song>)) -> Vec<Song> {
+fn only_music_videos(
+    mut candidates: Vec<Song>,
+    cancelled: &(impl Fn() -> bool + Sync),
+    preview: impl FnOnce(Vec<Song>),
+) -> Vec<Song> {
     candidates.truncate(24);
     std::thread::scope(|scope| {
         let count = candidates.len();
@@ -110,6 +118,9 @@ fn only_music_videos(mut candidates: Vec<Song>, preview: impl FnOnce(Vec<Song>))
             let (send, candidates) = (send.clone(), &candidates);
             scope.spawn(move || {
                 for index in (worker..count).step_by(workers) {
+                    if cancelled() {
+                        break;
+                    }
                     let is_music = music_category(&candidates[index].track.id) == Some(true);
                     if send.send((index, is_music)).is_err() {
                         break;
@@ -123,6 +134,9 @@ fn only_music_videos(mut candidates: Vec<Song>, preview: impl FnOnce(Vec<Song>))
         let mut next = 0;
         let mut preview = Some(preview);
         for (index, is_music) in receive {
+            if cancelled() {
+                break;
+            }
             checked[index] = Some(is_music);
             while let Some(keep) = checked.get(next).copied().flatten() {
                 if keep {
@@ -437,6 +451,18 @@ fn music_result(item: &Value) -> Option<Song> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_superseded_search_returns_before_contacting_the_provider() {
+        let results = search(
+            "https://www.youtube.com/watch?v=abcdefghijk",
+            SearchScope::Videos,
+            &|| true,
+            |_| panic!("A superseded search should not publish results"),
+        )
+        .unwrap();
+        assert!(results.is_empty());
+    }
 
     #[test]
     fn parses_video_and_music_rows_and_ignores_missing_ids() {
