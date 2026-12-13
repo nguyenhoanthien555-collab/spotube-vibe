@@ -120,6 +120,15 @@ final class SoraMobileUITests: XCTestCase {
         let afterHome = try playbackSeconds()
         XCTAssertGreaterThanOrEqual(afterHome - beforeHome, 13, "The track should keep playing on Home")
         attachScreenshot("Elapsed time advanced while Sora was in the background")
+
+        tap(try waitForText("Search", where: { $0.midY < 0.13 }), in: app)
+        let search = try waitForText("hoặc link YouTube", where: { $0.midY > 0.7 })
+        tap(search, in: app)
+        app.typeText(track + "\n")
+        let result = try waitForText(track, where: { $0.midY > 0.56 && $0.midY < 0.73 })
+        tap(result, in: app)
+        try waitForPlayback(second: 2)
+        attachScreenshot("Playing a locally saved result from Search")
     }
 
     private struct Line {

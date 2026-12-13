@@ -93,17 +93,17 @@
 - Máy chủ Sora cần một OAuth client loại **Web application**, YouTube Data API v3 và URL callback HTTPS đã đăng ký. Cấu hình môi trường `SORA_GOOGLE_CLIENT_ID`, `SORA_GOOGLE_CLIENT_SECRET` và `SORA_GOOGLE_REDIRECT_URI`. URL callback kết thúc bằng `/api/mobile/google/callback`, ví dụ `https://sora.example/api/mobile/google/callback`. Giữ dữ liệu phiên trong thư mục `data/` của dịch vụ, ngoài repo, và cấu hình proxy để bảo vệ dịch vụ Sora. [Cấu hình OAuth của Google](https://developers.google.com/identity/protocols/oauth2/web-server)
 - Kiểm thử máy chủ dùng phản hồi Google mô phỏng để xác minh PKCE, mã dùng một lần, phiên gắn đúng điện thoại, lọc nhạc trong Liked Songs và đăng xuất. APK Android đã qua luồng mở trình duyệt hệ thống, bấm Quay lại Sora, giữ phiên sau khi mở lại, mở playlist Google cùng playlist cục bộ PC, lọc nội dung Đã thích và đăng xuất trong Orca. Đã kiểm tra biên dịch phần trình duyệt xác thực iOS ARM64. Chưa có thông tin OAuth của dự án để xác nhận với tài khoản Google thật.
 
-### Đối chiếu Sora Mobile với Sora PC (`2026-12-12`)
+### Đối chiếu Sora Mobile với Sora PC (`2026-12-13`)
 
 | Hạng mục | Kết quả trên mobile |
 | --- | --- |
-| Home và Search | Đã kiểm tra trên Android trong Orca. Home cuộn ngang và dọc. Search giữ truy vấn và bộ lọc, có YouTube Music, YouTube chỉ nhạc và tìm trong Sora. Tab YouTube Music tìm được album, nghệ sĩ và playlist từ nguồn Sora PC. |
-| Phát trực tuyến, tải và Offline | Đã kiểm tra phát trong Now Playing bằng nguồn Sora PC và tải sang thư viện trong phiên đang mở. Tệp đã tải phát được khi ngắt mạng và mở lại app. |
-| Thư viện | Đã mở playlist, bài đã thích, album và nghệ sĩ từ PC trong Orca. Đã kiểm tra ghi vào playlist cục bộ khi PC cấp quyền, tải bài theo nhóm và nhập tệp nhạc để phát offline. Đăng nhập Google qua máy chủ có cấu hình OAuth đã được kiểm tra bằng dữ liệu mô phỏng. Chỉnh playlist YouTube Music và thích bài còn thiếu. |
-| Hàng đợi và lời bài hát | Hàng đợi, trộn bài, lặp và lưu phiên có kiểm thử Rust. Đã kiểm tra gợi ý từ PC khi phát một bài trong Search, cùng thao tác thêm và đổi thứ tự. Đã kiểm tra lời đồng bộ, tự cuộn và bấm để tua trên Android trong Orca. Dịch và chỉnh lời còn thiếu. |
+| Home và Search | Đã kiểm tra cuộn Home, chuyển nhanh các nguồn, giữ vị trí khi quay lại kết quả và lọc video YouTube thuộc Music trên Android. Tab YouTube Music lấy album, nghệ sĩ và playlist từ nguồn Sora PC. |
+| Phát trực tuyến, tải và Offline | Đã phát “Lovers Rock” trong trình phát Sora Android qua nguồn Sora PC, tải và thấy bài trong Đã tải khi app đang mở. Android phát lại được khi cả Wi-Fi lẫn dữ liệu đều tắt. iPhone Simulator đã tải và phát offline danh mục mẫu sau khi mở lại. Các kết quả YouTube chưa tải cần máy chủ Sora đang kết nối. |
+| Thư viện | Đã kiểm tra Hub ở 329 dp, kết nối PC, sửa playlist cục bộ, thích và bỏ thích với quyền PC, tải theo nhóm, nhập MP3/WAV và phát lại từ Nghe gần đây. Google OAuth và phản hồi YouTube Music đã được kiểm thử bằng dữ liệu mô phỏng. Chỉnh playlist của YouTube Music và kiểm thử tài khoản thật còn mở. |
+| Hàng đợi, lời và hẹn giờ | Đã kiểm tra lưu và đổi thứ tự hàng đợi, gợi ý từ PC, tự cuộn lời và tua bằng dòng lời. Hẹn giờ theo phút và hết bài đã qua kiểm thử Android, gồm hẹn một phút khi app ở nền. Dịch và chỉnh lời còn thiếu. |
 | Settings và hiệu ứng | Settings có 22 preset. Đã kiểm tra đổi theme, âm lượng, tốc độ và Offline. Ảnh nền cá nhân, EQ, crossfade, reverb, visualizer và tải trước theo Deck 2 còn thiếu. |
 | Điểm riêng của PC | Thống kê nghe, khay Windows, Discord RPC và self-updater của bản PC chưa có chức năng tương ứng trên mobile. |
-| Thiết bị và hiệu năng | Đã kiểm tra trên Android 15 x86-64 trong Orca, đo thời gian hiện kết quả đầu của Search và cuộn danh sách hàng trăm bài. Một lượt cuộn Search ghi nhận 51 khoảng khung hình, trung bình 22,9 ms và một khoảng 101 ms. Hiệu năng trên điện thoại thật và phát YouTube từ iPhone thật chưa được xác minh. |
+| Thiết bị và hiệu năng | Một lượt cuộn danh sách trên Android 15 trong Orca ghi nhận trung vị 16,7 ms và khoảng dài nhất 48 ms giữa 59 cặp khung hình. Gói iPhone ARM64 cần ký Apple để cài trên máy thật. Chưa đo hiệu năng trên điện thoại thật hoặc xác nhận phát nguồn YouTube trên iPhone thật. |
 
 ### Hiển thị sớm kết quả YouTube đã xác nhận là nhạc (`2026-12-12 14:02 (+07:00)`)
 
