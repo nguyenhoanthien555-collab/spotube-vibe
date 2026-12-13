@@ -9,7 +9,7 @@ use std::{
     fs::File,
     io,
     path::Path,
-    sync::LazyLock,
+    sync::{LazyLock, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use url::Url;
@@ -19,6 +19,9 @@ const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const YOUTUBE_API_BASE: &str = "https://www.googleapis.com/youtube/v3";
 const OAUTH_SCOPES: &str =
     "https://www.googleapis.com/auth/youtube https://www.googleapis.com/auth/userinfo.profile";
+pub const DEFAULT_ANDROID_CLIENT_ID: &str =
+    "254750877725-3ku2fs1uooku9o35cqbe7miiuf9bdh08.apps.googleusercontent.com";
+pub const FIREBASE_GOOGLE_SCOPES: &str = "openid email profile";
 const REDIRECT_PATH: &str = "/oauth2redirect";
 
 fn agent() -> &'static ureq::Agent {
@@ -41,6 +44,12 @@ pub struct OAuthConfig {
 impl OAuthConfig {
     pub fn from_env() -> Option<Self> {
         option_env!("SORA_GOOGLE_ANDROID_CLIENT_ID").and_then(Self::new)
+    }
+
+    pub fn firebase_default() -> Self {
+        Self::from_env().unwrap_or_else(|| Self {
+            client_id: DEFAULT_ANDROID_CLIENT_ID.to_owned(),
+        })
     }
 
     pub fn new(raw_client_id: &str) -> Option<Self> {
@@ -165,6 +174,283 @@ pub fn build_authorize_url(
         .append_pair("access_type", "offline")
         .append_pair("prompt", "consent");
     Ok(url)
+}
+
+pub fn build_firebase_google_authorize_url(
+    client_id: &str,
+    redirect_uri: &str,
+    state: &str,
+    code_challenge: &str,
+) -> Result<Url, String> {
+    let mut url = Url::parse(GOOGLE_AUTH_URL).map_err(|e| format!("URL OAuth không hợp lệ: {e}"))?;
+    url.query_pairs_mut()
+        .append_pair("client_id", client_id)
+        .append_pair("redirect_uri", redirect_uri)
+        .append_pair("response_type", "code")
+        .append_pair("scope", FIREBASE_GOOGLE_SCOPES)
+        .append_pair("code_challenge", code_challenge)
+        .append_pair("code_challenge_method", "S256")
+        .append_pair("state", state)
+        .append_pair("prompt", "select_account");
+    Ok(url)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GoogleIdTokens {
+    pub id_token: String,
+    pub access_token: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GoogleRedirectPayload {
+    pub client_id: String,
+    pub code: String,
+    pub code_verifier: String,
+    pub redirect_uri: String,
+}
+
+#[derive(Clone, Debug)]
+struct PendingOAuthFlow {
+    client_id: String,
+    redirect_scheme: String,
+    redirect_uri: String,
+    state: String,
+    code_verifier: String,
+}
+
+static PENDING_OAUTH: Mutex<Option<PendingOAuthFlow>> = Mutex::new(None);
+static OAUTH_EVENT: Mutex<Option<Result<GoogleRedirectPayload, String>>> = Mutex::new(None);
+static WAKE_HANDLER: Mutex<Option<fn()>> = Mutex::new(None);
+
+pub fn register_wake_handler(handler: fn()) {
+    if let Ok(mut guard) = WAKE_HANDLER.lock() {
+        *guard = Some(handler);
+    }
+}
+
+fn notify_wake() {
+    let handler = WAKE_HANDLER.lock().ok().and_then(|guard| *guard);
+    if let Some(wake) = handler {
+        wake();
+    }
+}
+
+pub fn start_chrome_google_login(client_id: &str) -> Result<(), String> {
+    let config = OAuthConfig::new(client_id)
+        .ok_or_else(|| "Google OAuth client_id không hợp lệ".to_owned())?;
+    let redirect_scheme = config
+        .redirect_scheme()
+        .ok_or_else(|| "Không tạo được redirect scheme Google OAuth".to_owned())?;
+    let redirect_uri = config
+        .redirect_uri()
+        .ok_or_else(|| "Không tạo được redirect URI Google OAuth".to_owned())?;
+
+    let code_verifier = generate_verifier();
+    let code_challenge = code_challenge_s256(&code_verifier);
+    let state = generate_state();
+    let auth_url = build_firebase_google_authorize_url(
+        &config.client_id,
+        &redirect_uri,
+        &state,
+        &code_challenge,
+    )?;
+
+    let _ = take_oauth_event();
+    if let Ok(mut guard) = PENDING_OAUTH.lock() {
+        *guard = Some(PendingOAuthFlow {
+            client_id: config.client_id,
+            redirect_scheme,
+            redirect_uri,
+            state,
+            code_verifier,
+        });
+    } else {
+        return Err("Không khởi tạo được trạng thái đăng nhập Google".into());
+    }
+
+    if let Err(err) = launch_chrome_oauth_url(auth_url.as_str()) {
+        if let Ok(mut guard) = PENDING_OAUTH.lock() {
+            guard.take();
+        }
+        return Err(err);
+    }
+    Ok(())
+}
+
+pub fn complete_pending_redirect(raw_url: &str) -> Result<GoogleRedirectPayload, String> {
+    let pending = PENDING_OAUTH
+        .lock()
+        .map_err(|_| "Trạng thái đăng nhập Google đang bận".to_owned())?
+        .take()
+        .ok_or_else(|| "Không có phiên đăng nhập Google đang chờ".to_owned())?;
+    let code = parse_redirect_callback(raw_url, &pending.redirect_scheme, &pending.state)?;
+    Ok(GoogleRedirectPayload {
+        client_id: pending.client_id,
+        code,
+        code_verifier: pending.code_verifier,
+        redirect_uri: pending.redirect_uri,
+    })
+}
+
+pub fn take_oauth_event() -> Option<Result<GoogleRedirectPayload, String>> {
+    OAUTH_EVENT.lock().ok()?.take()
+}
+
+pub fn exchange_code_for_google_tokens(
+    client_id: &str,
+    code: &str,
+    code_verifier: &str,
+    redirect_uri: &str,
+) -> Result<GoogleIdTokens, String> {
+    if client_id.trim().is_empty() || code.trim().is_empty() || code_verifier.trim().is_empty() {
+        return Err("Thiếu thông tin xác thực để đổi token Google".into());
+    }
+    let data: Value = agent()
+        .post(GOOGLE_TOKEN_URL)
+        .send_form([
+            ("client_id", client_id),
+            ("code", code),
+            ("code_verifier", code_verifier),
+            ("grant_type", "authorization_code"),
+            ("redirect_uri", redirect_uri),
+        ])
+        .map_err(|e| format!("Không đổi được token Google: {e}"))?
+        .body_mut()
+        .with_config()
+        .limit(512 * 1024)
+        .read_json()
+        .map_err(|e| format!("Phản hồi token Google không hợp lệ: {e}"))?;
+
+    let id_token = data["id_token"].as_str().unwrap_or("").trim().to_owned();
+    let access_token = data["access_token"].as_str().unwrap_or("").trim().to_owned();
+    if id_token.is_empty() && access_token.is_empty() {
+        return Err("Google không cấp id_token hoặc access_token".into());
+    }
+    Ok(GoogleIdTokens {
+        id_token,
+        access_token,
+    })
+}
+
+#[cfg(target_os = "android")]
+pub fn launch_chrome_oauth_url(auth_url: &str) -> Result<(), String> {
+    use jni::{
+        JavaVM,
+        objects::{JObject, JValue},
+    };
+
+    let context = ndk_context::android_context();
+    let vm = unsafe { JavaVM::from_raw(context.vm().cast()) }
+        .map_err(|e| format!("Không truy cập được Android JVM: {e}"))?;
+    let mut env = vm
+        .attach_current_thread()
+        .map_err(|e| format!("Không gắn được luồng JNI: {e}"))?;
+    let application = unsafe { JObject::from_raw(context.context().cast()) };
+    if application.is_null() {
+        return Err("Android Context không khả dụng".into());
+    }
+
+    let result = (|| -> jni::errors::Result<()> {
+        let intent = env.new_object("android/content/Intent", "()V", &[])?;
+        let package = env.new_string("app.soravibe.mobile")?;
+        let activity = env.new_string("app.soravibe.mobile.GoogleOAuthActivity")?;
+        env.call_method(
+            &intent,
+            "setClassName",
+            "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;",
+            &[JValue::Object(&package), JValue::Object(&activity)],
+        )?;
+        let extra_key = env.new_string("auth_url")?;
+        let extra_val = env.new_string(auth_url)?;
+        env.call_method(
+            &intent,
+            "putExtra",
+            "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;",
+            &[JValue::Object(&extra_key), JValue::Object(&extra_val)],
+        )?;
+        let flag = env
+            .get_static_field("android/content/Intent", "FLAG_ACTIVITY_NEW_TASK", "I")?
+            .i()?;
+        env.call_method(
+            &intent,
+            "addFlags",
+            "(I)Landroid/content/Intent;",
+            &[JValue::Int(flag)],
+        )?;
+        env.call_method(
+            &application,
+            "startActivity",
+            "(Landroid/content/Intent;)V",
+            &[JValue::Object(&intent)],
+        )?;
+        Ok(())
+    })();
+
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+        return Err("Không mở được màn hình đăng nhập Google trên Android".into());
+    }
+    result.map_err(|e| format!("Không mở được trình duyệt đăng nhập Google: {e}"))
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn launch_chrome_oauth_url(auth_url: &str) -> Result<(), String> {
+    let _ = auth_url;
+    Err("Đăng nhập Google qua Chrome chỉ hỗ trợ trên Android".into())
+}
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_soravibe_mobile_GoogleOAuthActivity_onOAuthRedirect(
+    mut env: jni::JNIEnv<'_>,
+    _class: jni::objects::JClass<'_>,
+    redirect_url: jni::objects::JString<'_>,
+) {
+    let raw_url = if redirect_url.is_null() {
+        Err("Google không trả về địa chỉ chuyển hướng".to_owned())
+    } else {
+        match env.get_string(&redirect_url) {
+            Ok(text) => Ok(String::from(text)),
+            Err(_) => {
+                if env.exception_check().unwrap_or(false) {
+                    let _ = env.exception_clear();
+                }
+                Err("Không đọc được địa chỉ chuyển hướng từ Google".to_owned())
+            }
+        }
+    };
+    let outcome = match raw_url {
+        Ok(url) => complete_pending_redirect(&url),
+        Err(err) => {
+            if let Ok(mut guard) = PENDING_OAUTH.lock() {
+                guard.take();
+            }
+            Err(err)
+        }
+    };
+    if let Ok(mut event) = OAUTH_EVENT.lock() {
+        *event = Some(outcome);
+    }
+    notify_wake();
+}
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_soravibe_mobile_GoogleOAuthActivity_onOAuthCancelled(
+    _env: jni::JNIEnv<'_>,
+    _class: jni::objects::JClass<'_>,
+) {
+    let had_pending = PENDING_OAUTH
+        .lock()
+        .ok()
+        .and_then(|mut guard| guard.take())
+        .is_some();
+    if had_pending {
+        if let Ok(mut event) = OAUTH_EVENT.lock() {
+            *event = Some(Err("Bạn đã hủy đăng nhập Google".to_owned()));
+        }
+        notify_wake();
+    }
 }
 
 pub fn parse_redirect_callback(
@@ -481,5 +767,78 @@ mod tests {
             "com.googleusercontent.apps.1234567890-abcdefg",
             "state123",
         ).is_err());
+    }
+
+    #[test]
+    fn firebase_default_uses_expected_scheme_and_scopes() {
+        let cfg = OAuthConfig::firebase_default();
+        assert_eq!(cfg.client_id, DEFAULT_ANDROID_CLIENT_ID);
+        assert_eq!(
+            cfg.redirect_scheme().as_deref(),
+            Some("com.googleusercontent.apps.254750877725-3ku2fs1uooku9o35cqbe7miiuf9bdh08")
+        );
+        assert_eq!(
+            cfg.redirect_uri().as_deref(),
+            Some("com.googleusercontent.apps.254750877725-3ku2fs1uooku9o35cqbe7miiuf9bdh08:/oauth2redirect")
+        );
+
+        let url = build_firebase_google_authorize_url(
+            &cfg.client_id,
+            cfg.redirect_uri().as_deref().unwrap(),
+            "state_firebase_1",
+            "challenge_firebase_1",
+        )
+        .unwrap();
+        let scope_param = url
+            .query_pairs()
+            .find_map(|(k, v)| (k == "scope").then(|| v.into_owned()));
+        assert_eq!(scope_param.as_deref(), Some(FIREBASE_GOOGLE_SCOPES));
+        assert_eq!(FIREBASE_GOOGLE_SCOPES, "openid email profile");
+        assert!(!url.as_str().contains("youtube"));
+    }
+
+    #[test]
+    fn pending_redirect_roundtrip_and_event_slot() {
+        let _ = take_oauth_event();
+        if let Ok(mut g) = PENDING_OAUTH.lock() {
+            g.take();
+        }
+        assert!(complete_pending_redirect(
+            "com.googleusercontent.apps.254750877725-3ku2fs1uooku9o35cqbe7miiuf9bdh08:/oauth2redirect?state=s&code=c"
+        )
+        .is_err());
+
+        let cfg = OAuthConfig::firebase_default();
+        let redirect_scheme = cfg.redirect_scheme().unwrap();
+        let redirect_uri = cfg.redirect_uri().unwrap();
+        if let Ok(mut g) = PENDING_OAUTH.lock() {
+            *g = Some(PendingOAuthFlow {
+                client_id: cfg.client_id.clone(),
+                redirect_scheme: redirect_scheme.clone(),
+                redirect_uri: redirect_uri.clone(),
+                state: "expected_state_42".into(),
+                code_verifier: "verifier_secret_42".into(),
+            });
+        }
+
+        let payload = complete_pending_redirect(&format!(
+            "{redirect_scheme}:/oauth2redirect?state=expected_state_42&code=4/0AuthCode42"
+        ))
+        .unwrap();
+        assert_eq!(
+            payload,
+            GoogleRedirectPayload {
+                client_id: cfg.client_id,
+                code: "4/0AuthCode42".into(),
+                code_verifier: "verifier_secret_42".into(),
+                redirect_uri,
+            }
+        );
+
+        if let Ok(mut ev) = OAUTH_EVENT.lock() {
+            *ev = Some(Ok(payload.clone()));
+        }
+        assert_eq!(take_oauth_event(), Some(Ok(payload)));
+        assert_eq!(take_oauth_event(), None);
     }
 }

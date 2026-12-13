@@ -25,7 +25,7 @@ impl Period {
     }
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Session {
     pub id: String,
     pub track: Track,
@@ -86,6 +86,15 @@ impl History {
             self.sessions.push(session);
             self.trim();
         }
+    }
+
+    pub fn sessions(&self) -> &[Session] {
+        &self.sessions
+    }
+
+    pub fn replace_sessions(&mut self, sessions: Vec<Session>) {
+        self.sessions = sessions;
+        self.trim();
     }
 
     fn trim(&mut self) {

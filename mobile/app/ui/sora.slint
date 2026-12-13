@@ -1,5 +1,6 @@
 import { Theme, AnimeThemeItem } from "theme.slint";
 import { Chip, IconButton, VisualizerBars } from "controls.slint";
+import { AccountPage } from "account.slint";
 import { SettingsPage } from "settings.slint";
 import { ListeningDay, ListeningPage, ListeningRow } from "stats.slint";
 export { ListeningDay, ListeningRow }
@@ -536,6 +537,17 @@ export component SoraWindow inherits Window {
     in-out property <string> desktop-url;
     in property <bool> desktop-connected;
     in property <string> desktop-status;
+    // Sora Cloud Account bindings
+    in property <bool> sora-signed-in;
+    in property <string> sora-display-name;
+    in property <string> sora-email;
+    in property <string> sora-provider;
+    in property <string> sora-initial;
+    in property <string> sora-sync-status;
+    in property <bool> sora-busy;
+    in property <bool> sora-google-busy;
+    in property <string> sora-notice;
+
     in property <bool> google-available;
     in property <bool> google-confirming;
     in property <bool> pc-authenticated;
@@ -563,11 +575,22 @@ export component SoraWindow inherits Window {
     out property <int> return-page: 0;
     in-out property <int> collection-return-page: 7;
     out property <int> settings-return-page: 0;
+    out property <int> account-return-page: 0;
     property <bool> settings-show-source;
     property <length> keyboard-overlap: max(0px,
         min(root.height, root.virtual-keyboard-position.y + root.virtual-keyboard-size.height)
         - max(0px, root.virtual-keyboard-position.y));
     property <bool> keyboard-open: root.keyboard-overlap > 0px && !blur.has-focus;
+
+    callback open-account();
+    callback sora-sign-in(string, string);
+    callback sora-sign-up(string, string, string);
+    callback sora-google-login();
+    callback sora-reset-password(string);
+    callback sora-sync-now();
+    callback sora-rename(string);
+    callback sora-logout();
+    callback sora-delete-account();
 
     callback connect(string);
     callback connect-desktop(string);
@@ -637,8 +660,13 @@ export component SoraWindow inherits Window {
     function open-detail(destination: int) {
         blur.focus();
         if destination == 3 {
-            root.settings-return-page = root.page;
+            if !(root.page == 14 && root.account-return-page == 3) {
+                root.settings-return-page = root.page;
+            }
             root.settings-show-source = false;
+        }
+        if destination == 14 && root.page != 14 {
+            root.account-return-page = root.page;
         }
         if destination == 5 && root.page != 3 && root.page != 5 && root.page != 12 {
             root.return-page = root.page;
@@ -724,7 +752,8 @@ export component SoraWindow inherits Window {
                 subtle: false;
                 enabled: root.page != 9 || !root.playlist-busy;
                 activated => {
-                    if root.page == 10 || root.page == 11 || root.page == 13 { root.navigate(6); }
+                    if root.page == 14 { root.navigate(root.account-return-page); }
+                    else if root.page == 10 || root.page == 11 || root.page == 13 { root.navigate(6); }
                     else if root.page == 12 { root.navigate(5); }
                     else if root.page == 9 { root.navigate(root.playlist-return-page); }
                     else if root.page == 8 {
@@ -774,6 +803,52 @@ export component SoraWindow inherits Window {
                 active: root.sleep-status != "";
                 activated => { root.navigate(12); }
             }
+            if root.page != 3 && root.page != 14: Rectangle {
+                width: 40px;
+                height: 42px;
+
+                accessible-role: button;
+                accessible-label: root.sora-signed-in
+                    ? "Tài khoản Sora · " + root.sora-display-name
+                    : "Tài khoản Sora";
+                accessible-action-default => { root.open-detail(14); root.open-account(); }
+
+                Rectangle {
+                    width: 36px;
+                    height: 36px;
+                    x: 2px;
+                    y: 3px;
+                    border-radius: 18px;
+                    border-width: root.sora-signed-in ? 1.5px : 1px;
+                    border-color: root.sora-signed-in ? Theme.current.accent : Theme.current.border;
+                    background: acct-tap.pressed ? Theme.current.active
+                        : root.sora-signed-in ? Theme.current.accent.with-alpha(0.18) : Theme.current.surface;
+
+                    if root.sora-signed-in: Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: root.sora-initial != "" ? root.sora-initial : "S";
+                        color: Theme.current.accent;
+                        font-size: 14px;
+                        font-weight: 800;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    if !root.sora-signed-in: Image {
+                        source: @image-url("icons/artists.svg");
+                        colorize: Theme.current.text;
+                        width: 17px;
+                        height: 17px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+                }
+                acct-tap := TouchArea {
+                    width: parent.width;
+                    height: parent.height;
+                    clicked => { root.open-detail(14); root.open-account(); }
+                }
+            }
             if root.page != 3: TransportAction {
                 icon: @image-url("icons/settings.svg");
                 description: "Cài đặt";
@@ -781,7 +856,7 @@ export component SoraWindow inherits Window {
             }
         }
 
-        if root.source-needed-title != "" && root.page != 3: Rectangle {
+        if root.source-needed-title != "" && root.page != 3 && root.page != 14: Rectangle {
             border-radius: 12px;
             border-width: 1px;
             border-color: Theme.current.border;
@@ -811,6 +886,13 @@ export component SoraWindow inherits Window {
             desktop-url <=> root.desktop-url;
             desktop-connected: root.desktop-connected;
             desktop-status: root.desktop-status;
+            sora-signed-in: root.sora-signed-in;
+            sora-display-name: root.sora-display-name;
+            sora-email: root.sora-email;
+            sora-provider: root.sora-provider;
+            sora-initial: root.sora-initial;
+            sora-sync-status: root.sora-sync-status;
+            sora-busy: root.sora-busy;
             google-available: root.google-available;
             google-confirming: root.google-confirming;
             google-code <=> root.google-code;
@@ -841,6 +923,7 @@ export component SoraWindow inherits Window {
             update-progress: root.update-progress;
             update-ready: root.update-ready;
 
+            open-account => { root.open-detail(14); root.open-account(); }
             connect(url) => { root.connect(url); }
             connect-desktop(url) => { root.connect-desktop(url); }
             refresh-account => { root.refresh-account(); }
@@ -866,6 +949,29 @@ export component SoraWindow inherits Window {
             check-updates => { root.check-updates(); }
             download-update => { root.download-update(); }
             install-update => { root.install-update(); }
+        }
+
+        // Account Screen (page == 14)
+        if root.page == 14: AccountPage {
+            vertical-stretch: 1;
+            sora-signed-in: root.sora-signed-in;
+            sora-display-name: root.sora-display-name;
+            sora-email: root.sora-email;
+            sora-provider: root.sora-provider;
+            sora-initial: root.sora-initial;
+            sora-sync-status: root.sora-sync-status;
+            sora-busy: root.sora-busy;
+            sora-google-busy: root.sora-google-busy;
+            sora-notice: root.sora-notice;
+
+            sora-sign-in(email, password) => { root.sora-sign-in(email, password); }
+            sora-sign-up(name, email, password) => { root.sora-sign-up(name, email, password); }
+            sora-google-login => { root.sora-google-login(); }
+            sora-reset-password(email) => { root.sora-reset-password(email); }
+            sora-sync-now => { root.sora-sync-now(); }
+            sora-rename(name) => { root.sora-rename(name); }
+            sora-logout => { root.sora-logout(); }
+            sora-delete-account => { root.sora-delete-account(); }
         }
 
         // Home Screen (page == 0)
@@ -1832,8 +1938,8 @@ export component SoraWindow inherits Window {
             }
         }
 
-        // Persistent Mini-Player Bar (hidden inside full-screen Now Playing)
-        if root.page != 5 && !root.keyboard-open: Rectangle {
+        // Persistent Mini-Player Bar (hidden inside full-screen Now Playing & Account)
+        if root.page != 5 && root.page != 14 && !root.keyboard-open: Rectangle {
             height: 76px;
             background: Theme.current.player;
             border-width: 1px;
@@ -1885,8 +1991,8 @@ export component SoraWindow inherits Window {
             }
         }
 
-        // Bottom Navigation Bar (hidden inside full-screen Now Playing)
-        if root.page != 5: HorizontalLayout {
+        // Bottom Navigation Bar (hidden inside full-screen Now Playing & Account)
+        if root.page != 5 && root.page != 14: HorizontalLayout {
             spacing: 2px;
             NavItem { label: "Home"; icon: @image-url("icons/home.svg"); active: root.page == 0; selected => { root.navigate(0); } }
             NavItem { label: "Search"; icon: @image-url("icons/search.svg"); active: root.page == 1 || (root.page == 8 && root.collection-return-page == 1); selected => { root.navigate(1); } }
@@ -1900,7 +2006,7 @@ export component SoraWindow inherits Window {
     if root.status != "" && !root.keyboard-open: Rectangle {
         x: shell.padding-left;
         width: root.width - shell.padding-left - shell.padding-right;
-        y: root.page == 5
+        y: root.page == 5 || root.page == 14
             ? max(root.safe-area-insets.top + 48px, root.height - root.safe-area-insets.bottom - 20px - self.height)
             : max(root.safe-area-insets.top + 48px, root.height - root.safe-area-insets.bottom - 148px - self.height);
         height: banner-text.preferred-height + 16px;

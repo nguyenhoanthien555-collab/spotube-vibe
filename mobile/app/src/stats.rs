@@ -2,7 +2,7 @@ use sora_mobile_core::{
     listening::{self, History, MIN_LISTENED_MS, Period, Session, Summary},
     queue::Track,
 };
-use std::{io, path::PathBuf, sync::mpsc, thread, time::Instant};
+use std::{collections::HashMap, io, path::PathBuf, sync::mpsc, thread, time::Instant};
 
 pub enum Update {
     Summary(i32, Summary),
@@ -14,6 +14,8 @@ enum Work {
     Save(Session),
     Summarise(i32),
     Clear(i32),
+    Snapshot(mpsc::Sender<Vec<Session>>),
+    MergeRemote(i32, Vec<Session>),
 }
 
 pub struct Recorder {
@@ -57,6 +59,37 @@ impl Recorder {
                                 }
                                 Err(error) => send(Update::Error(error.to_string())),
                             }
+                        }
+                        Work::Snapshot(reply) => {
+                            let _ = reply.send(history.sessions().to_vec());
+                        }
+                        Work::MergeRemote(period, remote_sessions) => {
+                            let mut by_id: HashMap<String, Session> = HashMap::new();
+                            for s in history.sessions().iter().cloned().chain(remote_sessions) {
+                                if s.track.id.is_empty() || s.milliseconds < MIN_LISTENED_MS {
+                                    continue;
+                                }
+                                match by_id.get_mut(&s.id) {
+                                    Some(existing) => {
+                                        if s.milliseconds > existing.milliseconds {
+                                            existing.milliseconds = s.milliseconds;
+                                        }
+                                        if s.timestamp > existing.timestamp {
+                                            existing.timestamp = s.timestamp;
+                                        }
+                                    }
+                                    None => {
+                                        by_id.insert(s.id.clone(), s);
+                                    }
+                                }
+                            }
+                            let mut merged: Vec<Session> = by_id.into_values().collect();
+                            merged.sort_by(|a, b| a.timestamp.cmp(&b.timestamp).then(a.id.cmp(&b.id)));
+                            history.replace_sessions(merged);
+                            if let Err(error) = history.save(&path) {
+                                send(Update::Error(error.to_string()));
+                            }
+                            send(Update::Summary(period, history.summary(Period::from_index(period), listening::now())));
                         }
                     }
                 }
@@ -118,6 +151,19 @@ impl Recorder {
     pub fn summary(&mut self, period: i32) -> bool {
         self.flush();
         self.jobs.send(Work::Summarise(period)).is_ok()
+    }
+
+    pub fn snapshot_sessions(&self) -> Vec<Session> {
+        let (tx, rx) = mpsc::channel();
+        if self.jobs.send(Work::Snapshot(tx)).is_err() {
+            return Vec::new();
+        }
+        rx.recv().unwrap_or_default()
+    }
+
+    pub fn merge_remote(&mut self, period: i32, sessions: Vec<Session>) -> bool {
+        self.flush();
+        self.jobs.send(Work::MergeRemote(period, sessions)).is_ok()
     }
 
     pub fn clear(&mut self, period: i32, playing: Option<Track>) -> bool {

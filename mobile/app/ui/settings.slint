@@ -109,6 +109,15 @@ export component SettingsPage inherits VerticalLayout {
     in-out property <string> desktop-url;
     in property <bool> desktop-connected;
     in property <string> desktop-status;
+    // Sora Cloud Account properties
+    in property <bool> sora-signed-in;
+    in property <string> sora-display-name;
+    in property <string> sora-email;
+    in property <string> sora-provider;
+    in property <string> sora-initial;
+    in property <string> sora-sync-status;
+    in property <bool> sora-busy;
+
     in property <bool> google-available;
     in property <bool> google-confirming;
     in property <bool> pc-authenticated;
@@ -144,10 +153,12 @@ export component SettingsPage inherits VerticalLayout {
     in property <bool> update-ready;
 
     // Progressive disclosure drawers
+    private property <bool> show-ytm-sync: false;
     private property <bool> show-eq-bands: false;
     private property <bool> show-advanced-audio: false;
     private property <bool> show-cookie-paste: false;
 
+    callback open-account();
     callback connect(string);
     callback connect-desktop(string);
     callback refresh-account();
@@ -193,81 +204,155 @@ export component SettingsPage inherits VerticalLayout {
             spacing: 12px;
             padding-bottom: 14px;
 
-            // Card 1: Standalone Google / YouTube Music Account
+            // Card 1: Sora Cloud Account + Optional YouTube Music Sync
             SettingCard {
-                heading: "Tài khoản YouTube Music";
-                if !root.google-name.is-empty: HorizontalLayout {
+                heading: "Tài khoản Sora Cloud";
+                if root.sora-signed-in: HorizontalLayout {
                     spacing: 10px;
-                    Rectangle {
-                        width: 36px;
-                        height: 36px;
-                        border-radius: 18px;
-                        background: Theme.current.ready.with-alpha(0.18);
-                        Image {
-                            source: @image-url("icons/artists.svg");
-                            colorize: Theme.current.ready;
-                            width: 18px;
-                            height: 18px;
-                            x: 9px;
-                            y: 9px;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 40px;
+                            height: 40px;
+                            border-radius: 20px;
+                            border-width: 1.5px;
+                            border-color: Theme.current.accent;
+                            background: Theme.current.accent.with-alpha(0.18);
+                            Text {
+                                width: parent.width;
+                                height: parent.height;
+                                text: root.sora-initial != "" ? root.sora-initial : "S";
+                                color: Theme.current.accent;
+                                font-size: 16px;
+                                font-weight: 800;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
                         }
                     }
                     VerticalLayout {
                         horizontal-stretch: 1;
                         alignment: center;
-                        Text { text: root.google-name; color: Theme.current.text; font-size: 14px; font-weight: 700; overflow: elide; }
-                        Text { text: "Đã đăng nhập · Đồng bộ Liked & Playlist"; color: Theme.current.secondary; font-size: 11px; overflow: elide; }
-                    }
-                }
-                if root.google-name.is-empty: SettingDescription {
-                    text: "Chọn tệp ytmusic_session.json (từ Sora PC) hoặc dán cookie từ music.youtube.com trên Chrome.";
-                }
-                if root.google-name.is-empty: HorizontalLayout {
-                    spacing: 8px;
-                    Chip {
-                        label: root.account-busy ? "Đang mở…" : "Chọn tệp phiên";
-                        accent-style: true;
-                        horizontal-stretch: 1;
-                        enabled: root.google-available && !root.account-busy && !root.offline;
-                        selected => { dismiss-keyboard.focus(); root.google-sign-in(); }
-                    }
-                    Chip {
-                        label: root.show-cookie-paste ? "Đóng ô dán" : "Dán cookie";
-                        horizontal-stretch: 1;
-                        enabled: !root.account-busy && !root.offline;
-                        selected => { root.show-cookie-paste = !root.show-cookie-paste; }
-                    }
-                }
-                if root.google-name.is-empty && root.show-cookie-paste: VerticalLayout {
-                    spacing: 8px;
-                    LineEdit {
-                        placeholder-text: "Dán cookie, cURL hoặc nội dung .json…";
-                        text <=> root.google-code;
-                        accepted => {
-                            dismiss-keyboard.focus();
-                            if root.google-code != "" { root.google-confirm(root.google-code); }
+                        spacing: 2px;
+                        Text {
+                            text: root.sora-display-name != "" ? root.sora-display-name : "Người dùng Sora";
+                            color: Theme.current.text;
+                            font-size: 14px;
+                            font-weight: 700;
+                            overflow: elide;
+                        }
+                        if root.sora-email != "": Text {
+                            text: root.sora-email;
+                            color: Theme.current.secondary;
+                            font-size: 11px;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: root.sora-sync-status != ""
+                                ? root.sora-sync-status
+                                : (root.sora-provider == "google" ? "Đã liên kết Google · Sora Cloud" : "Đã đăng nhập · Sora Cloud");
+                            color: Theme.current.ready;
+                            font-size: 11px;
+                            overflow: elide;
                         }
                     }
+                }
+                if !root.sora-signed-in: SettingDescription {
+                    text: "Chế độ Khách · Nhạc và playlist đang lưu trên máy. Đăng nhập để đồng bộ Sora Cloud qua nhiều thiết bị.";
+                }
+                HorizontalLayout {
                     Chip {
-                        label: "Xác nhận đăng nhập";
+                        label: "Đăng nhập / Quản lý tài khoản Sora";
                         accent-style: true;
-                        enabled: root.google-code != "" && !root.account-busy && !root.offline;
-                        selected => { dismiss-keyboard.focus(); root.google-confirm(root.google-code); }
+                        horizontal-stretch: 1;
+                        selected => { dismiss-keyboard.focus(); root.open-account(); }
                     }
                 }
-                if !root.google-name.is-empty: HorizontalLayout {
-                    spacing: 8px;
-                    Chip {
-                        label: root.account-busy ? "Đang đồng bộ…" : "Đồng bộ";
-                        horizontal-stretch: 1;
-                        enabled: !root.account-busy && !root.offline;
-                        selected => { root.refresh-account(); }
+
+                ExpandRow {
+                    label: "Đồng bộ YouTube Music (tùy chọn)";
+                    summary: !root.google-name.is-empty
+                        ? "Đã kết nối · " + root.google-name
+                        : "Chạm để nhập tệp phiên hoặc dán cookie";
+                    expanded: root.show-ytm-sync;
+                    toggled => { root.show-ytm-sync = !root.show-ytm-sync; }
+                }
+
+                if root.show-ytm-sync: VerticalLayout {
+                    spacing: 10px;
+                    if !root.google-name.is-empty: HorizontalLayout {
+                        spacing: 10px;
+                        Rectangle {
+                            width: 36px;
+                            height: 36px;
+                            border-radius: 18px;
+                            background: Theme.current.ready.with-alpha(0.18);
+                            Image {
+                                source: @image-url("icons/artists.svg");
+                                colorize: Theme.current.ready;
+                                width: 18px;
+                                height: 18px;
+                                x: 9px;
+                                y: 9px;
+                            }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            Text { text: root.google-name; color: Theme.current.text; font-size: 14px; font-weight: 700; overflow: elide; }
+                            Text { text: "Đã đăng nhập · Đồng bộ Liked & Playlist"; color: Theme.current.secondary; font-size: 11px; overflow: elide; }
+                        }
                     }
-                    Chip {
-                        label: "Đăng xuất";
-                        horizontal-stretch: 1;
-                        enabled: !root.account-busy && !root.offline;
-                        selected => { root.google-logout(); }
+                    if root.google-name.is-empty: SettingDescription {
+                        text: "Chọn tệp ytmusic_session.json (từ Sora PC) hoặc dán cookie từ music.youtube.com trên Chrome.";
+                    }
+                    if root.google-name.is-empty: HorizontalLayout {
+                        spacing: 8px;
+                        Chip {
+                            label: root.account-busy ? "Đang mở…" : "Chọn tệp phiên";
+                            accent-style: true;
+                            horizontal-stretch: 1;
+                            enabled: root.google-available && !root.account-busy && !root.offline;
+                            selected => { dismiss-keyboard.focus(); root.google-sign-in(); }
+                        }
+                        Chip {
+                            label: root.show-cookie-paste ? "Đóng ô dán" : "Dán cookie";
+                            horizontal-stretch: 1;
+                            enabled: !root.account-busy && !root.offline;
+                            selected => { root.show-cookie-paste = !root.show-cookie-paste; }
+                        }
+                    }
+                    if root.google-name.is-empty && root.show-cookie-paste: VerticalLayout {
+                        spacing: 8px;
+                        LineEdit {
+                            placeholder-text: "Dán cookie, cURL hoặc nội dung .json…";
+                            text <=> root.google-code;
+                            accepted => {
+                                dismiss-keyboard.focus();
+                                if root.google-code != "" { root.google-confirm(root.google-code); }
+                            }
+                        }
+                        Chip {
+                            label: "Xác nhận đăng nhập";
+                            accent-style: true;
+                            enabled: root.google-code != "" && !root.account-busy && !root.offline;
+                            selected => { dismiss-keyboard.focus(); root.google-confirm(root.google-code); }
+                        }
+                    }
+                    if !root.google-name.is-empty: HorizontalLayout {
+                        spacing: 8px;
+                        Chip {
+                            label: root.account-busy ? "Đang đồng bộ…" : "Đồng bộ";
+                            horizontal-stretch: 1;
+                            enabled: !root.account-busy && !root.offline;
+                            selected => { root.refresh-account(); }
+                        }
+                        Chip {
+                            label: "Đăng xuất";
+                            horizontal-stretch: 1;
+                            enabled: !root.account-busy && !root.offline;
+                            selected => { root.google-logout(); }
+                        }
                     }
                 }
                 if !root.account-notice.is-empty: SettingDescription { text: root.account-notice; }

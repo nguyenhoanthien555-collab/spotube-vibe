@@ -8,6 +8,7 @@ mod google_oauth;
 mod import_audio;
 mod lyrics;
 mod player;
+mod sora_cloud;
 mod stats;
 mod stream_proxy;
 mod stream_resolver;
@@ -26,7 +27,7 @@ use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 use sora_mobile_core::{
     downloads::{AudioFormat, DownloadedTrack, Downloads, PlaybackSource},
     library::{OnDeviceLibrary, SavedCollection},
-    listening::Summary as ListeningSummary,
+    listening::{History, Summary as ListeningSummary},
     lyrics::{Lyrics, TRANSLATION_LINE_LIMIT, TranslationMode},
     queue::{Next, Previous, Queue, QueueWriter, Repeat, Track},
     settings::{Settings, preset_bands},
@@ -108,6 +109,15 @@ struct State {
     google_generation: u64,
     ytm_session: Option<ytm_auth::YtmSession>,
     ytm_session_path: PathBuf,
+    sora_config: sora_cloud::SoraCloudConfig,
+    sora_session: Option<sora_cloud::SoraAccountSession>,
+    sora_session_path: PathBuf,
+    sora_last_synced: i64,
+    sora_local_dirty_at: Option<Instant>,
+    sora_local_updated_at: i64,
+    sora_sync_inflight: bool,
+    sora_generation: u64,
+    sora_suppress_dirty: bool,
     pending_external: Option<Track>,
     playlist_track: Option<Track>,
     playlist_create: Option<(String, String)>,
@@ -360,6 +370,11 @@ enum Event {
     Google(u64, AccountUpdate),
     YtmAccount(u64, Result<(String, String), String>),
     YtmRated(String, bool, Result<(), String>),
+    SoraAuthDone(u64, Result<sora_cloud::SoraAccountSession, String>, &'static str),
+    SoraResetSent(Result<(), String>),
+    SoraRenamed(u64, Result<sora_cloud::SoraAccountSession, String>),
+    SoraDeleted(u64, Result<(), String>),
+    SoraSynced(u64, Result<(sora_cloud::SoraAccountSession, sora_cloud::SyncResult), String>),
     Lyrics(u64, String, Result<Lyrics, String>),
     Translation(u64, u64, TranslationMode, Result<Vec<String>, String>),
     DownloadFinished(String, Result<(), String>),
@@ -412,11 +427,243 @@ fn sync_search_history_ui(ui: &SoraWindow, settings: &Settings) {
     ui.set_search_history(ModelRc::new(VecModel::from(items)));
 }
 
-fn save_library(ui: &SoraWindow, state: &State) {
+fn now_unix_i64() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+
+fn mark_sora_dirty(state: &mut State) {
+    if state.sora_suppress_dirty {
+        return;
+    }
+    state.sora_local_updated_at = now_unix_i64();
+    if state.sora_session.is_some() && !state.settings.offline {
+        state.sora_local_dirty_at = Some(Instant::now());
+    }
+}
+
+fn sync_sora_account_ui(ui: &SoraWindow, state: &State) {
+    if let Some(session) = &state.sora_session {
+        ui.set_sora_signed_in(true);
+        ui.set_sora_display_name(session.display_name.as_str().into());
+        ui.set_sora_email(session.email.as_str().into());
+        ui.set_sora_provider(session.provider.as_str().into());
+        ui.set_sora_initial(session.initial().into());
+        let status = if state.sora_sync_inflight {
+            "Đang đồng bộ Sora Cloud…".to_owned()
+        } else if state.sora_last_synced > 0 {
+            format!(
+                "Đã đồng bộ · {} bài thích · {} playlist",
+                state.library.liked.len(),
+                state.library.playlists.len()
+            )
+        } else {
+            format!(
+                "Sẵn sàng đồng bộ · {} bài thích · {} playlist",
+                state.library.liked.len(),
+                state.library.playlists.len()
+            )
+        };
+        ui.set_sora_sync_status(status.into());
+    } else {
+        ui.set_sora_signed_in(false);
+        ui.set_sora_display_name("".into());
+        ui.set_sora_email("".into());
+        ui.set_sora_provider("".into());
+        ui.set_sora_initial("S".into());
+        ui.set_sora_sync_status("".into());
+    }
+}
+
+fn store_sora_session(
+    ui: &SoraWindow,
+    state: &mut State,
+    session: Option<sora_cloud::SoraAccountSession>,
+) {
+    if let Err(err) = sora_cloud::SoraAccountSession::save(&state.sora_session_path, session.as_ref()) {
+        ui.set_sora_notice(format!("Không lưu được phiên tài khoản Sora: {err}").into());
+    }
+    state.sora_session = session;
+    sync_sora_account_ui(ui, state);
+}
+
+fn trigger_sora_sync(
+    ui: &SoraWindow,
+    state: &mut State,
+    events: &mpsc::Sender<Event>,
+) {
+    if state.sora_sync_inflight || state.settings.offline {
+        return;
+    }
+    let Some(mut session) = state.sora_session.clone() else {
+        return;
+    };
+    state.sora_sync_inflight = true;
+    state.sora_local_dirty_at = None;
+    sync_sora_account_ui(ui, state);
+
+    let cfg = state.sora_config.clone();
+    let generation = state.sora_generation;
+    let mut local_library = state.library.clone();
+    let mut local_recent = state.queue.recent().to_vec();
+    let sessions = state
+        .recorder
+        .as_ref()
+        .map(|r| r.snapshot_sessions())
+        .unwrap_or_default();
+    let mut local_history = History::default();
+    local_history.replace_sessions(sessions);
+    let mut local_settings = state.settings.clone();
+    let mut local_endless = state.queue.endless_playback();
+    let local_updated_at = state.sora_local_updated_at;
+    let events = events.clone();
+
+    std::thread::Builder::new()
+        .name("sora-cloud-sync".into())
+        .spawn(move || {
+            let res = sora_cloud::sync_account_data(
+                &cfg,
+                &mut session,
+                &mut local_library,
+                &mut local_recent,
+                &mut local_history,
+                &mut local_settings,
+                &mut local_endless,
+                local_updated_at,
+            )
+            .map(|sync_res| (session, sync_res));
+            let _ = events.send(Event::SoraSynced(generation, res));
+        })
+        .ok();
+}
+
+fn process_google_oauth_event(
+    ui: &SoraWindow,
+    state: &mut State,
+    events: &mpsc::Sender<Event>,
+) {
+    let Some(event) = google_oauth::take_oauth_event() else {
+        return;
+    };
+    match event {
+        Ok(payload) => {
+            state.sora_generation += 1;
+            let generation = state.sora_generation;
+            let cfg = state.sora_config.clone();
+            let events = events.clone();
+            ui.set_sora_google_busy(true);
+            ui.set_sora_notice("Đang xác thực tài khoản Google với Sora Cloud…".into());
+            std::thread::Builder::new()
+                .name("sora-google-idp".into())
+                .spawn(move || {
+                    let res = google_oauth::exchange_code_for_google_tokens(
+                        &payload.client_id,
+                        &payload.code,
+                        &payload.code_verifier,
+                        &payload.redirect_uri,
+                    )
+                    .and_then(|tokens| {
+                        let id_tok = (!tokens.id_token.is_empty()).then_some(tokens.id_token.as_str());
+                        let acc_tok = (!tokens.access_token.is_empty()).then_some(tokens.access_token.as_str());
+                        sora_cloud::sign_in_google_tokens(&cfg, id_tok, acc_tok)
+                    });
+                    let _ = events.send(Event::SoraAuthDone(generation, res, "google"));
+                })
+                .ok();
+        }
+        Err(err) => {
+            ui.set_sora_google_busy(false);
+            ui.set_sora_notice(err.into());
+        }
+    }
+}
+
+fn apply_remote_sync(
+    ui: &SoraWindow,
+    state: &mut State,
+    result: sora_cloud::SyncResult,
+    controls: &mpsc::Sender<Command>,
+    events: &mpsc::Sender<Event>,
+) {
+    state.library.liked = result.library.liked;
+    state.library.playlists = result.library.playlists;
+    state.library.saved_albums = result.library.saved_albums;
+    state.library.saved_artists = result.library.saved_artists;
     if let Err(error) = state.library.save(&state.library_path) {
         ui.set_status(format!("Không lưu được thư viện: {error}").into());
     }
     sync_hub_counts(ui, state);
+
+    let endless_changed = state.queue.endless_playback() != result.settings.endless;
+    state.queue.replace_recent(result.history.recent);
+    state.queue.set_endless_playback(result.settings.endless);
+    update_recent_rows(state);
+    if endless_changed {
+        render_queue(ui, state);
+    }
+    persist_queue(ui, state);
+
+    if let Some(recorder) = &mut state.recorder {
+        recorder.merge_remote(ui.get_listening_period(), result.history.sessions);
+    }
+
+    state.sora_suppress_dirty = true;
+    state.settings.theme = result.settings.theme.clone();
+    let theme = ui.global::<Theme>();
+    if let Some(preset) = theme
+        .get_presets()
+        .iter()
+        .find(|preset| preset.id.as_str() == state.settings.theme)
+    {
+        theme.set_selected(preset.index);
+    }
+    state.settings.eq_preset = result.settings.eq_preset;
+    state.settings.eq_bands = result.settings.eq_bands;
+    state.settings.bass_boost = result.settings.bass_boost;
+    state.settings.reverb = result.settings.reverb;
+    state.settings.crossfade_sec = result.settings.crossfade_sec;
+    state.settings.normalize = result.settings.normalize;
+    state.settings.visualizer_mode = result.settings.visualizer_mode;
+    sync_dsp_ui(ui, &state.settings);
+    let _ = controls.send(Command::SetDsp(state.dsp_config()));
+
+    if state.settings.anime_wallpaper != result.settings.anime_wallpaper {
+        apply_anime_wallpaper(ui, state, &result.settings.anime_wallpaper);
+    }
+
+    state.settings.speed = result.settings.speed;
+    ui.set_speed(i32::from(state.settings.speed));
+    let _ = controls.send(Command::SetSpeed(f32::from(state.settings.speed) / 100.0));
+
+    if state.settings.lyrics_translation != result.settings.lyrics_translation {
+        state.settings.lyrics_translation = result.settings.lyrics_translation;
+        state.translation_attempt = None;
+        ui.set_lyric_language(state.settings.lyrics_translation.index());
+        render_translation(ui, state);
+    }
+
+    state.settings.search_history = result.settings.search_history;
+    sync_search_history_ui(ui, &state.settings);
+    save_settings(ui, state);
+    state.sora_suppress_dirty = false;
+
+    state.sora_last_synced = result.synced_at_unix;
+    ui.set_playing_liked(state.queue.current().is_some_and(|t| state.library.is_liked(&t.id)));
+    if matches!(ui.get_page(), 7 | 8) {
+        fetch_library(ui, state, events);
+    }
+    sync_sora_account_ui(ui, state);
+}
+
+fn save_library(ui: &SoraWindow, state: &mut State) {
+    if let Err(error) = state.library.save(&state.library_path) {
+        ui.set_status(format!("Không lưu được thư viện: {error}").into());
+    }
+    sync_hub_counts(ui, state);
+    mark_sora_dirty(state);
+    sync_sora_account_ui(ui, state);
 }
 
 fn refresh_account(ui: &SoraWindow, state: &mut State, sender: &mpsc::Sender<Event>) {
@@ -555,10 +802,11 @@ fn update_recent_rows(state: &State) {
     );
 }
 
-fn save_settings(ui: &SoraWindow, state: &State) {
+fn save_settings(ui: &SoraWindow, state: &mut State) {
     if let Err(error) = state.settings.save(&state.settings_path) {
         ui.set_status(format!("Không lưu được cài đặt: {error}").into());
     }
+    mark_sora_dirty(state);
 }
 
 fn filter_catalog(state: &mut State, query: &str) {
@@ -1605,6 +1853,8 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let ytm_session_path = data_directory.join("ytm_session.json");
     let ytm_session = ytm_auth::YtmSession::read(&ytm_session_path).unwrap_or_default();
     ytm_auth::set_active(ytm_session.clone());
+    let sora_session_path = data_directory.join("sora_account.json");
+    let sora_session = sora_cloud::SoraAccountSession::read(&sora_session_path).ok().flatten();
     let settings = Settings::read(&settings_path).unwrap_or_else(|error| {
         ui.set_status(format!("Không đọc được cài đặt: {error}").into());
         Settings::default()
@@ -1683,6 +1933,8 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         google_path,
         ytm_session: ytm_auth::active(),
         ytm_session_path,
+        sora_session,
+        sora_session_path,
         cover_pool: Some(cover_pool),
         cover_tx: Some(cover_tx),
         cover_rx: Some(cover_rx),
@@ -1724,13 +1976,16 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         ui.set_library_tracks(ModelRc::from(state.library_rows.clone()));
         ui.set_library_collections(ModelRc::from(state.collection_rows.clone()));
         sync_hub_counts(&ui, &state);
+        sync_sora_account_ui(&ui, &state);
         if state.settings.offline {
             filter_catalog(&mut state, "");
         }
         update_recent_rows(&state);
         let saved_anime = state.settings.anime_wallpaper.clone();
         if !saved_anime.is_empty() {
+            state.sora_suppress_dirty = true;
             apply_anime_wallpaper(&ui, &mut state, &saved_anime);
+            state.sora_suppress_dirty = false;
         }
         // Preload initial built-in artwork covers
         let urls: Vec<_> = state.home().iter().take(8).map(|s| s.track.thumbnail.clone()).collect();
@@ -1797,7 +2052,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 let mut state = state.borrow_mut();
                 state.settings.theme = preset.id.to_string();
                 apply_anime_wallpaper(&ui, &mut state, "");
-                save_settings(&ui, &state);
+                save_settings(&ui, &mut state);
             }
         });
     }
@@ -1829,7 +2084,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 state.settings.eq_bands = bands;
                 let _ = controls.send(Command::SetDsp(state.dsp_config()));
                 sync_dsp_ui(&ui, &state.settings);
-                save_settings(&ui, &state);
+                save_settings(&ui, &mut state);
             }
         });
     }
@@ -1847,7 +2102,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             state.settings.eq_preset = "custom".into();
             let _ = controls.send(Command::SetDsp(state.dsp_config()));
             sync_dsp_ui(&ui, &state.settings);
-            save_settings(&ui, &state);
+            save_settings(&ui, &mut state);
         });
     }
     {
@@ -1858,7 +2113,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             state.settings.bass_boost = val.clamp(0, 100) as u8;
             let _ = controls.send(Command::SetDsp(state.dsp_config()));
             sync_dsp_ui(&ui, &state.settings);
-            save_settings(&ui, &state);
+            save_settings(&ui, &mut state);
         });
     }
     {
@@ -1869,7 +2124,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             state.settings.reverb = val.clamp(0, 100) as u8;
             let _ = controls.send(Command::SetDsp(state.dsp_config()));
             sync_dsp_ui(&ui, &state.settings);
-            save_settings(&ui, &state);
+            save_settings(&ui, &mut state);
         });
     }
     {
@@ -1880,7 +2135,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             state.settings.crossfade_sec = val.clamp(0, 12) as u8;
             let _ = controls.send(Command::SetDsp(state.dsp_config()));
             sync_dsp_ui(&ui, &state.settings);
-            save_settings(&ui, &state);
+            save_settings(&ui, &mut state);
         });
     }
     {
@@ -1891,7 +2146,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             state.settings.normalize = !state.settings.normalize;
             let _ = controls.send(Command::SetDsp(state.dsp_config()));
             sync_dsp_ui(&ui, &state.settings);
-            save_settings(&ui, &state);
+            save_settings(&ui, &mut state);
         });
     }
     {
@@ -1906,7 +2161,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             };
             state.settings.visualizer_mode = clean.into();
             sync_dsp_ui(&ui, &state.settings);
-            save_settings(&ui, &state);
+            save_settings(&ui, &mut state);
         });
     }
 
@@ -1993,7 +2248,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         let (state, weak) = (state.clone(), ui.as_weak());
         ui.on_commit_volume(move || {
             if let Some(ui) = weak.upgrade() {
-                save_settings(&ui, &state.borrow());
+                save_settings(&ui, &mut state.borrow_mut());
             }
         });
     }
@@ -2008,7 +2263,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             state.settings.speed = value as u16;
             ui.set_speed(value);
             let _ = controls.send(Command::SetSpeed(f32::from(state.settings.speed) / 100.0));
-            save_settings(&ui, &state);
+            save_settings(&ui, &mut state);
         });
     }
     {
@@ -2067,7 +2322,13 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 }
                 .into(),
             );
-            save_settings(&ui, &state);
+            save_settings(&ui, &mut state);
+            if !state.settings.offline
+                && state.sora_session.is_some()
+                && (state.sora_last_synced == 0 || state.sora_local_dirty_at.is_some())
+            {
+                trigger_sora_sync(&ui, &mut state, &events);
+            }
             if matches!(ui.get_settings_return_page(), 7 | 8) {
                 fetch_library(&ui, &mut state, &events);
             }
@@ -2102,6 +2363,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             let mut state = state.borrow_mut();
             let enabled = !state.queue.endless_playback();
             state.queue.set_endless_playback(enabled);
+            mark_sora_dirty(&mut state);
             save_queue(&weak.unwrap(), &state);
         });
     }
@@ -2198,7 +2460,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 _ => return,
             };
             ui.set_library_saved(saved);
-            save_library(&ui, &state);
+            save_library(&ui, &mut state);
             ui.set_status(if saved { "Đã lưu vào Thư viện" } else { "Đã bỏ lưu" }.into());
         });
     }
@@ -2245,7 +2507,9 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             let Some(ui) = weak.upgrade() else { return };
             let mut state = state.borrow_mut();
             let playing = state.loaded.then(|| state.queue.current().cloned()).flatten();
-            if !state.recorder.as_mut().is_some_and(|recorder| recorder.clear(ui.get_listening_period(), playing)) {
+            if state.recorder.as_mut().is_some_and(|recorder| recorder.clear(ui.get_listening_period(), playing)) {
+                mark_sora_dirty(&mut state);
+            } else {
                 ui.set_status("Không xóa được thống kê nghe nhạc".into());
             }
         });
@@ -2552,6 +2816,224 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    // Sora Cloud Account & Sync (Firebase Auth + Firestore)
+    {
+        let (state, weak) = (state.clone(), ui.as_weak());
+        ui.on_open_account(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            ui.set_sora_notice("".into());
+            sync_sora_account_ui(&ui, &state.borrow());
+        });
+    }
+    {
+        let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
+        ui.on_sora_sign_in(move |email, password| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut state = state.borrow_mut();
+            if state.settings.offline {
+                ui.set_sora_notice("Đang bật Offline · hãy tắt để đăng nhập.".into());
+                return;
+            }
+            if ui.get_sora_busy() || ui.get_sora_google_busy() {
+                return;
+            }
+            let email = email.trim().to_owned();
+            let password = password.to_string();
+            if email.is_empty() || password.is_empty() {
+                ui.set_sora_notice("Vui lòng nhập đầy đủ email và mật khẩu.".into());
+                return;
+            }
+            state.sora_generation += 1;
+            let generation = state.sora_generation;
+            let cfg = state.sora_config.clone();
+            let events = events.clone();
+            ui.set_sora_busy(true);
+            ui.set_sora_notice("Đang đăng nhập Sora Cloud…".into());
+            std::thread::Builder::new()
+                .name("sora-sign-in".into())
+                .spawn(move || {
+                    let res = sora_cloud::sign_in_email(&cfg, &email, &password);
+                    let _ = events.send(Event::SoraAuthDone(generation, res, "signin"));
+                })
+                .ok();
+        });
+    }
+    {
+        let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
+        ui.on_sora_sign_up(move |name, email, password| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut state = state.borrow_mut();
+            if state.settings.offline {
+                ui.set_sora_notice("Đang bật Offline · hãy tắt để đăng ký.".into());
+                return;
+            }
+            if ui.get_sora_busy() || ui.get_sora_google_busy() {
+                return;
+            }
+            let name = name.trim().to_owned();
+            let email = email.trim().to_owned();
+            let password = password.to_string();
+            if email.is_empty() || password.is_empty() {
+                ui.set_sora_notice("Vui lòng nhập đầy đủ email và mật khẩu.".into());
+                return;
+            }
+            state.sora_generation += 1;
+            let generation = state.sora_generation;
+            let cfg = state.sora_config.clone();
+            let events = events.clone();
+            ui.set_sora_busy(true);
+            ui.set_sora_notice("Đang tạo tài khoản Sora Cloud…".into());
+            std::thread::Builder::new()
+                .name("sora-sign-up".into())
+                .spawn(move || {
+                    let res = sora_cloud::sign_up_email(&cfg, &email, &password, &name);
+                    let _ = events.send(Event::SoraAuthDone(generation, res, "signup"));
+                })
+                .ok();
+        });
+    }
+    {
+        let (state, weak) = (state.clone(), ui.as_weak());
+        ui.on_sora_google_login(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let state = state.borrow();
+            if state.settings.offline {
+                ui.set_sora_notice("Đang bật Offline · hãy tắt để đăng nhập Google.".into());
+                return;
+            }
+            if ui.get_sora_busy() || ui.get_sora_google_busy() {
+                return;
+            }
+            ui.set_sora_google_busy(true);
+            ui.set_sora_notice("Đang mở Chrome để đăng nhập Google…".into());
+            if let Err(err) = google_oauth::start_chrome_google_login(&state.sora_config.android_oauth_client_id) {
+                ui.set_sora_google_busy(false);
+                ui.set_sora_notice(err.into());
+            }
+        });
+    }
+    {
+        let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
+        ui.on_sora_reset_password(move |email| {
+            let Some(ui) = weak.upgrade() else { return };
+            let state = state.borrow();
+            if state.settings.offline {
+                ui.set_sora_notice("Đang bật Offline · không thể gửi email khôi phục.".into());
+                return;
+            }
+            if ui.get_sora_busy() || ui.get_sora_google_busy() {
+                return;
+            }
+            let email = email.trim().to_owned();
+            if email.is_empty() {
+                ui.set_sora_notice("Nhập email của bạn vào ô Email rồi bấm Quên mật khẩu.".into());
+                return;
+            }
+            let cfg = state.sora_config.clone();
+            let events = events.clone();
+            ui.set_sora_busy(true);
+            ui.set_sora_notice("Đang gửi email đặt lại mật khẩu…".into());
+            std::thread::Builder::new()
+                .name("sora-reset-pw".into())
+                .spawn(move || {
+                    let res = sora_cloud::send_password_reset(&cfg, &email);
+                    let _ = events.send(Event::SoraResetSent(res));
+                })
+                .ok();
+        });
+    }
+    {
+        let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
+        ui.on_sora_sync_now(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut state = state.borrow_mut();
+            if state.settings.offline {
+                ui.set_sora_notice("Đang bật Offline · hãy tắt để đồng bộ.".into());
+                return;
+            }
+            ui.set_sora_notice("".into());
+            trigger_sora_sync(&ui, &mut state, &events);
+        });
+    }
+    {
+        let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
+        ui.on_sora_rename(move |name| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut state = state.borrow_mut();
+            if state.settings.offline {
+                ui.set_sora_notice("Đang bật Offline · không thể đổi tên.".into());
+                return;
+            }
+            if ui.get_sora_busy() || ui.get_sora_google_busy() {
+                return;
+            }
+            let Some(mut session) = state.sora_session.clone() else { return };
+            let name = name.trim().to_owned();
+            if name.is_empty() {
+                ui.set_sora_notice("Vui lòng nhập tên hiển thị mới.".into());
+                return;
+            }
+            state.sora_generation += 1;
+            let generation = state.sora_generation;
+            let cfg = state.sora_config.clone();
+            let events = events.clone();
+            ui.set_sora_busy(true);
+            ui.set_sora_notice("Đang cập nhật tên hiển thị…".into());
+            std::thread::Builder::new()
+                .name("sora-rename".into())
+                .spawn(move || {
+                    let res = sora_cloud::update_display_name(&cfg, &mut session, &name)
+                        .map(|()| session);
+                    let _ = events.send(Event::SoraRenamed(generation, res));
+                })
+                .ok();
+        });
+    }
+    {
+        let (state, weak) = (state.clone(), ui.as_weak());
+        ui.on_sora_logout(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut state = state.borrow_mut();
+            state.sora_generation += 1;
+            state.sora_sync_inflight = false;
+            state.sora_last_synced = 0;
+            state.sora_local_dirty_at = None;
+            store_sora_session(&ui, &mut state, None);
+            ui.set_sora_busy(false);
+            ui.set_sora_google_busy(false);
+            ui.set_sora_notice("".into());
+            ui.set_status("Đã đăng xuất tài khoản Sora · Nhạc đã tải vẫn được giữ nguyên".into());
+        });
+    }
+    {
+        let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
+        ui.on_sora_delete_account(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut state = state.borrow_mut();
+            if state.settings.offline {
+                ui.set_sora_notice("Đang bật Offline · không thể xóa tài khoản.".into());
+                return;
+            }
+            if ui.get_sora_busy() || ui.get_sora_google_busy() {
+                return;
+            }
+            let Some(session) = state.sora_session.clone() else { return };
+            state.sora_generation += 1;
+            let generation = state.sora_generation;
+            let cfg = state.sora_config.clone();
+            let events = events.clone();
+            ui.set_sora_busy(true);
+            ui.set_sora_notice("Đang xóa vĩnh viễn tài khoản Sora…".into());
+            std::thread::Builder::new()
+                .name("sora-delete-acct".into())
+                .spawn(move || {
+                    let res = sora_cloud::delete_account(&cfg, &session);
+                    let _ = events.send(Event::SoraDeleted(generation, res));
+                })
+                .ok();
+        });
+    }
+
     // Play Catalog / Search Result
     {
         let (state, ui, downloads, controls, events) = (
@@ -2580,7 +3062,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 let q = ui.get_query().to_string();
                 if state.settings.push_search_history(&q) {
                     sync_search_history_ui(&ui, &state.settings);
-                    save_settings(&ui, &state);
+                    save_settings(&ui, &mut state);
                 }
                 let seed = song.track;
                 state.pending_external = None;
@@ -2639,7 +3121,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             let q = ui.get_query().to_string();
             if state.settings.push_search_history(&q) {
                 sync_search_history_ui(&ui, &state.settings);
-                save_settings(&ui, &state);
+                save_settings(&ui, &mut state);
             }
             ui.set_library_title(item.title.as_str().into());
             state.library_kind = Some(kind);
@@ -2795,7 +3277,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     _ => false,
                 };
                 if ok {
-                    save_library(&ui, &state);
+                    save_library(&ui, &mut state);
                     if action == 2 {
                         ui.set_library_title(value.into());
                     }
@@ -2881,7 +3363,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             // Always update on-device Liked Songs immediately!
             let liked = state.library.toggle_like(track.clone());
             ui.set_playing_liked(liked);
-            save_library(&ui, &state);
+            save_library(&ui, &mut state);
 
             if !state.settings.offline
                 && ytm_auth::is_authenticated()
@@ -2966,6 +3448,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             state.queue.clear_recent();
             update_recent_rows(&state);
             persist_queue(&ui, &state);
+            mark_sora_dirty(&mut state);
             ui.set_status("Đã xóa lịch sử nghe gần đây".into());
         });
     }
@@ -3172,7 +3655,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 state.translation_attempt = None;
                 ui.set_lyric_language(mode.index());
                 render_translation(&ui, &state);
-                save_settings(&ui, &state);
+                save_settings(&ui, &mut state);
                 request_translation(&ui, &mut state, &events);
             }
         });
@@ -3300,6 +3783,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 if player::take_java_wake() && state.loaded {
                     let _ = wake_ctrl.send(Command::Inspect);
                 }
+                process_google_oauth_event(&ui, &mut state, &wake_ev);
                 drain_playback_state(&ui, &mut state, &wake_playback, &wake_dl, &wake_ctrl, &wake_ev);
             }));
         });
@@ -3312,6 +3796,15 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 });
             });
         }));
+        google_oauth::register_wake_handler(|| {
+            let _ = slint::invoke_from_event_loop(|| {
+                UI_PLAYBACK_WAKE.with(|slot| {
+                    if let Some(cb) = slot.borrow().as_ref().cloned() {
+                        cb();
+                    }
+                });
+            });
+        });
     }
 
     // Main reactive UI loop (90ms) — zero idle Model churn, targeted cover patching, Now-Playing-only visualizer
@@ -3323,6 +3816,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         let Some(ui) = weak.upgrade() else { return };
         if let Some(login) = ytm_auth::take_login_return() {
             let mut state = event_state.borrow_mut();
+        process_google_oauth_event(&ui, &mut state, &bg_events);
             match login {
                 ytm_auth::LoginReturn::Cookies(cookies) => {
                     let session = ytm_auth::YtmSession {
@@ -3366,6 +3860,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         }
 
         let mut state = event_state.borrow_mut();
+        process_google_oauth_event(&ui, &mut state, &bg_events);
 
         // Advance visualizer phase ONLY while viewing Now Playing (page == 5) and actively playing
         if state.playing_active && ui.get_page() == 5 && state.settings.visualizer_mode != "off" {
@@ -3618,7 +4113,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                                 .to_owned();
                             ui.set_desktop_url(state.settings.desktop_url.as_str().into());
                             ui.set_desktop_connected(state.desktop.is_some());
-                            save_settings(&ui, &state);
+                            save_settings(&ui, &mut state);
                             catalog_changed = true;
                             let weak = ui.as_weak();
                             slint::invoke_from_event_loop(move || {
@@ -4071,6 +4566,101 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
                 }
+                Event::SoraAuthDone(generation, result, kind)
+                    if generation == state.sora_generation =>
+                {
+                    ui.set_sora_busy(false);
+                    ui.set_sora_google_busy(false);
+                    match result {
+                        Ok(session) => {
+                            store_sora_session(&ui, &mut state, Some(session));
+                            state.sora_last_synced = 0;
+                            let notice = match kind {
+                                "signup" => "Tạo tài khoản Sora thành công! Đang đồng bộ…",
+                                "google" => "Đăng nhập Google thành công! Đang đồng bộ…",
+                                _ => "Đăng nhập thành công! Đang đồng bộ…",
+                            };
+                            ui.set_sora_notice(notice.into());
+                            trigger_sora_sync(&ui, &mut state, &bg_events);
+                        }
+                        Err(err) => {
+                            ui.set_sora_notice(err.into());
+                        }
+                    }
+                }
+                Event::SoraAuthDone(..) => {}
+                Event::SoraResetSent(result) => {
+                    ui.set_sora_busy(false);
+                    match result {
+                        Ok(()) => ui.set_sora_notice(
+                            "Đã gửi email đặt lại mật khẩu. Hãy kiểm tra hộp thư (kể cả Spam)."
+                                .into(),
+                        ),
+                        Err(err) => ui.set_sora_notice(err.into()),
+                    }
+                }
+                Event::SoraRenamed(generation, result)
+                    if generation == state.sora_generation =>
+                {
+                    ui.set_sora_busy(false);
+                    match result {
+                        Ok(session) => {
+                            store_sora_session(&ui, &mut state, Some(session));
+                            ui.set_sora_notice("Đã cập nhật tên hiển thị.".into());
+                        }
+                        Err(err) => ui.set_sora_notice(err.into()),
+                    }
+                }
+                Event::SoraRenamed(..) => {}
+                Event::SoraDeleted(generation, result)
+                    if generation == state.sora_generation =>
+                {
+                    ui.set_sora_busy(false);
+                    ui.set_sora_google_busy(false);
+                    match result {
+                        Ok(()) => {
+                            state.sora_sync_inflight = false;
+                            state.sora_last_synced = 0;
+                            state.sora_local_dirty_at = None;
+                            store_sora_session(&ui, &mut state, None);
+                            ui.set_sora_notice(
+                                "Đã xóa vĩnh viễn tài khoản Sora. Nhạc đã tải vẫn được giữ trên máy."
+                                    .into(),
+                            );
+                            ui.set_status("Đã xóa tài khoản Sora".into());
+                        }
+                        Err(err) => ui.set_sora_notice(err.into()),
+                    }
+                }
+                Event::SoraDeleted(..) => {}
+                Event::SoraSynced(generation, result)
+                    if generation == state.sora_generation =>
+                {
+                    state.sora_sync_inflight = false;
+                    match result {
+                        Ok((session, sync_result)) => {
+                            store_sora_session(&ui, &mut state, Some(session));
+                            apply_remote_sync(
+                                &ui,
+                                &mut state,
+                                sync_result,
+                                &controls,
+                                &bg_events,
+                            );
+                            catalog_changed = true;
+                            if ui.get_page() == 14 {
+                                ui.set_sora_notice("Đã đồng bộ dữ liệu với Sora Cloud.".into());
+                            }
+                        }
+                        Err(err) => {
+                            sync_sora_account_ui(&ui, &state);
+                            if ui.get_page() == 14 {
+                                ui.set_sora_notice(err.into());
+                            }
+                        }
+                    }
+                }
+                Event::SoraSynced(..) => {}
                 #[cfg(any(target_os = "android", target_os = "ios"))]
                 Event::ImportFinished { saved, existing, unreadable } => {
                     ui.set_importing(false);
@@ -4130,10 +4720,24 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
 
         // Drain playback updates & remote notifications/MediaSession controls
         drain_playback_state(&ui, &mut state, &playback, &downloads, &controls, &bg_events);
+
+        // Debounced auto-sync for dirty Sora Cloud data (2.5s)
+        if state.sora_session.is_some()
+            && !state.settings.offline
+            && !state.sora_sync_inflight
+            && state
+                .sora_local_dirty_at
+                .is_some_and(|dirty_at| dirty_at.elapsed() >= Duration::from_millis(2500))
+        {
+            trigger_sora_sync(&ui, &mut state, &bg_events);
+        }
     });
 
-    // Standalone Account Check + Home Feed + Background Self-Update Check on boot
+    // Standalone Account Check + Sora Cloud Boot Sync + Home Feed + Background Self-Update Check on boot
     if !state.borrow().settings.offline {
+        if state.borrow().sora_session.is_some() {
+            trigger_sora_sync(&ui, &mut state.borrow_mut(), &events);
+        }
         if ytm_auth::is_authenticated() {
             refresh_account(&ui, &mut state.borrow_mut(), &events);
         }
@@ -4204,6 +4808,7 @@ fn mark_playback_started(ui: &SoraWindow, state: &mut State) {
     if state.queue.record_current_playback() {
         update_recent_rows(state);
         persist_queue(ui, state);
+        mark_sora_dirty(state);
     }
     if let Some(track) = state.queue.current().cloned()
         && let Some(recorder) = &mut state.recorder

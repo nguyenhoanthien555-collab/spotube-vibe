@@ -224,6 +224,14 @@ impl Queue {
         self.recent.clear();
     }
 
+    pub fn replace_recent(&mut self, mut tracks: Vec<Track>) {
+        for track in &mut tracks {
+            track.lyrics = None;
+        }
+        tracks.truncate(50);
+        self.recent = tracks;
+    }
+
     pub fn current_index(&self) -> Option<usize> {
         (!self.queue.is_empty()).then_some(self.current_index)
     }

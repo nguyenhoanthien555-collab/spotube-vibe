@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="app.soravibe.mobile" android:versionCode="3" android:versionName="0.2.1">
+    package="app.soravibe.mobile" android:versionCode="4" android:versionName="0.3.0">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
@@ -32,6 +32,18 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="app.soravibe.mobile" android:host="google" android:path="/return" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".GoogleOAuthActivity" android:exported="true"
+            android:launchMode="singleTask"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:configChanges="keyboardHidden|orientation|screenSize">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="com.googleusercontent.apps.254750877725-3ku2fs1uooku9o35cqbe7miiuf9bdh08"
+                    android:path="/oauth2redirect" />
             </intent-filter>
         </activity>
         <activity android:name="android.app.NativeActivity" android:exported="true"

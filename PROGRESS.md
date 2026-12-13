@@ -1,5 +1,22 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Ra mắt Tài khoản Sora Cloud (Email + Google 1 chạm) & phát hành Sora Mobile v0.3.0 (`versionCode = 4`) (`2026-12-13 23:46 (+07:00)`)
+
+- **Hạ tầng Firebase Cloud (`sora-vibe-cloud`, Spark Free Tier)**:
+  - Kích hoạt Firebase Authentication (**Email/Password** + **Google Sign-In**) và Cloud Firestore (`asia-southeast1`), cấu hình [`.firebaserc`](.firebaserc), [`firebase.json`](firebase.json), [`firestore.rules`](firestore.rules) và [`firestore.indexes.json`](firestore.indexes.json) (quy tắc owner-only nghiêm ngặt cho `users/{uid}` và `users/{uid}/sync/{section}` với giới hạn payload `<= 400,000` bytes).
+  - Đăng ký app Android `app.soravibe.mobile` kèm SHA-1 `1aad3c31ea6fc6a924fa8992ce69f88fca1a3610`, bật **Custom URI scheme** cho Android OAuth client `254750877725-3ku2fs1uooku9o35cqbe7miiuf9bdh08` và xác nhận OAuth Audience ở trạng thái **In production** (scopes `openid email profile`, không giới hạn 100 người dùng).
+- **Đồng bộ & Tài khoản Sora Cloud (`mobile/src/sync.rs`, `sora_cloud.rs`, `google_oauth.rs`, `GoogleOAuthActivity.java`, `lib.rs`)**:
+  - Thêm `mobile/src/sync.rs` (schema v1, gộp union không mất dữ liệu từ chế độ Khách sang Sora Cloud cho thư viện yêu thích, playlist, album/nghệ sĩ đã lưu, lịch sử nghe & phiên thống kê, LWW cài đặt giao diện/EQ/DSP/tốc độ/dịch lyric/`endless`, kẹp kích thước payload an toàn ở `380 KiB`; giữ riêng `queue`, `offline`, `desktop_url` và toàn bộ nhạc tải offline trên từng thiết bị).
+  - Thêm client REST Firebase Auth + Firestore (`sora_cloud.rs`) không phụ thuộc crate ngoài mới (đăng ký, đăng nhập, đổi tên hiển thị, gửi email đặt lại mật khẩu, xóa vĩnh viễn tài khoản kèm 3 sync sub-docs, gia hạn token tự động, thông báo lỗi tiếng Việt).
+  - Triển khai đăng nhập Google 1 chạm qua Chrome Custom Tab (`GoogleOAuthActivity.java` + `google_oauth.rs` PKCE `S256` + `accounts:signInWithIdp` qua Android/JNI), kết nối auto-sync debounced `2.5s` và đánh thức vòng lặp UI tức thì trong `mobile/app/src/lib.rs`.
+- **Giao diện Tài khoản & Điểm truy cập (`account.slint`, `settings.slint`, `sora.slint`)**:
+  - Tạo trang toàn màn hình [`account.slint`](mobile/app/ui/account.slint) (`page == 14`, ẩn Mini-Player và Bottom Nav): chuyển đổi Đăng nhập / Đăng ký, Quên mật khẩu, ngăn cách `— hoặc —` + thẻ nổi bật **Tiếp tục với Google (Mở nhanh qua Chrome)**, hồ sơ avatar chữ cái đầu, nút **Đồng bộ ngay**, đổi tên hiển thị và **Xóa tài khoản** 2 bước giữ nguyên nhạc offline.
+  - Bổ sung nút Avatar tròn trên thanh tiêu đề chính ([`sora.slint`](mobile/app/ui/sora.slint)) và nâng cấp Card 1 [`settings.slint`](mobile/app/ui/settings.slint) thành **Tài khoản Sora Cloud** (giữ phần nhập phiên YouTube Music thu gọn làm tùy chọn nâng cao).
+- **Kiểm chứng thực tế**:
+  - Rust unit tests: `sora-mobile-core` **32/32 pass** (`14` lib + `4` downloads + `5` lyrics_parity + `9` queue_parity), `sora-mobile` desktop `--lib` **34/34 pass** (bao gồm `sora_cloud::tests` & `google_oauth::tests`).
+  - Máy ảo `Yuna_API35` (Android 15): kiểm chứng trực tiếp đăng ký Email/Mật khẩu + đồng bộ Cloud đầu tiên, đổi tên (`Sora Tester` → `Sora Renamed`), đăng xuất vẫn giữ nguyên bài offline (`A Orca Queue Alpha`), đăng nhập lại khôi phục chuẩn tên & trạng thái đồng bộ, xác nhận xóa tài khoản 2 bước dọn sạch tài khoản thử, và **Tiếp tục với Google** mở mượt Chrome Custom Tab tới màn hình Google OAuth chính thức (0 lỗi `Error 400`, 0 cảnh báo trình duyệt không an toàn, `logcat` 0 crash).
+  - Đóng gói & phát hành **Sora Mobile `v0.3.0` (`versionCode = 4`)** lên `nguyenhoanthien555-collab/Spotube_released` (`2cbd09f`, giữ nguyên Sora PC `v1.7.0`): `Sora-Android-ARM64.apk` (`14,193,284` bytes, SHA-256 `3c83c535d607ea148946cc50463e4a870c82ddf65565749256a0103d4fcd77b0`, `arm64-v8a`, `0` `__hash_memory`, ký `SHA-1: 1aad3c31ea6fc6a924fa8992ce69f88fca1a3610`); xác minh GitHub Raw `mobile_version.json` & `HEAD Sora-Android-ARM64.apk` trả HTTP `200`.
+
 ### Sửa triệt để lỗi `MediaPlayer error (1, -1004)` & phát hành Sora Mobile v0.2.1 (`versionCode = 3`) (`2026-12-13 22:20 (+07:00)`)
 
 - **Chẩn đoán chính xác nguyên nhân gốc trên Android 15 & luồng YouTube**:

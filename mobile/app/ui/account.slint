@@ -1,0 +1,708 @@
+import { LineEdit, ScrollView } from "std-widgets.slint";
+import { Chip } from "controls.slint";
+import { Theme } from "theme.slint";
+
+component AccountCard inherits Rectangle {
+    in property <string> heading;
+    border-radius: 16px;
+    border-width: 1px;
+    border-color: Theme.current.border;
+    background: Theme.current.surface;
+    VerticalLayout {
+        padding: 14px;
+        spacing: 12px;
+        if root.heading != "": Text {
+            text: root.heading;
+            font-size: 15px;
+            font-weight: 750;
+            color: Theme.current.text;
+            wrap: word-wrap;
+        }
+        @children
+    }
+}
+
+component AuthModePill inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    in property <bool> enabled: true;
+    callback selected();
+
+    height: 34px;
+    min-width: 64px;
+    horizontal-stretch: 1;
+    border-radius: 8px;
+    background: root.active ? Theme.current.active : tap.pressed && root.enabled ? Theme.current.hover : transparent;
+    opacity: root.enabled ? 1.0 : 0.52;
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.selected(); } }
+
+    Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.label;
+        color: root.active ? Theme.current.text : Theme.current.secondary;
+        font-size: 13px;
+        font-weight: root.active ? 700 : 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    tap := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        enabled: root.enabled;
+        clicked => { root.selected(); }
+    }
+}
+
+export component AccountPage inherits VerticalLayout {
+    in property <bool> sora-signed-in;
+    in property <string> sora-display-name;
+    in property <string> sora-email;
+    in property <string> sora-provider;
+    in property <string> sora-initial;
+    in property <string> sora-sync-status;
+    in property <bool> sora-busy;
+    in property <bool> sora-google-busy;
+    in property <string> sora-notice;
+
+    callback sora-sign-in(string, string);
+    callback sora-sign-up(string, string, string);
+    callback sora-google-login();
+    callback sora-reset-password(string);
+    callback sora-sync-now();
+    callback sora-rename(string);
+    callback sora-logout();
+    callback sora-delete-account();
+
+    private property <bool> signup-mode: false;
+    private property <bool> confirm-delete: false;
+    private property <string> draft-name;
+    private property <string> draft-email;
+    private property <string> draft-password;
+    private property <string> draft-rename;
+    private property <bool> any-busy: root.sora-busy || root.sora-google-busy;
+
+    init => {
+        root.draft-rename = root.sora-display-name;
+    }
+    changed sora-signed-in => {
+        root.confirm-delete = false;
+        if root.sora-signed-in {
+            root.draft-password = "";
+            root.draft-rename = root.sora-display-name;
+        }
+    }
+    changed sora-display-name => {
+        root.draft-rename = root.sora-display-name;
+    }
+
+    vertical-stretch: 1;
+    dismiss-keyboard := FocusScope { width: 0px; height: 0px; }
+
+    account-scroll := ScrollView {
+        vertical-stretch: 1;
+        content-width: self.visible-width;
+        horizontal-scrollbar-policy: always-off;
+        vertical-scrollbar-policy: always-off;
+
+        VerticalLayout {
+            alignment: start;
+            spacing: 12px;
+            padding-bottom: 18px;
+
+            VerticalLayout {
+                spacing: 4px;
+                Text {
+                    text: "Tài khoản Sora";
+                    color: Theme.current.text;
+                    font-size: 27px;
+                    font-weight: 800;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: root.sora-signed-in
+                        ? "Quản lý hồ sơ và đồng bộ Sora Cloud giữa các thiết bị."
+                        : "Đăng nhập để lưu thư viện yêu thích, playlist và giao diện lên Sora Cloud.";
+                    color: Theme.current.secondary;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+            }
+
+            if root.sora-notice != "": Rectangle {
+                border-radius: 12px;
+                border-width: 1px;
+                border-color: Theme.current.strong;
+                background: Theme.current.accent.with-alpha(0.11);
+                HorizontalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+                    Rectangle {
+                        width: 4px;
+                        border-radius: 2px;
+                        background: Theme.current.accent;
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.sora-notice;
+                        color: Theme.current.text;
+                        font-size: 12px;
+                        font-weight: 600;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            // Signed-out UI
+            if !root.sora-signed-in: VerticalLayout {
+                spacing: 12px;
+
+                AccountCard {
+                    Rectangle {
+                        height: 40px;
+                        border-radius: 11px;
+                        border-width: 1px;
+                        border-color: Theme.current.border;
+                        background: Theme.current.canvas;
+                        HorizontalLayout {
+                            padding: 3px;
+                            spacing: 3px;
+                            AuthModePill {
+                                label: "Đăng nhập";
+                                active: !root.signup-mode;
+                                enabled: !root.any-busy;
+                                selected => { dismiss-keyboard.focus(); root.signup-mode = false; }
+                            }
+                            AuthModePill {
+                                label: "Đăng ký";
+                                active: root.signup-mode;
+                                enabled: !root.any-busy;
+                                selected => { dismiss-keyboard.focus(); root.signup-mode = true; }
+                            }
+                        }
+                    }
+
+                    if root.signup-mode: VerticalLayout {
+                        spacing: 5px;
+                        Text {
+                            text: "Tên hiển thị";
+                            color: Theme.current.secondary;
+                            font-size: 12px;
+                            font-weight: 650;
+                        }
+                        name-input := LineEdit {
+                            text <=> root.draft-name;
+                            placeholder-text: "Tên của bạn (VD: Minh Anh)";
+                            enabled: !root.any-busy;
+                            accepted => { email-input.focus(); }
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 5px;
+                        Text {
+                            text: "Email";
+                            color: Theme.current.secondary;
+                            font-size: 12px;
+                            font-weight: 650;
+                        }
+                        email-input := LineEdit {
+                            text <=> root.draft-email;
+                            placeholder-text: "ten@example.com";
+                            enabled: !root.any-busy;
+                            accepted => { password-input.focus(); }
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 5px;
+                        Text {
+                            text: "Mật khẩu";
+                            color: Theme.current.secondary;
+                            font-size: 12px;
+                            font-weight: 650;
+                        }
+                        password-input := LineEdit {
+                            text <=> root.draft-password;
+                            placeholder-text: root.signup-mode ? "Tối thiểu 6 ký tự" : "Nhập mật khẩu";
+                            input-type: password;
+                            enabled: !root.any-busy;
+                            accepted => {
+                                dismiss-keyboard.focus();
+                                if !root.any-busy {
+                                    if root.signup-mode {
+                                        root.sora-sign-up(root.draft-name, email-input.text, password-input.text);
+                                    } else {
+                                        root.sora-sign-in(email-input.text, password-input.text);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        Chip {
+                            label: root.sora-busy
+                                ? (root.signup-mode ? "Đang tạo tài khoản…" : "Đang đăng nhập…")
+                                : (root.signup-mode ? "Tạo tài khoản Sora" : "Đăng nhập");
+                            accent-style: true;
+                            horizontal-stretch: 1;
+                            height: 44px;
+                            enabled: !root.any-busy;
+                            selected => {
+                                dismiss-keyboard.focus();
+                                if root.signup-mode {
+                                    root.sora-sign-up(root.draft-name, email-input.text, password-input.text);
+                                } else {
+                                    root.sora-sign-in(email-input.text, password-input.text);
+                                }
+                            }
+                        }
+                    }
+
+                    if !root.signup-mode: HorizontalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 32px;
+                            width: reset-lbl.preferred-width + 20px;
+                            horizontal-stretch: 0;
+                            border-radius: 8px;
+                            background: reset-tap.pressed && !root.any-busy ? Theme.current.hover : transparent;
+                            opacity: root.any-busy ? 0.48 : 1.0;
+
+                            accessible-role: button;
+                            accessible-label: "Quên mật khẩu?";
+                            accessible-enabled: !root.any-busy;
+                            accessible-action-default => {
+                                if !root.any-busy {
+                                    dismiss-keyboard.focus();
+                                    root.sora-reset-password(email-input.text);
+                                }
+                            }
+
+                            reset-lbl := Text {
+                                width: parent.width;
+                                height: parent.height;
+                                text: "Quên mật khẩu?";
+                                color: Theme.current.accent;
+                                font-size: 12px;
+                                font-weight: 650;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+
+                            reset-tap := TouchArea {
+                                width: parent.width;
+                                height: parent.height;
+                                enabled: !root.any-busy;
+                                clicked => {
+                                    dismiss-keyboard.focus();
+                                    root.sora-reset-password(email-input.text);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Clean divider row "— hoặc —"
+                HorizontalLayout {
+                    height: 20px;
+                    spacing: 10px;
+                    alignment: stretch;
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        Rectangle {
+                            width: parent.width;
+                            height: 1px;
+                            y: (parent.height - self.height) / 2;
+                            background: Theme.current.border;
+                        }
+                    }
+                    Text {
+                        text: "— hoặc —";
+                        color: Theme.current.muted;
+                        font-size: 12px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        Rectangle {
+                            width: parent.width;
+                            height: 1px;
+                            y: (parent.height - self.height) / 2;
+                            background: Theme.current.border;
+                        }
+                    }
+                }
+
+                // Prominent Google sign-in card
+                Rectangle {
+                    min-height: 64px;
+                    border-radius: 16px;
+                    border-width: 1px;
+                    border-color: root.any-busy ? Theme.current.border : Theme.current.strong;
+                    background: google-tap.pressed && !root.any-busy ? Theme.current.active : Theme.current.surface;
+                    opacity: root.any-busy ? 0.56 : 1.0;
+
+                    accessible-role: button;
+                    accessible-label: "Tiếp tục với Google";
+                    accessible-enabled: !root.any-busy;
+                    accessible-action-default => {
+                        if !root.any-busy {
+                            dismiss-keyboard.focus();
+                            root.sora-google-login();
+                        }
+                    }
+
+                    HorizontalLayout {
+                        padding: 12px;
+                        spacing: 12px;
+                        alignment: stretch;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 40px;
+                                height: 40px;
+                                border-radius: 20px;
+                                border-width: 1px;
+                                border-color: Theme.current.border;
+                                background: Theme.current.canvas;
+                                Text {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    text: "G";
+                                    color: Theme.current.accent;
+                                    font-size: 18px;
+                                    font-weight: 800;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 2px;
+                            Text {
+                                text: root.sora-google-busy ? "Đang mở Chrome để đăng nhập…" : "Tiếp tục với Google";
+                                color: Theme.current.text;
+                                font-size: 14px;
+                                font-weight: 700;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                text: "Mở nhanh qua Chrome · Tự động đồng bộ Cloud";
+                                color: Theme.current.secondary;
+                                font-size: 11px;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        Rectangle {
+                            width: 18px;
+                            Image {
+                                source: @image-url("icons/chevron-right.svg");
+                                colorize: Theme.current.secondary;
+                                width: 16px;
+                                height: 16px;
+                                x: 1px;
+                                y: (parent.height - self.height) / 2;
+                            }
+                        }
+                    }
+
+                    google-tap := TouchArea {
+                        width: parent.width;
+                        height: parent.height;
+                        enabled: !root.any-busy;
+                        clicked => {
+                            dismiss-keyboard.focus();
+                            root.sora-google-login();
+                        }
+                    }
+                }
+
+                Text {
+                    text: "Bạn luôn có thể nghe nhạc ngay mà không cần đăng nhập.";
+                    color: Theme.current.muted;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+
+            // Signed-in UI
+            if root.sora-signed-in: VerticalLayout {
+                spacing: 12px;
+
+                // Profile Card
+                AccountCard {
+                    HorizontalLayout {
+                        spacing: 12px;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 48px;
+                                height: 48px;
+                                border-radius: 24px;
+                                border-width: 1.5px;
+                                border-color: Theme.current.accent;
+                                background: Theme.current.accent.with-alpha(0.18);
+                                Text {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    text: root.sora-initial != "" ? root.sora-initial : "S";
+                                    color: Theme.current.accent;
+                                    font-size: 20px;
+                                    font-weight: 800;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 3px;
+                            Text {
+                                text: root.sora-display-name != "" ? root.sora-display-name : "Người dùng Sora";
+                                color: Theme.current.text;
+                                font-size: 16px;
+                                font-weight: 750;
+                                overflow: elide;
+                            }
+                            if root.sora-email != "": Text {
+                                text: root.sora-email;
+                                color: Theme.current.secondary;
+                                font-size: 12px;
+                                overflow: elide;
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                Rectangle {
+                                    height: 22px;
+                                    width: provider-lbl.preferred-width + 16px;
+                                    horizontal-stretch: 0;
+                                    border-radius: 8px;
+                                    border-width: 1px;
+                                    border-color: Theme.current.border;
+                                    background: Theme.current.canvas;
+                                    provider-lbl := Text {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        text: root.sora-provider == "google" ? "Google" : "Tài khoản Sora";
+                                        color: Theme.current.accent;
+                                        font-size: 11px;
+                                        font-weight: 650;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Cloud Sync Card
+                AccountCard {
+                    heading: "Đồng bộ Sora Cloud";
+                    Text {
+                        text: root.sora-sync-status != ""
+                            ? root.sora-sync-status
+                            : "Sẵn sàng đồng bộ Liked, Playlist, lịch sử và giao diện.";
+                        color: Theme.current.secondary;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        Chip {
+                            label: root.sora-busy ? "Đang đồng bộ…" : "Đồng bộ ngay";
+                            icon: @image-url("icons/update.svg");
+                            has-icon: true;
+                            accent-style: true;
+                            horizontal-stretch: 1;
+                            height: 42px;
+                            enabled: !root.any-busy;
+                            selected => {
+                                dismiss-keyboard.focus();
+                                root.sora-sync-now();
+                            }
+                        }
+                    }
+                }
+
+                // Rename Card
+                AccountCard {
+                    heading: "Tên hiển thị";
+                    HorizontalLayout {
+                        spacing: 8px;
+                        rename-input := LineEdit {
+                            horizontal-stretch: 1;
+                            text <=> root.draft-rename;
+                            placeholder-text: "Nhập tên hiển thị…";
+                            enabled: !root.any-busy;
+                            accepted(val) => {
+                                dismiss-keyboard.focus();
+                                if val != "" && !root.any-busy {
+                                    root.sora-rename(val);
+                                }
+                            }
+                        }
+                        Chip {
+                            label: "Lưu tên";
+                            enabled: !root.any-busy && root.draft-rename != "";
+                            selected => {
+                                dismiss-keyboard.focus();
+                                root.sora-rename(root.draft-rename);
+                            }
+                        }
+                    }
+                }
+
+                // Session Card
+                AccountCard {
+                    heading: "Phiên đăng nhập";
+                    Text {
+                        text: "Nhạc tải offline vẫn giữ nguyên trên máy.";
+                        color: Theme.current.secondary;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        Chip {
+                            label: "Đăng xuất";
+                            horizontal-stretch: 1;
+                            enabled: !root.any-busy;
+                            selected => {
+                                dismiss-keyboard.focus();
+                                root.confirm-delete = false;
+                                root.sora-logout();
+                            }
+                        }
+                    }
+
+                    if !root.confirm-delete: HorizontalLayout {
+                        Rectangle {
+                            height: 40px;
+                            horizontal-stretch: 1;
+                            border-radius: 10px;
+                            border-width: 1px;
+                            border-color: #ef444452;
+                            background: del-tap.pressed && !root.any-busy ? #ef444428 : #ef444412;
+                            opacity: root.any-busy ? 0.48 : 1.0;
+
+                            accessible-role: button;
+                            accessible-label: "Xóa tài khoản";
+                            accessible-enabled: !root.any-busy;
+                            accessible-action-default => {
+                                if !root.any-busy { root.confirm-delete = true; }
+                            }
+
+                            HorizontalLayout {
+                                alignment: center;
+                                spacing: 6px;
+                                Rectangle {
+                                    width: 15px;
+                                    Image {
+                                        source: @image-url("icons/trash.svg");
+                                        colorize: #ef4444;
+                                        width: 14px;
+                                        height: 14px;
+                                        y: (parent.height - self.height) / 2;
+                                    }
+                                }
+                                Text {
+                                    text: "Xóa tài khoản";
+                                    color: #ef4444;
+                                    font-size: 12px;
+                                    font-weight: 650;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            del-tap := TouchArea {
+                                width: parent.width;
+                                height: parent.height;
+                                enabled: !root.any-busy;
+                                clicked => {
+                                    dismiss-keyboard.focus();
+                                    root.confirm-delete = true;
+                                }
+                            }
+                        }
+                    }
+
+                    if root.confirm-delete: VerticalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: "Xác nhận xóa vĩnh viễn tài khoản Sora Cloud và dữ liệu đồng bộ trên máy chủ? Nhạc offline trên máy vẫn được giữ lại.";
+                            color: #ef4444;
+                            font-size: 12px;
+                            font-weight: 600;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Chip {
+                                label: "Hủy";
+                                horizontal-stretch: 1;
+                                enabled: !root.any-busy;
+                                selected => { root.confirm-delete = false; }
+                            }
+                            Rectangle {
+                                height: 40px;
+                                horizontal-stretch: 1;
+                                border-radius: 10px;
+                                border-width: 1px;
+                                border-color: #ef4444;
+                                background: confirm-del-tap.pressed && !root.any-busy ? #dc2626 : #ef4444;
+                                opacity: root.any-busy ? 0.48 : 1.0;
+
+                                accessible-role: button;
+                                accessible-label: "Xác nhận xóa tài khoản";
+                                accessible-enabled: !root.any-busy;
+                                accessible-action-default => {
+                                    if !root.any-busy {
+                                        root.confirm-delete = false;
+                                        root.sora-delete-account();
+                                    }
+                                }
+
+                                Text {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    text: "Xác nhận xóa";
+                                    color: #ffffff;
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+
+                                confirm-del-tap := TouchArea {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    enabled: !root.any-busy;
+                                    clicked => {
+                                        dismiss-keyboard.focus();
+                                        root.confirm-delete = false;
+                                        root.sora-delete-account();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
