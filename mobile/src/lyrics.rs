@@ -1,6 +1,38 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 const HIGHLIGHT_LEAD_SECONDS: f64 = 0.15;
+pub const TRANSLATION_LINE_LIMIT: usize = 300;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TranslationMode {
+    #[default]
+    Off,
+    Vi,
+    Roman,
+    En,
+}
+
+impl TranslationMode {
+    pub fn from_index(index: i32) -> Self {
+        match index {
+            1 => Self::Vi,
+            2 => Self::Roman,
+            3 => Self::En,
+            _ => Self::Off,
+        }
+    }
+
+    pub fn index(self) -> i32 {
+        match self {
+            Self::Off => 0,
+            Self::Vi => 1,
+            Self::Roman => 2,
+            Self::En => 3,
+        }
+    }
+}
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct LyricLine {
@@ -16,6 +48,8 @@ pub struct Lyrics {
     pub plain: String,
     pub source: String,
     pub offset: f64,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    translations: BTreeMap<TranslationMode, Vec<String>>,
 }
 
 fn ordered_lines<'de, D: serde::Deserializer<'de>>(
@@ -56,6 +90,7 @@ impl Lyrics {
             plain,
             source,
             offset: 0.0,
+            translations: BTreeMap::new(),
         }
     }
 
@@ -75,6 +110,21 @@ impl Lyrics {
         self.synced
             .get(index)
             .map(|line| (line.time - self.offset).max(0.0))
+    }
+
+    pub fn translation(&self, mode: TranslationMode) -> Option<&[String]> {
+        self.translations.get(&mode).map(Vec::as_slice)
+    }
+
+    pub fn save_translation(&mut self, mode: TranslationMode, lines: Vec<String>) -> bool {
+        if mode == TranslationMode::Off
+            || lines.len() != self.synced.len().min(TRANSLATION_LINE_LIMIT)
+            || !lines.iter().any(|line| !line.trim().is_empty())
+        {
+            return false;
+        }
+        self.translations.insert(mode, lines);
+        true
     }
 }
 

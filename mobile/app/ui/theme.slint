@@ -20,143 +20,167 @@ export struct ThemePreset {
     ready: color,
 }
 
+export struct AnimeThemeItem {
+    id: string,
+    name: string,
+    collection: string,
+    accent: color,
+    accent2: color,
+    bg-tint: color,
+    preview: image,
+    has-preview: bool,
+}
+
 export global Theme {
     in-out property <int> selected: 0;
     in-out property <string> category;
     in property <[ThemePreset]> choices: presets;
     out property <ThemePreset> current: presets[selected];
+
+    in-out property <color> ambient-color: #263848;
+    in-out property <image> wallpaper;
+    in-out property <bool> has-wallpaper: false;
+    in-out property <string> active-anime-id;
+    in-out property <string> active-anime-name;
+    in-out property <color> anime-accent: #f472b6;
+    in-out property <color> anime-tint: #140a18;
+    in property <[AnimeThemeItem]> anime-choices;
+
     callback filter(string);
+    callback select-anime(string);
+    callback random-anime();
+
     out property <[ThemePreset]> presets: [
         {
             index: 0, id: "obsidian", name: "Obsidian Dark", category: "dark", light: false,
             preview: @linear-gradient(135deg, #0b0b0d 0%, #1c1c24 100%), dot: #22c55e,
-            canvas: #0b0b0d, surface: #131317, hover: #1b1b21, active: #23232b, player: #09090b, border: #ffffff12,
-            strong: #ffffff24, text: #f5f5f7, secondary: #a1a1aa, muted: #686872, accent: #f5f5f7, ready: #22c55e,
+            canvas: #0b0b0d, surface: #141419, hover: #1d1d25, active: #272732, player: #0e0e12e6, border: #ffffff14,
+            strong: #ffffff2e, text: #f5f5f7, secondary: #a1a1aa, muted: #686872, accent: #f5f5f7, ready: #22c55e,
         },
         {
             index: 1, id: "liquid-glass", name: "Liquid Glass", category: "glass", light: false,
             preview: @linear-gradient(135deg, #0b1a3d 0%, #38bdf8 55%, #818cf8 100%), dot: #7dd3fc,
-            canvas: #050a18, surface: #ffffff13, hover: #ffffff21, active: #23232b, player: #0c12247a, border: #ffffff26,
-            strong: #ffffff47, text: #f5f5f7, secondary: #c7d4ea, muted: #8ea2c2, accent: #f5f5f7, ready: #38bdf8,
+            canvas: #050a18, surface: #ffffff14, hover: #ffffff24, active: #38bdf82e, player: #0c1224cc, border: #ffffff29,
+            strong: #7dd3fc5c, text: #f5f5f7, secondary: #c7d4ea, muted: #8ea2c2, accent: #7dd3fc, ready: #38bdf8,
         },
         {
             index: 2, id: "aurora-mesh", name: "Aurora & Mesh", category: "glass", light: false,
             preview: @linear-gradient(135deg, #064e3b 0%, #4f46e5 55%, #db2777 100%), dot: #34d399,
-            canvas: #050b10, surface: #101a248f, hover: #1b1b21, active: #23232b, player: #09090b, border: #a7f3d01f,
-            strong: #a7f3d040, text: #f5f5f7, secondary: #b9d0dc, muted: #7997a8, accent: #f5f5f7, ready: #34d399,
+            canvas: #050b10, surface: #101a24a8, hover: #182736, active: #34d39929, player: #091016de, border: #a7f3d024,
+            strong: #a7f3d047, text: #f5f5f7, secondary: #b9d0dc, muted: #7997a8, accent: #34d399, ready: #34d399,
         },
         {
             index: 3, id: "rose-quartz", name: "Rosé Quartz", category: "glass", light: false,
             preview: @linear-gradient(135deg, #24101d 0%, #f472b6 58%, #fda4af 100%), dot: #f472b6,
-            canvas: #140a11, surface: #2a12228a, hover: #1b1b21, active: #23232b, player: #09090b, border: #f472b629,
-            strong: #fbb6ce57, text: #fdf2f8, secondary: #fbcfe8, muted: #b87e9e, accent: #f5f5f7, ready: #f472b6,
+            canvas: #140a11, surface: #2a12229c, hover: #3a192f, active: #f472b62b, player: #180b14e0, border: #f472b62e,
+            strong: #fbb6ce5c, text: #fdf2f8, secondary: #fbcfe8, muted: #b87e9e, accent: #f472b6, ready: #f472b6,
         },
         {
             index: 4, id: "y2k-hologram", name: "Iridescent Holo", category: "glass", light: false,
             preview: @linear-gradient(135deg, #0b0d24 0%, #67e8f9 50%, #e879f9 100%), dot: #67e8f9,
-            canvas: #070815, surface: #1618348f, hover: #1b1b21, active: #23232b, player: #09090b, border: #a5f3fc2e,
-            strong: #f0abfc61, text: #f5f7ff, secondary: #cbd5ff, muted: #8b94c7, accent: #f5f5f7, ready: #67e8f9,
+            canvas: #070815, surface: #161834a6, hover: #21244a, active: #67e8f929, player: #0b0c1ee0, border: #a5f3fc30,
+            strong: #f0abfc66, text: #f5f7ff, secondary: #cbd5ff, muted: #8b94c7, accent: #67e8f9, ready: #67e8f9,
         },
         {
             index: 5, id: "clay-soft3d", name: "Claymorphism 3D", category: "3d", light: true,
             preview: @linear-gradient(135deg, #e5eaf4 0%, #c7d2fe 55%, #bbf7d0 100%), dot: #4f46e5,
-            canvas: #e5eaf4, surface: #eff3fb, hover: #4f46e516, active: #4f46e525, player: #eff3fb, border: #91a0be4c,
+            canvas: #e5eaf4, surface: #f3f6fc, hover: #4f46e516, active: #4f46e525, player: #eff3fbf0, border: #91a0be4c,
             strong: #788aaf73, text: #181e2c, secondary: #47556e, muted: #6c7b96, accent: #4f46e5, ready: #10b981,
         },
         {
             index: 6, id: "dark-clay", name: "Dark Clay 3D", category: "3d", light: false,
             preview: @linear-gradient(135deg, #1a1d26 0%, #312e81 60%, #818cf8 100%), dot: #818cf8,
-            canvas: #1a1d26, surface: #202430, hover: #1b1b21, active: #23232b, player: #09090b, border: #ffffff0d,
-            strong: #ffffff1f, text: #eef2ff, secondary: #a5b0c9, muted: #6c7794, accent: #f5f5f7, ready: #818cf8,
+            canvas: #1a1d26, surface: #222634, hover: #2c3142, active: #818cf82e, player: #171a24e8, border: #ffffff12,
+            strong: #818cf84a, text: #eef2ff, secondary: #a5b0c9, muted: #6c7794, accent: #818cf8, ready: #818cf8,
         },
         {
             index: 7, id: "brutalist-mono", name: "Swiss Editorial", category: "3d", light: true,
             preview: @linear-gradient(135deg, #ffffff 0%, #e4e4e7 75%, #18181b 100%), dot: #111111,
-            canvas: #f4f4ee, surface: #ffffff, hover: #11111116, active: #11111125, player: #ffffff, border: #111111d9,
+            canvas: #f4f4ee, surface: #ffffff, hover: #11111116, active: #11111125, player: #fffffff2, border: #111111d9,
             strong: #111111, text: #111111, secondary: #3f3f46, muted: #52525b, accent: #111111, ready: #111111,
         },
         {
             index: 8, id: "velvet-sunset", name: "Velvet Sunset", category: "dark", light: false,
             preview: @linear-gradient(135deg, #270e18 0%, #9d174d 55%, #f59e0b 100%), dot: #f59e0b,
-            canvas: #12090d, surface: #221016b8, hover: #1b1b21, active: #23232b, player: #09090b, border: #fbbf2424,
-            strong: #fbbf2447, text: #fef6ea, secondary: #dcc3b4, muted: #9e7d75, accent: #f5f5f7, ready: #f59e0b,
+            canvas: #12090d, surface: #241118c7, hover: #321822, active: #f59e0b2b, player: #150a0ee8, border: #fbbf2426,
+            strong: #fbbf244f, text: #fef6ea, secondary: #dcc3b4, muted: #9e7d75, accent: #f59e0b, ready: #f59e0b,
         },
         {
             index: 9, id: "cyber-neon", name: "Neon Synthwave", category: "dark", light: false,
             preview: @linear-gradient(135deg, #060417 0%, #0891b2 55%, #d946ef 100%), dot: #22d3ee,
-            canvas: #05040d, surface: #0d0c1dc7, hover: #1b1b21, active: #23232b, player: #09090b, border: #22d3ee33,
-            strong: #e879f96b, text: #f0f9ff, secondary: #bae6fd, muted: #7e8cb8, accent: #f5f5f7, ready: #22d3ee,
+            canvas: #05040d, surface: #0f0d22d1, hover: #181536, active: #22d3ee2b, player: #080617eb, border: #22d3ee38,
+            strong: #e879f970, text: #f0f9ff, secondary: #bae6fd, muted: #7e8cb8, accent: #22d3ee, ready: #22d3ee,
         },
         {
             index: 10, id: "golden-luxury", name: "Black & Gold", category: "dark", light: false,
             preview: @linear-gradient(135deg, #090806 0%, #422006 55%, #eab308 100%), dot: #eab308,
-            canvas: #090806, surface: #18140ed9, hover: #1b1b21, active: #23232b, player: #09090b, border: #eab30829,
-            strong: #eab3085c, text: #fefce8, secondary: #d6c89c, muted: #8d7f59, accent: #f5f5f7, ready: #eab308,
+            canvas: #090806, surface: #18140ee0, hover: #241e15, active: #eab30829, player: #0d0b08eb, border: #eab3082e,
+            strong: #eab30861, text: #fefce8, secondary: #d6c89c, muted: #8d7f59, accent: #eab308, ready: #eab308,
         },
         {
             index: 11, id: "amoled-pitch", name: "AMOLED Pitch", category: "dark", light: false,
             preview: @linear-gradient(135deg, #000000 0%, #0b1f12 75%, #1db954 100%), dot: #1db954,
-            canvas: #000000, surface: #070708, hover: #1b1b21, active: #23232b, player: #000000, border: #ffffff14,
-            strong: #ffffff2e, text: #f5f5f7, secondary: #a1a1aa, muted: #686872, accent: #f5f5f7, ready: #1db954,
+            canvas: #000000, surface: #0a0a0c, hover: #141418, active: #1db9542b, player: #040405eb, border: #ffffff17,
+            strong: #1db95452, text: #f5f5f7, secondary: #a1a1aa, muted: #686872, accent: #1db954, ready: #1db954,
         },
         {
             index: 12, id: "spotify-emerald", name: "Emerald Lounge", category: "dark", light: false,
             preview: @linear-gradient(135deg, #040f0a 0%, #065f46 55%, #10b981 100%), dot: #10b981,
-            canvas: #05120c, surface: #0c2217b8, hover: #1b1b21, active: #23232b, player: #09090b, border: #34d39924,
-            strong: #34d39947, text: #ecfdf5, secondary: #a7f3d0, muted: #5fa886, accent: #f5f5f7, ready: #10b981,
+            canvas: #05120c, surface: #0d2419c7, hover: #133324, active: #10b9812e, player: #07160feb, border: #34d39926,
+            strong: #34d3994a, text: #ecfdf5, secondary: #a7f3d0, muted: #5fa886, accent: #10b981, ready: #10b981,
         },
         {
             index: 13, id: "crimson-noir", name: "Crimson Noir", category: "dark", light: false,
             preview: @linear-gradient(135deg, #0c0608 0%, #881337 55%, #f43f5e 100%), dot: #f43f5e,
-            canvas: #0c0608, surface: #1c0c10c7, hover: #1b1b21, active: #23232b, player: #09090b, border: #f43f5e29,
-            strong: #f43f5e57, text: #fff1f2, secondary: #fecdd3, muted: #9f6772, accent: #f5f5f7, ready: #f43f5e,
+            canvas: #0c0608, surface: #1e0d12cf, hover: #2b121a, active: #f43f5e2e, player: #10070aeb, border: #f43f5e2e,
+            strong: #f43f5e5c, text: #fff1f2, secondary: #fecdd3, muted: #9f6772, accent: #f43f5e, ready: #f43f5e,
         },
         {
             index: 14, id: "tokyo-night", name: "Tokyo Night", category: "dark", light: false,
             preview: @linear-gradient(135deg, #16161e 0%, #24283b 55%, #7aa2f7 100%), dot: #7aa2f7,
-            canvas: #16161e, surface: #1c1e2ec7, hover: #1b1b21, active: #23232b, player: #09090b, border: #7aa2f729,
-            strong: #bb9af752, text: #c0caf5, secondary: #9aa5ce, muted: #565f89, accent: #f5f5f7, ready: #7aa2f7,
+            canvas: #16161e, surface: #1f2233d1, hover: #292d42, active: #7aa2f72e, player: #181924ed, border: #7aa2f72e,
+            strong: #bb9af757, text: #c0caf5, secondary: #9aa5ce, muted: #565f89, accent: #7aa2f7, ready: #7aa2f7,
         },
         {
             index: 15, id: "catppuccin-mocha", name: "Catppuccin Mocha", category: "dark", light: false,
             preview: @linear-gradient(135deg, #1e1e2e 0%, #313244 55%, #cba6f7 100%), dot: #cba6f7,
-            canvas: #1e1e2e, surface: #313244b8, hover: #1b1b21, active: #23232b, player: #09090b, border: #cba6f726,
-            strong: #cba6f752, text: #cdd6f4, secondary: #bac2de, muted: #7f849c, accent: #f5f5f7, ready: #cba6f7,
+            canvas: #1e1e2e, surface: #313244c7, hover: #3d3e54, active: #cba6f72e, player: #232336ed, border: #cba6f729,
+            strong: #cba6f757, text: #cdd6f4, secondary: #bac2de, muted: #7f849c, accent: #cba6f7, ready: #cba6f7,
         },
         {
             index: 16, id: "nord-polar", name: "Nordic Fjord", category: "dark", light: false,
             preview: @linear-gradient(135deg, #242933 0%, #3b4252 55%, #88c0d0 100%), dot: #88c0d0,
-            canvas: #242933, surface: #2e3440d1, hover: #1b1b21, active: #23232b, player: #09090b, border: #88c0d029,
-            strong: #88c0d052, text: #eceff4, secondary: #d8dee9, muted: #81a1c1, accent: #f5f5f7, ready: #88c0d0,
+            canvas: #242933, surface: #2e3440db, hover: #3b4252, active: #88c0d02e, player: #262c37ed, border: #88c0d02b,
+            strong: #88c0d057, text: #eceff4, secondary: #d8dee9, muted: #81a1c1, accent: #88c0d0, ready: #88c0d0,
         },
         {
             index: 17, id: "dracula-bloom", name: "Dracula Bloom", category: "dark", light: false,
             preview: @linear-gradient(135deg, #1e1f29 0%, #44475a 55%, #ff79c6 100%), dot: #ff79c6,
-            canvas: #1e1f29, surface: #282a36d1, hover: #1b1b21, active: #23232b, player: #09090b, border: #bd93f92e,
-            strong: #ff79c659, text: #f8f8f2, secondary: #d7d8e8, muted: #7f89b0, accent: #f5f5f7, ready: #ff79c6,
+            canvas: #1e1f29, surface: #282a36db, hover: #343746, active: #ff79c62e, player: #20222eed, border: #bd93f930,
+            strong: #ff79c65c, text: #f8f8f2, secondary: #d7d8e8, muted: #7f89b0, accent: #ff79c6, ready: #ff79c6,
         },
         {
             index: 18, id: "frost-light", name: "Frost Daylight", category: "glass", light: true,
             preview: @linear-gradient(135deg, #f8fafc 0%, #e0f2fe 55%, #ede9fe 100%), dot: #0f172a,
-            canvas: #f1f5f9, surface: #ffffffd1, hover: #0f172a16, active: #0f172a25, player: #ffffffd1, border: #0f172a17,
+            canvas: #f1f5f9, surface: #ffffffde, hover: #0f172a12, active: #0f172a20, player: #ffffffeb, border: #0f172a17,
             strong: #0f172a2e, text: #0f172a, secondary: #475569, muted: #64748b, accent: #0f172a, ready: #16a34a,
         },
         {
             index: 19, id: "sakura-cloud", name: "Sakura Mist", category: "light", light: true,
             preview: @linear-gradient(135deg, #fdf2f6 0%, #fbcfe8 55%, #fed7aa 100%), dot: #db2777,
-            canvas: #fdf2f6, surface: #ffffffc7, hover: #db277716, active: #db277725, player: #ffffffc7, border: #db27771c,
-            strong: #db27773d, text: #3b0a24, secondary: #7d3659, muted: #a66282, accent: #db2777, ready: #db2777,
+            canvas: #fdf2f6, surface: #ffffffd6, hover: #db277714, active: #db277724, player: #ffffffeb, border: #db27771f,
+            strong: #db277742, text: #3b0a24, secondary: #7d3659, muted: #a66282, accent: #db2777, ready: #db2777,
         },
         {
             index: 20, id: "matcha-sage", name: "Matcha Zen", category: "light", light: true,
             preview: @linear-gradient(135deg, #eff4eb 0%, #d9f99d 55%, #a7f3d0 100%), dot: #4d7c0f,
-            canvas: #eff4eb, surface: #f8fbf5e0, hover: #4d7c0f16, active: #4d7c0f25, player: #f8fbf5e0, border: #3f62121f,
-            strong: #3f621242, text: #1a2812, secondary: #435935, muted: #6d845f, accent: #4d7c0f, ready: #4d7c0f,
+            canvas: #eff4eb, surface: #f8fbf5eb, hover: #4d7c0f14, active: #4d7c0f24, player: #f8fbf5f2, border: #3f621221,
+            strong: #3f621247, text: #1a2812, secondary: #435935, muted: #6d845f, accent: #4d7c0f, ready: #4d7c0f,
         },
         {
             index: 21, id: "solar-cream", name: "Cream Editorial", category: "light", light: true,
             preview: @linear-gradient(135deg, #f7f1e3 0%, #fde68a 55%, #fdba74 100%), dot: #c2410c,
-            canvas: #f7f1e3, surface: #fbf7ed, hover: #c2410c16, active: #c2410c25, player: #fbf7ed, border: #78522a21,
+            canvas: #f7f1e3, surface: #fbf7ed, hover: #c2410c14, active: #c2410c24, player: #fbf7edf5, border: #78522a21,
             strong: #78522a47, text: #2b2118, secondary: #634d39, muted: #8c755e, accent: #c2410c, ready: #c2410c,
         },
     ];

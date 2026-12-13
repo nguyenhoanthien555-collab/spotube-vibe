@@ -1,4 +1,4 @@
-use crate::lyrics::Lyrics;
+use crate::lyrics::{Lyrics, TranslationMode};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
@@ -230,6 +230,11 @@ impl Queue {
 
     pub fn current(&self) -> Option<&Track> {
         self.queue.get(self.current_index)
+    }
+
+    pub fn save_current_translation(&mut self, mode: TranslationMode, lines: Vec<String>) -> bool {
+        let Some(index) = self.current_index() else { return false };
+        self.queue[index].lyrics.as_mut().is_some_and(|lyrics| lyrics.save_translation(mode, lines))
     }
 
     pub fn save_current_lyrics(&mut self, id: &str, lyrics: Lyrics) -> bool {

@@ -19,12 +19,12 @@ component ListeningTile inherits Rectangle {
     min-width: 0px;
     preferred-width: 0px;
     horizontal-stretch: 1;
-    border-radius: 10px;
+    border-radius: 12px;
     border-width: 1px;
     border-color: Theme.current.border;
     background: Theme.current.surface;
     VerticalLayout {
-        padding: 10px;
+        padding: 12px;
         spacing: 5px;
         Text { text: root.label; color: Theme.current.secondary; font-size: 12px; wrap: word-wrap; }
         Text { text: root.value; color: Theme.current.text; font-weight: 700; font-size: 17px; wrap: word-wrap; }
@@ -78,7 +78,7 @@ export component ListeningPage inherits VerticalLayout {
             }
             if root.daily.length > 0: Text { text: "Hoạt động theo ngày"; color: Theme.current.text; font-weight: 700; }
             if root.daily.length > 0: HorizontalLayout {
-                height: 110px;
+                height: 112px;
                 spacing: 4px;
                 for day[i] in root.daily: Rectangle {
                     horizontal-stretch: 1;
@@ -90,10 +90,11 @@ export component ListeningPage inherits VerticalLayout {
                         height: parent.height - 21px;
                         Rectangle {
                             width: parent.width;
-                            height: max(2px, parent.height * day.progress);
+                            height: max(3px, parent.height * day.progress);
                             y: parent.height - self.height;
-                            border-radius: 3px;
+                            border-radius: 4px;
                             background: day.progress > 0 ? Theme.current.accent : Theme.current.border;
+                            animate height { duration: 220ms; easing: ease-out; }
                         }
                     }
                     if root.daily.length <= 7 || mod(i, 2) == 1: Text {

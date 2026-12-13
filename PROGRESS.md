@@ -1,5 +1,24 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Nâng cấp Sora Mobile độc lập, Audio Pro DSP, Stream Proxy, UI/Animations & Self-Updater (`2026-12-13 16:36 (+07:00)`)
+
+- **Hoạt động độc lập đầy đủ không cần Sora PC (PC Parity)**:
+  - **Home & Khám phá**: Tự động nạp bảng tin công khai `YouTube Music` (`FEmusic_home` / `FEmusic_explore` gồm `Tuyển tập nổi bật` và `Khám phá`) gộp mượt với 4 bản nhạc tích hợp sẵn (giữ đúng ràng buộc iOS XCTest).
+  - **Tìm kiếm & Bộ sưu tập**: Hỗ trợ tìm trực tiếp bài hát, `Album`, `Nghệ sĩ`, `Playlist` trên YouTube Music; nâng cấp tab `YouTube` sang bộ lọc Music Videos tốc độ cao (loại bỏ việc tải 24 trang HTML watch), làm sạch URL thumbnail `i.ytimg.com`, lưu lịch sử tìm kiếm theo thiết bị và nút xóa nhanh `×`.
+  - **Phát & Tải trực tuyến tốc độ cao (`stream_resolver.rs` + `stream_proxy.rs`)**: Giải mã stream âm thanh trực tiếp qua InnerTube (`ANDROID_VR` → `IOS` → `ANDROID_MUSIC` → `TVHTML5`), kèm proxy HTTP loopback `127.0.0.1` chia đoạn `Range` 512 KB (giải quyết tình trạng YouTube bóp băng thông GET không Range làm `NuPlayer` treo 47s → phát âm thanh chỉ sau ~2,8s; đồng bộ chunked Range cho nút `Tải bài` và `Đã tải`).
+  - **Thư viện cục bộ (`OnDeviceLibrary` — `mobile/src/library.rs`)**: Lưu trữ độc lập bài hát yêu thích (`♡`), tạo/sửa/xóa playlist `mobpl_*`, album/nghệ sĩ đã lưu ngay trên thiết bị, tự động gộp với Sora PC nếu ghép nối.
+  - **Lời bài hát & Dịch (`mobile/app/src/lyrics.rs`)**: Tra cứu LRCLIB theo tên/nghệ sĩ đã chuẩn hóa, fallback điểm số, dịch lời (Google GTX → MyMemory fallback + bộ chuyển tự Romaji/Hangul offline).
+- **Đồ họa, Hub Bento, Animations & Cuộn mượt**:
+  - Bổ sung 20 icon SVG vector trong `mobile/app/ui/icons/`, hiệu ứng nền `ambient-color` toàn màn hình từ ảnh bìa (`x: 0px; y: 0px`), gallery **Anime / Japanese** (`Dreamxiety`, `Melu-chan`, `Kourihase`...), `VisualizerBars`, `PlayingMiniBars`, hiệu ứng chuyển mượt `ease-out`, và thiết kế lại Hub **Thư viện** dạng lưới Bento 2×2 + mục `Trên thiết bị`.
+  - Khắc phục triệt để lỗi giật/khóa cuộn: thay `ScrollView` lồng ngang trong `Settings` bằng `Flickable` khóa trục ngang (`content-height: self.height`), gỡ ràng buộc `content-y` phản ứng trên `ListView` Search, gom lệnh `Command::Load` trong `player.rs`, và cập nhật ảnh bìa có chủ đích (`patch_cover_rows`) thay vì dựng lại toàn bộ `VecModel`.
+- **Audio Pro Studio & In-App Self-Updater**:
+  - Bổ sung EQ 10 dải + presets, Bass Boost, Reverb, Crossfade, Chuẩn hóa âm lượng, Visualizer trong `Settings` và kết nối JNI Android (`Equalizer`, `BassBoost`, `PresetReverb`, `LoudnessEnhancer`, dual-deck crossfade trong `player.rs`).
+  - Tích hợp kiểm tra cập nhật GitHub (`mobile/src/updater.rs`, `app_updater.rs`, `UpdateFileProvider.java`, `AndroidManifest.xml`), kiểm tra SHA-256 và gói cài APK trực tiếp trên Android.
+- **Kiểm chứng thực tế & Dọn dẹp**:
+  - Sửa lỗi link NDK (`NDK 30.0.16248370` cung cấp `_ZNSt6__ndk113__hash_memoryEPKvm` khớp `libskia.a`), build & ký thành công release APK `x86_64-linux-android` và pass `cargo check --release --locked --target aarch64-linux-android`.
+  - Chạy và kiểm chứng trực quan + `dumpsys audio` / `logcat` trên emulator `Yuna_API35` (`1080x2400`): xác nhận Home, Search mượt không snap-back, YouTube tab đủ thumbnail, phát trực tiếp `Lovers Rock` (`MediaPlayer state:started`, 44.1 kHz stereo), tải xuống vào `Đã tải` và phát lại khi bật `Offline`, đổi theme/Anime Wallpaper (`Dreamxiety`), thử nghiệm 10-band EQ, kiểm tra nút `Kiểm tra cập nhật` GitHub và 0 crash `AndroidRuntime:E`.
+  - Dọn các thư mục Rust `debug`/`scratch` cũ, giải phóng ~24,7 GB trên ổ `C:` (từ 8,74 GB lên 33,4 GB trống); giữ nguyên `mobile/app/Cargo.lock` cho workflow CI iOS trên macOS và giữ nguyên `version.json` / `E:\Spotube_released` theo quy tắc phát hành.
+
 ### Mini Wrapped trên điện thoại (`2026-12-13 10:26 (+07:00)`)
 
 - **Thư viện → Thống kê** có bộ lọc 7 ngày, 30 ngày và toàn bộ, thời lượng nghe, lượt phát, chuỗi ngày, khung giờ, biểu đồ và xếp hạng. Có thể phát lại bài từ xếp hạng hoặc xóa thống kê sau khi xác nhận. Dữ liệu thống kê lưu theo thiết bị và được ghi trên luồng nền.

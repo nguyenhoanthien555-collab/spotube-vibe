@@ -1,4 +1,6 @@
+mod app_updater;
 mod catalog;
+mod cover_cache;
 mod desktop;
 mod google_account;
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -6,21 +8,26 @@ mod import_audio;
 mod lyrics;
 mod player;
 mod stats;
+mod stream_proxy;
+mod stream_resolver;
 mod youtube;
 
+use app_updater::UpdateCheckResult;
 use catalog::Song;
+use cover_cache::{CoverPool, CoverResult};
 use desktop::{Collection, DesktopSource, LibraryContent, LibraryKind, PlaylistChange, Rating, RatingChange};
 #[cfg(any(target_os = "android", target_os = "ios"))]
 use google_account::BrowserReturn;
 use google_account::{AccountStatus, GoogleClient, GoogleFlow, GoogleSession};
-use player::{Command, Media, Update};
+use player::{Command, DspConfig, Media, Update};
 use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 use sora_mobile_core::{
     downloads::{AudioFormat, DownloadedTrack, Downloads, PlaybackSource},
+    library::{OnDeviceLibrary, SavedCollection},
     listening::Summary as ListeningSummary,
-    lyrics::Lyrics,
+    lyrics::{Lyrics, TRANSLATION_LINE_LIMIT, TranslationMode},
     queue::{Next, Previous, Queue, QueueWriter, Repeat, Track},
-    settings::Settings,
+    settings::{Settings, preset_bands},
     sleep::SleepDeadline,
 };
 use std::{
@@ -39,9 +46,55 @@ use youtube::SearchScope;
 
 slint::include_modules!();
 
+struct AnimeSpec {
+    id: &'static str,
+    name: &'static str,
+    collection: &'static str,
+    accent: &'static str,
+    accent2: &'static str,
+    bg_tint: &'static str,
+}
+
+const ANIME_PRESETS: &[AnimeSpec] = &[
+    AnimeSpec { id: "1b1EyjUuzWj2UeFUV2bWddKNByolfvGxe", name: "Melu-chan", collection: "Halloween 49th", accent: "#ed82bd", accent2: "#eb8888", bg_tint: "#1a1317" },
+    AnimeSpec { id: "1Fdv6BVbBUiOQKFIiKwIIwQpYFIrIM5Uv", name: "Kourihase", collection: "Halloween 49th", accent: "#ed79b6", accent2: "#8d7feb", bg_tint: "#1a1316" },
+    AnimeSpec { id: "1f1lv28WWHZZA_wBNVgCvjWR1oCYq7i9R", name: "Dreamxiety", collection: "Halloween 49th", accent: "#ed9482", accent2: "#88ebb9", bg_tint: "#1a1413" },
+    AnimeSpec { id: "1mkhW-lK8bsYMqNKSbtbCA4L-JsI6Bw9s", name: "Partyu", collection: "Halloween 49th", accent: "#82eddc", accent2: "#c2eb88", bg_tint: "#131a19" },
+    AnimeSpec { id: "1h-5RDtTB1YMhu1OWQKoXJuX7nSP5j6ND", name: "Porukana", collection: "Halloween 49th", accent: "#8294ed", accent2: "#88cdeb", bg_tint: "#13141a" },
+    AnimeSpec { id: "1CocdpLtrtGHKfSBhLBpZyLdyMkj-GonI", name: "Senkoru", collection: "Halloween 49th", accent: "#edb67b", accent2: "#e2eb88", bg_tint: "#1a1613" },
+    AnimeSpec { id: "1Od-yLkoqLxZcjulgEDbnFuFE3AQjS5wb", name: "Triantafyllia", collection: "Halloween 49th", accent: "#8299ed", accent2: "#b688eb", bg_tint: "#13151a" },
+    AnimeSpec { id: "1XDa5D93OabCec5BtBV7F5p6wb3ZK-eWI", name: "XETTE", collection: "Halloween 49th", accent: "#e177ed", accent2: "#eb5fa5", bg_tint: "#19131a" },
+    AnimeSpec { id: "1hzKFEnCzB7wDALUiuzIJaREOXWInVIYo", name: "Outer Worlds", collection: "Outer Worlds 48th", accent: "#6db5ed", accent2: "#9988eb", bg_tint: "#12161a" },
+    AnimeSpec { id: "1V9leMTdWy_r_bBchgPBlwOHDLVY_0WQ2", name: "hurbruh", collection: "Outer Worlds 48th", accent: "#75aced", accent2: "#88ebba", bg_tint: "#12161a" },
+    AnimeSpec { id: "1VFTTwRJAJxm1czYzPfr5h9R10ZSctM8k", name: "Pyo Winter", collection: "Winter 46th", accent: "#5ceda9", accent2: "#eb6a80", bg_tint: "#111a15" },
+    AnimeSpec { id: "1MErC4ePhuORlhGavdvK4ewL6nAlL2AHf", name: "YumiJi Spring", collection: "Spring 47th", accent: "#829eed", accent2: "#ebbc88", bg_tint: "#13151a" },
+];
+
+fn anime_thumb_url(id: &str, sz: u32) -> String {
+    format!("https://drive.google.com/thumbnail?id={id}&sz=w{sz}")
+}
+
+fn parse_hex_color(hex: &str) -> slint::Color {
+    let clean = hex.trim().trim_start_matches('#');
+    if clean.len() >= 6
+        && let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&clean[0..2], 16),
+            u8::from_str_radix(&clean[2..4], 16),
+            u8::from_str_radix(&clean[4..6], 16),
+        )
+    {
+        return slint::Color::from_rgb_u8(r, g, b);
+    }
+    slint::Color::from_rgb_u8(38, 56, 72)
+}
+
 #[derive(Default)]
 struct State {
+    data_dir: PathBuf,
     catalog: Vec<Song>,
+    ytm_home: Vec<Song>,
+    featured_collections: Vec<Collection>,
+    combined_home: Vec<Song>,
     desktop: Option<DesktopSource>,
     google: Option<GoogleSession>,
     google_path: PathBuf,
@@ -57,8 +110,10 @@ struct State {
     library_collections: Vec<Collection>,
     library_kind: Option<LibraryKind>,
     library_id: Option<String>,
+    library_meta: Option<SavedCollection>,
     library_generation: u64,
     home_rows: Rc<VecModel<SongRow>>,
+    featured_rows: Rc<VecModel<SongRow>>,
     search_rows: Rc<VecModel<SongRow>>,
     download_rows: Rc<VecModel<SongRow>>,
     local_rows: Rc<VecModel<SongRow>>,
@@ -66,6 +121,7 @@ struct State {
     queue_rows: Rc<VecModel<SongRow>>,
     library_rows: Rc<VecModel<SongRow>>,
     collection_rows: Rc<VecModel<SongRow>>,
+    anime_rows: Rc<VecModel<AnimeThemeItem>>,
     downloaded: Vec<DownloadedTrack>,
     saved_ids: HashSet<String>,
     downloading: HashSet<String>,
@@ -75,9 +131,13 @@ struct State {
     listening_tracks: Vec<Track>,
     settings: Settings,
     settings_path: PathBuf,
+    library: OnDeviceLibrary,
+    library_path: PathBuf,
     loaded: bool,
     opening: bool,
     streaming: bool,
+    playing_active: bool,
+    viz_phase: f32,
     playback_generation: u64,
     sleep_deadline: Option<SleepDeadline>,
     sleep_at_end: bool,
@@ -88,16 +148,36 @@ struct State {
     search_radio_generation: Option<u64>,
     cover_for: String,
     covers: HashMap<String, slint::Image>,
+    cover_ambients: HashMap<String, (u8, u8, u8)>,
     cover_order: VecDeque<String>,
-    cover_requests: HashSet<String>,
     cover_generation: u64,
+    cover_pool: Option<CoverPool>,
+    cover_tx: Option<mpsc::Sender<CoverResult>>,
+    cover_rx: Option<mpsc::Receiver<CoverResult>>,
     catalog_generation: u64,
     desktop_generation: u64,
     search_generation: Arc<AtomicU64>,
     lyrics_attempt: Option<(u64, String)>,
+    translation_attempt: Option<(u64, u64, TranslationMode)>,
+    last_synced_page: i32,
+    last_synced_playback: u64,
+    last_synced_desktop: u64,
+    update_info: Option<UpdateCheckResult>,
+    downloaded_apk: Option<PathBuf>,
+    anime_previews_loaded: bool,
 }
 
 impl State {
+    fn dsp_config(&self) -> DspConfig {
+        DspConfig {
+            eq_bands: self.settings.eq_bands,
+            bass_boost: self.settings.bass_boost,
+            reverb: self.settings.reverb,
+            normalize: self.settings.normalize,
+            crossfade_sec: self.settings.crossfade_sec,
+        }
+    }
+
     fn saved_tracks(&self, local: bool) -> impl Iterator<Item = &DownloadedTrack> {
         self.downloaded.iter().filter(move |entry| (entry.track.source == "local") == local)
     }
@@ -109,12 +189,26 @@ impl State {
             .filter(|account| account.for_source(source))
     }
 
-    fn home(&self) -> &[Song] {
-        if self.desktop_home.is_empty() {
+    fn rebuild_combined_home(&mut self) {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        // Keep desktop_home / built-in catalog first so offline/iOS tests always find Bossa Antigua immediately,
+        // followed seamlessly by live standalone YouTube Music Home picks.
+        let primary = if self.desktop_home.is_empty() {
             &self.catalog
         } else {
             &self.desktop_home
+        };
+        for song in primary.iter().chain(&self.ytm_home).chain(&self.catalog) {
+            if seen.insert(song.track.id.clone()) {
+                out.push(song.clone());
+            }
         }
+        self.combined_home = out;
+    }
+
+    fn home(&self) -> &[Song] {
+        &self.combined_home
     }
 
     fn song(&self, id: &str) -> Option<Song> {
@@ -122,13 +216,10 @@ impl State {
             .iter()
             .chain(&self.visible)
             .chain(&self.library_songs)
+            .chain(&self.ytm_home)
             .chain(&self.catalog)
             .chain(catalog::builtin())
-            .find(|song| {
-                song.track.id == id
-                    && song.stream_url.scheme() != "file"
-                    && !youtube::is_external(&song.track)
-            })
+            .find(|song| song.track.id == id && song.stream_url.scheme() != "file")
             .cloned()
             .or_else(|| {
                 let track = self
@@ -136,14 +227,37 @@ impl State {
                     .tracks()
                     .iter()
                     .chain(self.queue.recent())
-                    .find(|track| track.id == id && track.source == "sora-pc")?;
-                self.desktop.as_ref()?.song(track.clone())
+                    .chain(&self.library.liked)
+                    .chain(self.library.playlists.iter().flat_map(|p| p.tracks.iter()))
+                    .find(|track| track.id == id)?
+                    .clone();
+                if track.source == "sora-pc"
+                    && let Some(desktop) = self.desktop.as_ref()
+                    && let Some(song) = desktop.song(track.clone())
+                {
+                    return Some(song);
+                }
+                if stream_resolver::valid_video_id(&track.id) {
+                    let url = url::Url::parse(&format!("https://music.youtube.com/watch?v={}", track.id)).ok()?;
+                    let mut yt_track = track;
+                    if yt_track.source.is_empty() {
+                        yt_track.source = "ytm-direct".into();
+                    }
+                    return Some(Song {
+                        track: yt_track,
+                        download_url: Some(url.clone()),
+                        stream_url: url,
+                        format: None,
+                    });
+                }
+                None
             })
     }
 
     fn can_replay(&self, track: &Track) -> bool {
         self.saved_ids.contains(&track.id)
-            || (!self.settings.offline && self.song(&track.id).is_some())
+            || (!self.settings.offline
+                && (stream_resolver::valid_video_id(&track.id) || self.song(&track.id).is_some()))
     }
 
     fn tracks_on_page(&self, page: i32) -> &[Song] {
@@ -159,7 +273,7 @@ impl State {
             ("Đã tải", false)
         } else if self.downloading.contains(id) {
             ("Đang tải", false)
-        } else if has_url && !self.settings.offline {
+        } else if (has_url || stream_resolver::valid_video_id(id)) && !self.settings.offline {
             ("Tải", true)
         } else {
             ("", false)
@@ -214,8 +328,11 @@ impl State {
 
 enum Event {
     Catalog(u64, String, Result<Vec<Song>, String>),
+    YtmHome(u64, Result<youtube::HomeFeed, String>),
+    StreamResolved(u64, String, Result<stream_resolver::ResolvedStream, String>),
     DesktopConnection(u64, Result<Option<DesktopSource>, String>),
     DesktopCatalog(u64, Result<Vec<Song>, String>),
+    #[allow(dead_code)]
     PlaylistAccess(u64, bool),
     PlaylistChoices(u64, Result<Vec<Collection>, String>),
     PlaylistChanged(u64, u64, i32, Result<(), ureq::Error>),
@@ -226,12 +343,15 @@ enum Event {
     Library(u64, Result<LibraryContent, String>),
     Google(u64, AccountUpdate),
     Lyrics(u64, String, Result<Lyrics, String>),
+    Translation(u64, u64, TranslationMode, Result<Vec<String>, String>),
     DownloadFinished(String, Result<(), String>),
     QueueWriteFailed(String),
     Listening(stats::Update),
+    UpdateChecked(Result<UpdateCheckResult, String>),
+    UpdateProgress(u8),
+    UpdateDownloaded(Result<PathBuf, String>),
     #[cfg(any(target_os = "android", target_os = "ios"))]
     ImportFinished { saved: usize, existing: usize, unreadable: usize },
-    Cover(u64, String, Option<image::RgbaImage>),
 }
 
 enum SearchResults {
@@ -244,6 +364,40 @@ enum AccountUpdate {
     Start(Result<GoogleFlow, ureq::Error>),
     Claim(Result<GoogleSession, ureq::Error>),
     Logout(Result<(), ureq::Error>),
+}
+
+fn sync_hub_counts(ui: &SoraWindow, state: &State) {
+    ui.set_hub_playlists_count(state.library.playlists.len() as i32);
+    ui.set_hub_liked_count(state.library.liked.len() as i32);
+    ui.set_hub_albums_count(state.library.saved_albums.len() as i32);
+    ui.set_hub_artists_count(state.library.saved_artists.len() as i32);
+}
+
+fn sync_dsp_ui(ui: &SoraWindow, settings: &Settings) {
+    ui.set_eq_preset(settings.eq_preset.as_str().into());
+    let bands: Vec<i32> = settings.eq_bands.iter().map(|&v| i32::from(v)).collect();
+    ui.set_eq_bands(ModelRc::new(VecModel::from(bands)));
+    ui.set_bass_boost(i32::from(settings.bass_boost));
+    ui.set_reverb(i32::from(settings.reverb));
+    ui.set_crossfade_sec(i32::from(settings.crossfade_sec));
+    ui.set_normalize(settings.normalize);
+    ui.set_visualizer_mode(settings.visualizer_mode.as_str().into());
+}
+
+fn sync_search_history_ui(ui: &SoraWindow, settings: &Settings) {
+    let items: Vec<slint::SharedString> = settings
+        .search_history
+        .iter()
+        .map(|s| slint::SharedString::from(s.as_str()))
+        .collect();
+    ui.set_search_history(ModelRc::new(VecModel::from(items)));
+}
+
+fn save_library(ui: &SoraWindow, state: &State) {
+    if let Err(error) = state.library.save(&state.library_path) {
+        ui.set_status(format!("Không lưu được thư viện: {error}").into());
+    }
+    sync_hub_counts(ui, state);
 }
 
 fn refresh_account(ui: &SoraWindow, state: &mut State, sender: &mpsc::Sender<Event>) {
@@ -284,7 +438,7 @@ fn row(track: &Track, download_label: &str, can_download: bool) -> SongRow {
         artist: track.artist.as_str().into(),
         download_label: download_label.into(),
         can_download,
-        needs_source: youtube::is_external(track) && download_label != "Đã tải",
+        needs_source: false,
         ..SongRow::default()
     }
 }
@@ -313,15 +467,28 @@ fn track_row(state: &State, track: &Track, label: &str, available: bool) -> Song
     row
 }
 
+fn patch_cover_rows<'a>(
+    model: &VecModel<SongRow>,
+    thumbs: impl Iterator<Item = &'a str>,
+    target_url: &str,
+    artwork: &slint::Image,
+) {
+    for (index, thumb) in thumbs.enumerate() {
+        if thumb == target_url
+            && let Some(mut existing) = model.row_data(index)
+        {
+            existing.artwork = artwork.clone();
+            existing.has_art = true;
+            model.set_row_data(index, existing);
+        }
+    }
+}
+
 fn render_downloads(ui: &SoraWindow, state: &mut State) {
     state
         .downloaded
         .sort_by(|left, right| left.track.title.cmp(&right.track.title));
-    let bytes: u64 = state
-        .downloaded
-        .iter()
-        .map(|entry| entry.bytes)
-        .sum();
+    let bytes: u64 = state.downloaded.iter().map(|entry| entry.bytes).sum();
     ui.set_saved_storage(
         format!(
             "Nhạc trên thiết bị · {} bài · {:.1} MB",
@@ -337,7 +504,8 @@ fn update_download_rows(state: &State) {
     for (local, model) in [(false, &state.download_rows), (true, &state.local_rows)] {
         update_rows(
             model,
-            state.saved_tracks(local)
+            state
+                .saved_tracks(local)
                 .map(|entry| track_row(state, &entry.track, "", false))
                 .collect(),
         );
@@ -371,64 +539,92 @@ fn filter_catalog(state: &mut State, query: &str) {
     };
     let mut seen = HashSet::new();
     let mut songs = Vec::new();
-    for entry in state
-        .downloaded
-        .iter()
-        .filter(|entry| matches(&entry.track))
-    {
-        if let Ok(url) = url::Url::from_file_path(&entry.audio_path) {
-            if seen.insert(entry.track.id.as_str()) {
-                songs.push(Song {
-                    track: entry.track.clone(),
-                    stream_url: url,
-                    download_url: None,
-                    format: None,
-                });
-            }
+    for entry in state.downloaded.iter().filter(|entry| matches(&entry.track)) {
+        if let Ok(url) = url::Url::from_file_path(&entry.audio_path)
+            && seen.insert(entry.track.id.as_str())
+        {
+            songs.push(Song {
+                track: entry.track.clone(),
+                stream_url: url,
+                download_url: None,
+                format: None,
+            });
         }
     }
     if !state.settings.offline {
-        songs.extend(
-            state
-                .catalog
-                .iter()
-                .filter(|song| matches(&song.track) && seen.insert(song.track.id.as_str()))
-                .cloned(),
-        );
+        for song in state
+            .catalog
+            .iter()
+            .chain(&state.ytm_home)
+            .filter(|song| matches(&song.track))
+        {
+            if seen.insert(song.track.id.as_str()) {
+                songs.push(song.clone());
+            }
+        }
     }
     state.visible = songs;
     update_catalog_rows(state, &state.visible, &state.search_rows);
 }
 
-fn request_covers(
-    state: &mut State,
-    sender: &mpsc::Sender<Event>,
-    urls: impl IntoIterator<Item = String>,
-) {
+fn request_covers(state: &State, urls: impl IntoIterator<Item = String>) {
     if state.settings.offline {
         return;
     }
-    let urls = urls
-        .into_iter()
-        .filter(|url| {
-            !url.is_empty()
-                && !state.covers.contains_key(url)
-                && state.cover_requests.insert(url.clone())
-        })
-        .collect::<Vec<_>>();
-    if urls.is_empty() {
+    let (Some(pool), Some(tx)) = (state.cover_pool.as_ref(), state.cover_tx.as_ref()) else {
+        return;
+    };
+    for url in urls {
+        if !url.is_empty() && !state.covers.contains_key(&url) {
+            pool.enqueue(state.cover_generation, url, tx.clone());
+        }
+    }
+}
+
+fn apply_ambient_for_current(ui: &SoraWindow, state: &State) {
+    let theme = ui.global::<Theme>();
+    if let Some((r, g, b)) = state.cover_ambients.get(&state.cover_for) {
+        theme.set_ambient_color(slint::Color::from_rgb_u8(*r, *g, *b));
+    } else if !theme.get_has_wallpaper() {
+        theme.set_ambient_color(slint::Color::from_rgb_u8(38, 56, 72));
+    }
+}
+
+fn apply_anime_wallpaper(ui: &SoraWindow, state: &mut State, id: &str) {
+    let theme = ui.global::<Theme>();
+    if id.is_empty() {
+        theme.set_has_wallpaper(false);
+        theme.set_wallpaper(slint::Image::default());
+        theme.set_active_anime_id("".into());
+        theme.set_active_anime_name("".into());
+        state.settings.anime_wallpaper.clear();
+        apply_ambient_for_current(ui, state);
+        save_settings(ui, state);
         return;
     }
-    let sender = sender.clone();
-    let generation = state.cover_generation;
-    std::thread::spawn(move || {
-        for url in urls {
-            let artwork = catalog::cover(&url);
-            if sender.send(Event::Cover(generation, url, artwork)).is_err() {
-                break;
-            }
+    let Some(spec) = ANIME_PRESETS.iter().find(|s| s.id == id) else {
+        return;
+    };
+    theme.set_active_anime_id(spec.id.into());
+    theme.set_active_anime_name(spec.name.into());
+    theme.set_anime_accent(parse_hex_color(spec.accent));
+    theme.set_anime_tint(parse_hex_color(spec.bg_tint));
+    theme.set_ambient_color(parse_hex_color(spec.accent));
+    state.settings.anime_wallpaper = spec.id.to_owned();
+    save_settings(ui, state);
+
+    let wp_url = anime_thumb_url(spec.id, 1200);
+    if let Some(img) = state.covers.get(&wp_url) {
+        theme.set_wallpaper(img.clone());
+        theme.set_has_wallpaper(true);
+    } else {
+        let thumb_url = anime_thumb_url(spec.id, 400);
+        if let Some(preview) = state.covers.get(&thumb_url) {
+            theme.set_wallpaper(preview.clone());
+            theme.set_has_wallpaper(true);
         }
-    });
+        request_covers(state, [wp_url]);
+    }
 }
 
 fn search_catalog(
@@ -440,12 +636,10 @@ fn search_catalog(
 ) -> Result<Vec<Song>, String> {
     if let Some(source) =
         source.filter(|_| scope == SearchScope::Music && !youtube::is_watch_link(query))
+        && let Ok(songs) = source.search(query)
+        && !songs.is_empty()
     {
-        if let Ok(songs) = source.search(query) {
-            if !songs.is_empty() {
-                return Ok(songs);
-            }
-        }
+        return Ok(songs);
     }
     let from_source = |songs: Vec<Song>| match source {
         Some(source) => songs
@@ -460,14 +654,26 @@ fn search_catalog(
 }
 
 fn request_search_radio(state: &mut State, sender: &mpsc::Sender<Event>) {
-    let (Some(source), Some(seed)) = (state.desktop.clone(), state.queue.current().cloned()) else {
+    let Some(seed) = state.queue.current().cloned() else {
         return;
     };
+    if !stream_resolver::valid_video_id(&seed.id) {
+        return;
+    }
+    let source = state.desktop.clone();
     let generation = state.playback_generation;
     state.search_radio_generation = Some(generation);
     let sender = sender.clone();
     std::thread::spawn(move || {
-        let tracks = source.search_radio(&seed).unwrap_or_default();
+        let tracks = if let Some(source) = source {
+            source
+                .search_radio(&seed)
+                .ok()
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| youtube::radio_next(&seed.id, 18).unwrap_or_default())
+        } else {
+            youtube::radio_next(&seed.id, 18).unwrap_or_default()
+        };
         let _ = sender.send(Event::SearchRadio(generation, tracks));
     });
 }
@@ -488,6 +694,7 @@ fn update_catalog_rows(state: &State, songs: &[Song], model: &VecModel<SongRow>)
 
 fn refresh_catalog(ui: &SoraWindow, state: &State) {
     update_catalog_rows(state, state.home(), &state.home_rows);
+    render_collections(state, &state.featured_collections, &state.featured_rows);
     if state.search_collections.is_empty() {
         update_catalog_rows(state, &state.visible, &state.search_rows);
     } else {
@@ -521,26 +728,188 @@ fn render_collections(state: &State, collections: &[Collection], model: &VecMode
     update_rows(model, rows);
 }
 
+fn song_from_track(state: &State, track: Track) -> Song {
+    if let Some(desktop) = state.desktop.as_ref()
+        && track.source == "sora-pc"
+        && let Some(song) = desktop.song(track.clone())
+    {
+        return song;
+    }
+    let watch = url::Url::parse(&format!("https://music.youtube.com/watch?v={}", track.id))
+        .unwrap_or_else(|_| url::Url::parse("https://music.youtube.com/").expect("static"));
+    let dl = if stream_resolver::valid_video_id(&track.id) {
+        Some(watch.clone())
+    } else {
+        None
+    };
+    Song {
+        track,
+        stream_url: watch,
+        download_url: dl,
+        format: None,
+    }
+}
+
 fn fetch_library(ui: &SoraWindow, state: &mut State, sender: &mpsc::Sender<Event>) {
     let id = state.library_id.clone();
-    ui.set_library_playlists(matches!(state.library_kind, Some(LibraryKind::Playlists)));
-    ui.set_playlist_local(id.as_ref().is_some_and(|id| id.starts_with("localpl_")));
+    let kind = state.library_kind;
+    ui.set_library_playlists(matches!(kind, Some(LibraryKind::Playlists)));
+    let is_device_pl = id.as_ref().is_some_and(|id| id.starts_with("mobpl_"));
+    let is_pc_pl = id.as_ref().is_some_and(|id| id.starts_with("localpl_"));
+    ui.set_playlist_local(is_device_pl || is_pc_pl);
+    ui.set_playlist_editable(!state.settings.offline);
     state.library_generation += 1;
     let generation = state.library_generation;
     state.library_songs.clear();
     ui.set_library_download_count(0);
     ui.set_library_subtitle("".into());
     ui.set_library_loading(false);
+    ui.set_library_can_save(false);
+    ui.set_library_saved(false);
     if id.is_none() {
         state.library_collections.clear();
+        state.library_meta = None;
         render_collections(state, &state.library_collections, &state.collection_rows);
     }
     state.library_rows.set_vec(Vec::new());
+
+    // Handle on-device playlist directly
+    if let Some(pl_id) = id.as_deref().filter(|s| s.starts_with("mobpl_")) {
+        if let Some(pl) = state.library.playlist(pl_id).cloned() {
+            ui.set_library_title(pl.title.as_str().into());
+            ui.set_library_subtitle(format!("{} bài hát · Trên thiết bị", pl.tracks.len()).into());
+            ui.set_library_status("".into());
+            let urls: Vec<_> = pl.tracks.iter().take(12).map(|t| t.thumbnail.clone()).collect();
+            request_covers(state, urls);
+            state.library_songs = pl.tracks.into_iter().map(|t| song_from_track(state, t)).collect();
+            update_catalog_rows(state, &state.library_songs, &state.library_rows);
+            let available = state
+                .library_songs
+                .iter()
+                .filter(|song| state.download_action(&song.track.id, song.download_url.is_some()).1)
+                .count();
+            ui.set_library_download_count(available as i32);
+        } else {
+            ui.set_library_status("Không tìm thấy playlist trên thiết bị".into());
+        }
+        return;
+    }
+
+    // Handle Liked Songs standalone when PC isn't connected
+    if matches!(kind, Some(LibraryKind::Liked)) && id.is_none() && state.desktop.is_none() {
+        let liked = state.library.liked.clone();
+        if liked.is_empty() {
+            ui.set_library_status(if state.settings.offline {
+                "Tắt Offline để mở thư viện Sora PC".into()
+            } else {
+                "Kết nối Sora PC để mở thư viện".into()
+            });
+        } else {
+            ui.set_library_subtitle(format!("{} bài hát đã thích", liked.len()).into());
+            ui.set_library_status("".into());
+            let urls: Vec<_> = liked.iter().take(12).map(|t| t.thumbnail.clone()).collect();
+            request_covers(state, urls);
+            state.library_songs = liked.into_iter().map(|t| song_from_track(state, t)).collect();
+            update_catalog_rows(state, &state.library_songs, &state.library_rows);
+            let available = state
+                .library_songs
+                .iter()
+                .filter(|song| state.download_action(&song.track.id, song.download_url.is_some()).1)
+                .count();
+            ui.set_library_download_count(available as i32);
+        }
+        return;
+    }
+
+    // Standalone album/artist/playlist detail browse (when opened from Search or Home or Saved)
+    if let (Some(col_id), Some(kind)) = (id.clone(), kind)
+        && state.desktop.is_none()
+    {
+        if matches!(kind, LibraryKind::Albums | LibraryKind::Artists) {
+            ui.set_library_can_save(true);
+            let is_saved = match kind {
+                LibraryKind::Albums => state.library.is_album_saved(&col_id),
+                LibraryKind::Artists => state.library.is_artist_saved(&col_id),
+                _ => false,
+            };
+            ui.set_library_saved(is_saved);
+        }
+        if state.settings.offline {
+            ui.set_library_status("Tắt Offline để mở nội dung trực tuyến".into());
+            return;
+        }
+        ui.set_library_status("Đang tải…".into());
+        ui.set_library_loading(true);
+        let sender = sender.clone();
+        std::thread::spawn(move || {
+            let result = youtube::browse_collection(kind, &col_id)
+                .map(|detail| LibraryContent::Tracks {
+                    title: detail.title,
+                    subtitle: detail.subtitle,
+                    songs: detail.songs,
+                })
+                .map_err(|error| error.to_string());
+            let _ = sender.send(Event::Library(generation, result));
+        });
+        return;
+    }
+
+    // Populate on-device collections even before/without PC connection
+    if id.is_none()
+        && let Some(kind) = kind
+        && state.desktop.is_none()
+    {
+        let on_device: Vec<Collection> = match kind {
+            LibraryKind::Playlists => state
+                .library
+                .playlists
+                .iter()
+                .map(|pl| Collection {
+                    id: pl.id.clone(),
+                    title: pl.title.clone(),
+                    subtitle: format!("{} bài hát · Trên thiết bị", pl.tracks.len()),
+                    thumbnail: pl.tracks.first().map_or_else(String::new, |t| t.thumbnail.clone()),
+                })
+                .collect(),
+            LibraryKind::Albums => state
+                .library
+                .saved_albums
+                .iter()
+                .map(|a| Collection {
+                    id: a.id.clone(),
+                    title: a.title.clone(),
+                    subtitle: a.subtitle.clone(),
+                    thumbnail: a.thumbnail.clone(),
+                })
+                .collect(),
+            LibraryKind::Artists => state
+                .library
+                .saved_artists
+                .iter()
+                .map(|a| Collection {
+                    id: a.id.clone(),
+                    title: a.title.clone(),
+                    subtitle: a.subtitle.clone(),
+                    thumbnail: a.thumbnail.clone(),
+                })
+                .collect(),
+            LibraryKind::Liked => Vec::new(),
+        };
+        if !on_device.is_empty() {
+            let urls: Vec<_> = on_device.iter().take(12).map(|c| c.thumbnail.clone()).collect();
+            request_covers(state, urls);
+            state.library_collections = on_device;
+            render_collections(state, &state.library_collections, &state.collection_rows);
+            ui.set_library_status("".into());
+            return;
+        }
+    }
+
     if state.settings.offline {
         ui.set_library_status("Tắt Offline để mở thư viện Sora PC".into());
         return;
     }
-    let (Some(kind), Some(source)) = (state.library_kind, state.desktop.clone()) else {
+    let (Some(kind), Some(source)) = (kind, state.desktop.clone()) else {
         ui.set_library_status("Kết nối Sora PC để mở thư viện".into());
         return;
     };
@@ -548,10 +917,23 @@ fn fetch_library(ui: &SoraWindow, state: &mut State, sender: &mpsc::Sender<Event
     ui.set_library_loading(true);
     let sender = sender.clone();
     let google = state.google_account().cloned();
+    let device_playlists = if matches!(kind, LibraryKind::Playlists) && id.is_none() {
+        state
+            .library
+            .playlists
+            .iter()
+            .map(|pl| Collection {
+                id: pl.id.clone(),
+                title: pl.title.clone(),
+                subtitle: format!("{} bài hát · Trên thiết bị", pl.tracks.len()),
+                thumbnail: pl.tracks.first().map_or_else(String::new, |t| t.thumbnail.clone()),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     std::thread::spawn(move || {
-        let google_id = id
-            .as_deref()
-            .and_then(|value| value.strip_prefix("google:"));
+        let google_id = id.as_deref().and_then(|value| value.strip_prefix("google:"));
         let result = match (google, kind, id.is_none(), google_id) {
             (Some(account), LibraryKind::Playlists, true, _)
             | (Some(account), LibraryKind::Liked, _, _)
@@ -562,7 +944,15 @@ fn fetch_library(ui: &SoraWindow, state: &mut State, sender: &mpsc::Sender<Event
                 .library(kind, id.as_deref())
                 .map_err(|error| error.to_string()),
         };
-        let _ = sender.send(Event::Library(generation, result));
+        let merged = match result {
+            Ok(LibraryContent::Collections(mut items, auth)) => {
+                let mut merged = device_playlists;
+                merged.append(&mut items);
+                Ok(LibraryContent::Collections(merged, auth))
+            }
+            other => other,
+        };
+        let _ = sender.send(Event::Library(generation, merged));
     });
 }
 
@@ -581,7 +971,7 @@ fn render_queue(ui: &SoraWindow, state: &State) {
         queue
             .tracks()
             .iter()
-            .map(|track| row(track, "", false))
+            .map(|track| track_row(state, track, "", false))
             .collect(),
     );
 }
@@ -626,18 +1016,26 @@ fn render_listening(ui: &SoraWindow, state: &mut State, summary: ListeningSummar
         row("Giờ nghe nhiều nhất", peak),
     ];
     let max = summary.daily.iter().map(|(_, ms)| *ms).max().unwrap_or(0).max(1);
-    let days = summary.daily.into_iter().map(|(label, ms)| ListeningDay {
-        label: label.into(),
-        value: listening_duration(ms).into(),
-        progress: ms as f32 / max as f32,
-    }).collect::<Vec<_>>();
+    let days = summary
+        .daily
+        .into_iter()
+        .map(|(label, ms)| ListeningDay {
+            label: label.into(),
+            value: listening_duration(ms).into(),
+            progress: ms as f32 / max as f32,
+        })
+        .collect::<Vec<_>>();
     let mut tracks = Vec::new();
     state.listening_tracks.clear();
     for (track, plays) in summary.top_tracks {
         tracks.push(row(&track.title, format!("{plays} lượt")));
         state.listening_tracks.push(track);
     }
-    let artists = summary.top_artists.into_iter().map(|(artist, ms)| row(&artist, listening_duration(ms))).collect::<Vec<_>>();
+    let artists = summary
+        .top_artists
+        .into_iter()
+        .map(|(artist, ms)| row(&artist, listening_duration(ms)))
+        .collect::<Vec<_>>();
     ui.set_listening_totals(ModelRc::new(VecModel::from(totals)));
     ui.set_listening_days(ModelRc::new(VecModel::from(days)));
     ui.set_listening_tracks(ModelRc::new(VecModel::from(tracks)));
@@ -665,13 +1063,14 @@ fn render_track(ui: &SoraWindow, state: &State) {
     if ui.get_playing_id().as_str() != id {
         ui.set_lyrics_status("".into());
         ui.set_lyrics_retry(false);
-        ui.set_playing_liked(false);
     }
     ui.set_playing_id(id.into());
     ui.set_playing_title(track.map_or("", |track| &track.title).into());
     ui.set_playing_artist(track.map_or("", |track| &track.artist).into());
-    ui.set_playing_playlist_eligible(track.is_some_and(DesktopSource::can_add_to_playlist));
+    ui.set_playing_playlist_eligible(track.is_some());
+    ui.set_playing_liked(track.is_some_and(|t| state.library.is_liked(&t.id)));
     render_lyrics(ui, track.and_then(|track| track.lyrics.as_ref()));
+    render_translation(ui, state);
     render_current_download(ui, state);
 }
 
@@ -679,19 +1078,20 @@ fn request_rating(ui: &SoraWindow, state: &mut State, sender: &mpsc::Sender<Even
     if ui.get_page() != 5 || state.rating_change.is_some() {
         return;
     }
-    let track = state.queue.current().filter(|track| DesktopSource::can_add_to_playlist(track));
-    let (Some(source), Some(track)) = (state.desktop.as_ref(), track) else {
+    let Some(track) = state.queue.current() else {
         state.rating_editable = false;
         ui.set_rating_busy(false);
         return;
     };
-    if state.settings.offline || state.google_account().is_some() {
+    let locally_liked = state.library.is_liked(&track.id);
+    if state.settings.offline || state.desktop.is_none() || !DesktopSource::can_add_to_playlist(track) || state.google_account().is_some() {
         state.rating_probe = None;
         state.rating_editable = false;
         ui.set_rating_busy(false);
-        ui.set_playing_liked(false);
+        ui.set_playing_liked(locally_liked);
         return;
     }
+    let Some(source) = state.desktop.as_ref() else { return };
     let key = (state.desktop_generation, state.playback_generation);
     if state.rating_probe == Some(key) {
         return;
@@ -766,6 +1166,66 @@ fn request_lyrics(ui: &SoraWindow, state: &mut State, sender: &mpsc::Sender<Even
     });
 }
 
+fn render_translation(ui: &SoraWindow, state: &State) {
+    let translated = state
+        .queue
+        .current()
+        .and_then(|track| track.lyrics.as_ref())
+        .and_then(|lyrics| lyrics.translation(state.settings.lyrics_translation))
+        .unwrap_or_default()
+        .iter()
+        .map(|line| slint::SharedString::from(line.as_str()))
+        .collect::<Vec<_>>();
+    ui.set_translated_rows(ModelRc::new(VecModel::from(translated)));
+    ui.set_translation_notice("".into());
+    ui.set_translation_retry(false);
+}
+
+fn request_translation(ui: &SoraWindow, state: &mut State, sender: &mpsc::Sender<Event>) {
+    let mode = state.settings.lyrics_translation;
+    if ui.get_page() != 5 || ui.get_plain_mode() || mode == TranslationMode::Off {
+        return;
+    }
+    let Some(track) = state.queue.current() else { return };
+    let Some(lyrics) = track.lyrics.as_ref() else { return };
+    if lyrics.synced.is_empty() || lyrics.translation(mode).is_some() {
+        return;
+    }
+    let key = (state.desktop_generation, state.playback_generation, mode);
+    if state.translation_attempt == Some(key) {
+        return;
+    }
+    if state.settings.offline {
+        let notice = "Bản dịch này chưa được lưu để xem offline.";
+        if ui.get_translation_notice().as_str() != notice {
+            ui.set_translation_notice(notice.into());
+            ui.set_translation_retry(false);
+        }
+        return;
+    }
+    let source = state.desktop.clone();
+    let lines: Vec<String> = lyrics
+        .synced
+        .iter()
+        .take(TRANSLATION_LINE_LIMIT)
+        .map(|line| line.text.clone())
+        .collect();
+    let (id, sender) = (track.id.clone(), sender.clone());
+    state.translation_attempt = Some(key);
+    ui.set_translation_notice("Đang tải bản dịch…".into());
+    ui.set_translation_retry(false);
+    std::thread::spawn(move || {
+        let result = if let Some(src) = source {
+            src.translate_lyrics(&id, mode, lines.clone())
+                .map_err(|e| e.to_string())
+                .or_else(|_| lyrics::translate_standalone(mode, &lines))
+        } else {
+            lyrics::translate_standalone(mode, &lines)
+        };
+        let _ = sender.send(Event::Translation(key.0, key.1, key.2, result));
+    });
+}
+
 fn render_current_download(ui: &SoraWindow, state: &State) {
     let (label, available) = state.queue.current().map_or(("", false), |track| {
         let has_url = state
@@ -777,11 +1237,28 @@ fn render_current_download(ui: &SoraWindow, state: &State) {
     ui.set_can_download_current(available);
 }
 
+fn prewarm_next_track(state: &State, downloads: &Downloads) {
+    if state.settings.offline || state.desktop.is_some() {
+        return;
+    }
+    let Some(idx) = state.queue.current_index() else { return };
+    if let Some(next) = state.queue.tracks().get(idx + 1)
+        && downloads.audio_path(&next.id).is_none()
+        && stream_resolver::valid_video_id(&next.id)
+    {
+        let next_id = next.id.clone();
+        std::thread::spawn(move || {
+            let _ = stream_resolver::prewarm(&next_id);
+        });
+    }
+}
+
 fn play(
     ui: &SoraWindow,
     state: &mut State,
     downloads: &Downloads,
     controls: &mpsc::Sender<Command>,
+    events: &mpsc::Sender<Event>,
 ) {
     if let Some(recorder) = &mut state.recorder {
         recorder.finish_track();
@@ -790,45 +1267,142 @@ fn play(
     state.loaded = false;
     state.opening = false;
     state.streaming = false;
+    state.playing_active = false;
     state.playback_generation += 1;
     state.search_radio_generation = None;
     ui.set_elapsed(0.0);
     ui.set_duration(0.0);
     ui.set_playing(false);
     render_track(ui, state);
-    let Some(track) = state.queue.current() else {
+    let Some(track) = state.queue.current().cloned() else {
         return;
     };
-    let media = match downloads.playback_source(&track.id, !state.settings.offline) {
-        PlaybackSource::Downloaded(path) => Some(Media::File(path)),
-        PlaybackSource::Online => state
-            .song(&track.id)
-            .map(|song| Media::Online(song.stream_url.to_string())),
+
+    // Update cover & ambient immediately
+    if track.thumbnail != state.cover_for {
+        state.cover_for = track.thumbnail.clone();
+        ui.set_has_art(false);
+        if let Some(art) = state.covers.get(&state.cover_for) {
+            ui.set_artwork(art.clone());
+            ui.set_has_art(true);
+            apply_ambient_for_current(ui, state);
+        } else {
+            request_covers(state, [state.cover_for.clone()]);
+        }
+    }
+
+    let vol = f32::from(state.settings.volume) / 100.0;
+    let spd = f32::from(state.settings.speed) / 100.0;
+    let dsp = state.dsp_config();
+
+    match downloads.playback_source(&track.id, !state.settings.offline) {
+        PlaybackSource::Downloaded(path) => {
+            ui.set_engine_state(2);
+            ui.set_status("Đang mở bài hát…".into());
+            state.streaming = false;
+            state.loaded = controls
+                .send(Command::Load(
+                    state.playback_generation,
+                    Media::File(path),
+                    vol,
+                    spd,
+                    dsp,
+                ))
+                .is_ok();
+            state.opening = state.loaded;
+        }
         PlaybackSource::UnavailableOffline => {
             let _ = controls.send(Command::Stop(state.playback_generation));
+            ui.set_engine_state(0);
             ui.set_status("Bật Offline · bài này chưa tải".into());
-            return;
         }
-    };
-    let Some(media) = media else {
-        let _ = controls.send(Command::Stop(state.playback_generation));
-        ui.set_status("Bài hát này chưa sẵn sàng để phát".into());
-        return;
-    };
-    ui.set_status("Đang mở bài hát…".into());
-    state.streaming = matches!(media, Media::Online(_));
-    state.loaded = controls
-        .send(Command::Load(
-            state.playback_generation,
-            media,
-            f32::from(state.settings.volume) / 100.0,
-            f32::from(state.settings.speed) / 100.0,
-        ))
-        .is_ok();
-    state.opening = state.loaded;
+        PlaybackSource::Online => {
+            if track.source == "sora-pc"
+                && let Some(desktop) = state.desktop.as_ref()
+                && let Some(song) = desktop.song(track.clone())
+            {
+                ui.set_engine_state(2);
+                ui.set_status("Đang mở bài hát…".into());
+                state.streaming = true;
+                state.loaded = controls
+                    .send(Command::Load(
+                        state.playback_generation,
+                        Media::Online(song.stream_url.to_string()),
+                        vol,
+                        spd,
+                        dsp,
+                    ))
+                    .is_ok();
+                state.opening = state.loaded;
+            } else if stream_resolver::valid_video_id(&track.id) {
+                if let Some(cached) = stream_resolver::cached(&track.id) {
+                    ui.set_engine_state(2);
+                    ui.set_status("Đang phát tức thì…".into());
+                    state.streaming = true;
+                    state.loaded = controls
+                        .send(Command::Load(
+                            state.playback_generation,
+                            Media::OnlineWithHeaders(cached.url.to_string(), cached.user_agent),
+                            vol,
+                            spd,
+                            dsp,
+                        ))
+                        .is_ok();
+                    state.opening = state.loaded;
+                } else {
+                    ui.set_engine_state(1);
+                    ui.set_status("Đang tải luồng phát…".into());
+                    state.streaming = true;
+                    state.opening = true;
+                    let generation = state.playback_generation;
+                    let id = track.id.clone();
+                    let events = events.clone();
+                    std::thread::spawn(move || {
+                        let res = stream_resolver::resolve(&id, false);
+                        let _ = events.send(Event::StreamResolved(generation, id, res));
+                    });
+                }
+            } else if let Some(song) = state.song(&track.id) {
+                ui.set_engine_state(2);
+                ui.set_status("Đang mở bài hát…".into());
+                state.streaming = true;
+                state.loaded = controls
+                    .send(Command::Load(
+                        state.playback_generation,
+                        Media::Online(song.stream_url.to_string()),
+                        vol,
+                        spd,
+                        dsp,
+                    ))
+                    .is_ok();
+                state.opening = state.loaded;
+            } else {
+                let _ = controls.send(Command::Stop(state.playback_generation));
+                ui.set_engine_state(0);
+                ui.set_status("Bài hát này chưa sẵn sàng để phát".into());
+            }
+        }
+    }
+    prewarm_next_track(state, downloads);
 }
 
 fn transfer(downloads: &Downloads, song: Song) -> Result<(), Box<dyn std::error::Error>> {
+    let is_youtube_watch = song.track.source == "ytm-direct"
+        || song
+            .download_url
+            .as_ref()
+            .is_some_and(|u| u.host_str().is_some_and(|h| h.contains("youtube.com")) && u.path() == "/watch");
+
+    if is_youtube_watch || song.download_url.is_none() {
+        if !stream_resolver::valid_video_id(&song.track.id) {
+            return Err("Nguồn nhạc không cấp URL tải".into());
+        }
+        let resolved = stream_resolver::resolve(&song.track.id, false)
+            .map_err(std::io::Error::other)?;
+        stream_proxy::download_resolved(&resolved, downloads, song.track)?;
+        return Ok(());
+    }
+
     let address = song
         .download_url
         .as_ref()
@@ -885,11 +1459,14 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         Queue::default()
     });
     let settings_path = data_directory.join("settings.json");
+    let library_path = data_directory.join("library.json");
     let google_path = data_directory.join("google_session.json");
     let settings = Settings::read(&settings_path).unwrap_or_else(|error| {
         ui.set_status(format!("Không đọc được cài đặt: {error}").into());
         Settings::default()
     });
+    let library = OnDeviceLibrary::read(&library_path).unwrap_or_default();
+
     let theme = ui.global::<Theme>();
     let preset = theme
         .get_presets()
@@ -899,8 +1476,13 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     ui.set_volume(f32::from(settings.volume));
     ui.set_speed(i32::from(settings.speed));
     ui.set_offline(settings.offline);
+    ui.set_playlist_editable(!settings.offline);
+    ui.set_lyric_language(settings.lyrics_translation.index());
     ui.set_desktop_url(settings.desktop_url.as_str().into());
-    ui.set_version(env!("CARGO_PKG_VERSION").into());
+    ui.set_version(app_updater::local_version().into());
+    sync_dsp_ui(&ui, &settings);
+    sync_search_history_ui(&ui, &settings);
+
     let (events, updates) = mpsc::channel();
     let queue_events = events.clone();
     let queue_writer = QueueWriter::start(queue_path, move |error| {
@@ -910,7 +1492,28 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let recorder = stats::Recorder::start(data_directory.join("listening.json"), move |update| {
         let _ = listening_events.send(Event::Listening(update));
     })?;
-    let state = Rc::new(RefCell::new(State {
+
+    let cover_pool = CoverPool::start(data_directory.join("covers"));
+    let (cover_tx, cover_rx) = mpsc::channel::<CoverResult>();
+
+    let anime_items: Vec<AnimeThemeItem> = ANIME_PRESETS
+        .iter()
+        .map(|spec| AnimeThemeItem {
+            id: spec.id.into(),
+            name: spec.name.into(),
+            collection: spec.collection.into(),
+            accent: parse_hex_color(spec.accent),
+            accent2: parse_hex_color(spec.accent2),
+            bg_tint: parse_hex_color(spec.bg_tint),
+            preview: slint::Image::default(),
+            has_preview: false,
+        })
+        .collect();
+    let anime_rows = Rc::new(VecModel::from(anime_items));
+    theme.set_anime_choices(ModelRc::from(anime_rows.clone()));
+
+    let mut initial_state = State {
+        data_dir: data_directory.clone(),
         catalog: catalog::builtin().to_vec(),
         downloaded,
         saved_ids,
@@ -919,29 +1522,42 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         recorder: Some(recorder),
         settings,
         settings_path,
+        library,
+        library_path,
         google: GoogleSession::read(&google_path).unwrap_or_default(),
         google_path,
+        cover_pool: Some(cover_pool),
+        cover_tx: Some(cover_tx),
+        cover_rx: Some(cover_rx),
+        anime_rows,
+        last_synced_page: -1,
         ..State::default()
-    }));
+    };
+    initial_state.rebuild_combined_home();
+    let state = Rc::new(RefCell::new(initial_state));
+
     let (download_jobs, download_queue) = mpsc::channel::<Song>();
     {
         let (downloads, events) = (downloads.clone(), events.clone());
-        std::thread::spawn(move || {
-            for song in download_queue {
-                let id = song.track.id.clone();
-                let result = transfer(&downloads, song).map_err(|error| error.to_string());
-                if events.send(Event::DownloadFinished(id, result)).is_err() {
-                    break;
+        std::thread::Builder::new()
+            .name("sora-downloads".into())
+            .spawn(move || {
+                for song in download_queue {
+                    let id = song.track.id.clone();
+                    let result = transfer(&downloads, song).map_err(|error| error.to_string());
+                    if events.send(Event::DownloadFinished(id, result)).is_err() {
+                        break;
+                    }
                 }
-            }
-        });
+            })?;
     }
-    let cover_events = events.clone();
+
     let (controls, playback) = player::spawn();
     let playback = RefCell::new(playback);
     {
         let mut state = state.borrow_mut();
         ui.set_home_songs(ModelRc::from(state.home_rows.clone()));
+        ui.set_featured_collections(ModelRc::from(state.featured_rows.clone()));
         ui.set_songs(ModelRc::from(state.search_rows.clone()));
         ui.set_downloaded(ModelRc::from(state.download_rows.clone()));
         ui.set_local_songs(ModelRc::from(state.local_rows.clone()));
@@ -950,21 +1566,30 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         ui.set_queue_rows(ModelRc::from(state.queue_rows.clone()));
         ui.set_library_tracks(ModelRc::from(state.library_rows.clone()));
         ui.set_library_collections(ModelRc::from(state.collection_rows.clone()));
+        sync_hub_counts(&ui, &state);
         if state.settings.offline {
             filter_catalog(&mut state, "");
         }
         update_recent_rows(&state);
+        let saved_anime = state.settings.anime_wallpaper.clone();
+        if !saved_anime.is_empty() {
+            apply_anime_wallpaper(&ui, &mut state, &saved_anime);
+        }
+        // Preload initial built-in artwork covers
+        let urls: Vec<_> = state.home().iter().take(8).map(|s| s.track.thumbnail.clone()).collect();
+        request_covers(&state, urls);
     }
     render_downloads(&ui, &mut state.borrow_mut());
     render_queue(&ui, &state.borrow());
     render_track(&ui, &state.borrow());
-    refresh_catalog(&ui, &mut state.borrow_mut());
+    refresh_catalog(&ui, &state.borrow());
     let configuration = data_directory.join("catalog.txt");
 
+    // Theme & Anime Wallpaper callbacks
     {
-        let weak = ui.as_weak();
+        let (state, weak) = (state.clone(), ui.as_weak());
         theme.on_filter(move |category| {
-            let ui = weak.unwrap();
+            let Some(ui) = weak.upgrade() else { return };
             let theme = ui.global::<Theme>();
             let choices = theme
                 .get_presets()
@@ -972,6 +1597,37 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 .filter(|preset| category.is_empty() || preset.category == category)
                 .collect::<Vec<_>>();
             theme.set_choices(ModelRc::new(VecModel::from(choices)));
+            if category == "anime" {
+                let mut state = state.borrow_mut();
+                if !state.anime_previews_loaded && !state.settings.offline {
+                    state.anime_previews_loaded = true;
+                    let urls: Vec<_> = ANIME_PRESETS
+                        .iter()
+                        .map(|s| anime_thumb_url(s.id, 400))
+                        .collect();
+                    request_covers(&state, urls);
+                }
+            }
+        });
+    }
+    {
+        let (state, weak) = (state.clone(), ui.as_weak());
+        theme.on_select_anime(move |id| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut state = state.borrow_mut();
+            apply_anime_wallpaper(&ui, &mut state, id.as_str());
+        });
+    }
+    {
+        let (state, weak) = (state.clone(), ui.as_weak());
+        theme.on_random_anime(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut state = state.borrow_mut();
+            let current = state.settings.anime_wallpaper.clone();
+            let candidates: Vec<_> = ANIME_PRESETS.iter().filter(|s| s.id != current).collect();
+            if let Some(chosen) = candidates.get(fastrand::usize(..candidates.len())) {
+                apply_anime_wallpaper(&ui, &mut state, chosen.id);
+            }
         });
     }
     {
@@ -983,6 +1639,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 theme.set_selected(index);
                 let mut state = state.borrow_mut();
                 state.settings.theme = preset.id.to_string();
+                apply_anime_wallpaper(&ui, &mut state, "");
                 save_settings(&ui, &state);
             }
         });
@@ -1003,6 +1660,170 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             }
         });
     }
+
+    // Audio Pro DSP callbacks
+    {
+        let (state, weak, controls) = (state.clone(), ui.as_weak(), controls.clone());
+        ui.on_select_eq_preset(move |preset| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut state = state.borrow_mut();
+            if let Some(bands) = preset_bands(preset.as_str()) {
+                state.settings.eq_preset = preset.to_string();
+                state.settings.eq_bands = bands;
+                let _ = controls.send(Command::SetDsp(state.dsp_config()));
+                sync_dsp_ui(&ui, &state.settings);
+                save_settings(&ui, &state);
+            }
+        });
+    }
+    {
+        let (state, weak, controls) = (state.clone(), ui.as_weak(), controls.clone());
+        ui.on_adjust_eq_band(move |idx, delta| {
+            let Some(ui) = weak.upgrade() else { return };
+            let Ok(idx) = usize::try_from(idx) else { return };
+            if idx >= 10 {
+                return;
+            }
+            let mut state = state.borrow_mut();
+            let next = (i32::from(state.settings.eq_bands[idx]) + delta).clamp(-12, 12) as i8;
+            state.settings.eq_bands[idx] = next;
+            state.settings.eq_preset = "custom".into();
+            let _ = controls.send(Command::SetDsp(state.dsp_config()));
+            sync_dsp_ui(&ui, &state.settings);
+            save_settings(&ui, &state);
+        });
+    }
+    {
+        let (state, weak, controls) = (state.clone(), ui.as_weak(), controls.clone());
+        ui.on_set_bass_boost(move |val| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut state = state.borrow_mut();
+            state.settings.bass_boost = val.clamp(0, 100) as u8;
+            let _ = controls.send(Command::SetDsp(state.dsp_config()));
+            sync_dsp_ui(&ui, &state.settings);
+            save_settings(&ui, &state);
+        });
+    }
+    {
+        let (state, weak, controls) = (state.clone(), ui.as_weak(), controls.clone());
+        ui.on_set_reverb(move |val| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut state = state.borrow_mut();
+            state.settings.reverb = val.clamp(0, 100) as u8;
+            let _ = controls.send(Command::SetDsp(state.dsp_config()));
+            sync_dsp_ui(&ui, &state.settings);
+            save_settings(&ui, &state);
+        });
+    }
+    {
+        let (state, weak, controls) = (state.clone(), ui.as_weak(), controls.clone());
+        ui.on_set_crossfade(move |val| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut state = state.borrow_mut();
+            state.settings.crossfade_sec = val.clamp(0, 12) as u8;
+            let _ = controls.send(Command::SetDsp(state.dsp_config()));
+            sync_dsp_ui(&ui, &state.settings);
+            save_settings(&ui, &state);
+        });
+    }
+    {
+        let (state, weak, controls) = (state.clone(), ui.as_weak(), controls.clone());
+        ui.on_toggle_normalize(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut state = state.borrow_mut();
+            state.settings.normalize = !state.settings.normalize;
+            let _ = controls.send(Command::SetDsp(state.dsp_config()));
+            sync_dsp_ui(&ui, &state.settings);
+            save_settings(&ui, &state);
+        });
+    }
+    {
+        let (state, weak) = (state.clone(), ui.as_weak());
+        ui.on_set_visualizer(move |mode| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut state = state.borrow_mut();
+            let clean = match mode.as_str() {
+                "wave" => "wave",
+                "off" => "off",
+                _ => "bars",
+            };
+            state.settings.visualizer_mode = clean.into();
+            sync_dsp_ui(&ui, &state.settings);
+            save_settings(&ui, &state);
+        });
+    }
+
+    // In-App Self-Updater callbacks
+    {
+        let (weak, events) = (ui.as_weak(), events.clone());
+        ui.on_check_updates(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if ui.get_update_checking() || ui.get_offline() {
+                return;
+            }
+            ui.set_update_checking(true);
+            ui.set_update_status("Đang kiểm tra phiên bản trên GitHub…".into());
+            let events = events.clone();
+            std::thread::spawn(move || {
+                let res = app_updater::check_for_updates();
+                let _ = events.send(Event::UpdateChecked(res));
+            });
+        });
+    }
+    {
+        let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
+        ui.on_download_update(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if ui.get_update_downloading() || ui.get_offline() {
+                return;
+            }
+            let state_ref = state.borrow();
+            let Some(info) = state_ref.update_info.clone() else { return };
+            if !info.has_update {
+                return;
+            }
+            if cfg!(target_os = "ios") {
+                if !info.ios_url.is_empty() {
+                    let _ = webbrowser::open(&info.ios_url);
+                }
+                ui.set_update_status("Đã mở trang phát hành iOS trên trình duyệt.".into());
+                return;
+            }
+            if info.apk_url.is_empty() {
+                ui.set_update_status("Chưa có gói APK trong bản phát hành này.".into());
+                return;
+            }
+            let data_dir = state_ref.data_dir.clone();
+            let events = events.clone();
+            ui.set_update_downloading(true);
+            ui.set_update_progress(0);
+            ui.set_update_status("Đang tải bản cập nhật APK…".into());
+            std::thread::spawn(move || {
+                let res = app_updater::download_apk_and_verify(
+                    &data_dir,
+                    &info.apk_url,
+                    &info.sha256,
+                    |pct| {
+                        let _ = events.send(Event::UpdateProgress(pct));
+                    },
+                );
+                let _ = events.send(Event::UpdateDownloaded(res));
+            });
+        });
+    }
+    {
+        let (state, weak) = (state.clone(), ui.as_weak());
+        ui.on_install_update(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let Some(apk_path) = state.borrow().downloaded_apk.clone() else { return };
+            match app_updater::launch_installer(&apk_path) {
+                Ok(()) => ui.set_status("Đã mở trình cài đặt bản cập nhật Sora.".into()),
+                Err(error) => ui.set_update_status(error.into()),
+            }
+        });
+    }
+
+    // Volume / Speed / Offline / Cache / Endless
     {
         let (state, controls) = (state.clone(), controls.clone());
         ui.on_change_volume(move |value| {
@@ -1045,7 +1866,10 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             let mut state = state.borrow_mut();
             state.settings.offline = !state.settings.offline;
             ui.set_offline(state.settings.offline);
+            ui.set_playlist_editable(!state.settings.offline);
             state.lyrics_attempt = None;
+            state.translation_attempt = None;
+            render_translation(&ui, &state);
             ui.set_lyrics_status("".into());
             ui.set_lyrics_retry(false);
             if state.settings.offline {
@@ -1056,16 +1880,26 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 ui.set_account_busy(false);
             } else {
                 refresh_account(&ui, &mut state, &events);
+                if state.ytm_home.is_empty() {
+                    let generation = state.catalog_generation;
+                    let ev = events.clone();
+                    std::thread::spawn(move || {
+                        let res = youtube::home_feed().map_err(|e| e.to_string());
+                        let _ = ev.send(Event::YtmHome(generation, res));
+                    });
+                }
             }
             if state.settings.offline && state.streaming && state.loaded {
                 state.playback_generation += 1;
                 state.loaded = false;
                 state.opening = false;
                 state.streaming = false;
+                state.playing_active = false;
                 let _ = controls.send(Command::Stop(state.playback_generation));
                 ui.set_playing(false);
                 ui.set_elapsed(0.0);
                 ui.set_duration(0.0);
+                ui.set_engine_state(0);
             }
             ui.set_status(
                 if state.settings.offline {
@@ -1089,14 +1923,17 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             let ui = weak.unwrap();
             let mut state = state.borrow_mut();
             state.covers.clear();
+            state.cover_ambients.clear();
             state.cover_order.clear();
-            state.cover_requests.clear();
             state.cover_generation += 1;
+            if let Some(pool) = &state.cover_pool {
+                pool.clear_disk();
+            }
             ui.set_has_art(false);
             ui.set_artwork(slint::Image::default());
             ui.set_cover_count(0);
             render_downloads(&ui, &mut state);
-            refresh_catalog(&ui, &mut state);
+            refresh_catalog(&ui, &state);
             ui.set_status("Đã xóa cache ảnh bìa".into());
         });
     }
@@ -1136,6 +1973,105 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     {
+        let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
+        ui.on_refresh_home(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let state_ref = state.borrow();
+            if state_ref.settings.offline {
+                ui.set_status("Đang bật Offline".into());
+                return;
+            }
+            ui.set_status("Đang làm mới trang Home…".into());
+            let generation = state_ref.catalog_generation;
+            let desktop = state_ref.desktop.clone();
+            let desktop_gen = state_ref.desktop_generation;
+            let events = events.clone();
+            std::thread::spawn(move || {
+                let feed = youtube::home_feed().map_err(|e| e.to_string());
+                let _ = events.send(Event::YtmHome(generation, feed));
+                if let Some(src) = desktop
+                    && let Ok(songs) = src.home()
+                {
+                    let _ = events.send(Event::DesktopCatalog(desktop_gen, Ok(songs)));
+                }
+            });
+        });
+    }
+    {
+        let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
+        ui.on_open_featured_collection(move |id| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut state = state.borrow_mut();
+            let Some(item) = state.featured_collections.iter().find(|c| c.id == id.as_str()).cloned() else {
+                return;
+            };
+            let kind = if item.id.starts_with("MPRE") || item.id.starts_with("OLAK") {
+                LibraryKind::Albums
+            } else if item.id.starts_with("UC") {
+                LibraryKind::Artists
+            } else {
+                LibraryKind::Playlists
+            };
+            state.library_kind = Some(kind);
+            state.library_id = Some(item.id.clone());
+            state.library_meta = Some(SavedCollection {
+                id: item.id,
+                title: item.title.clone(),
+                subtitle: item.subtitle,
+                thumbnail: item.thumbnail,
+            });
+            ui.set_library_title(item.title.into());
+            ui.set_collection_return_page(0);
+            ui.set_page(8);
+            fetch_library(&ui, &mut state, &events);
+        });
+    }
+    {
+        let (state, weak) = (state.clone(), ui.as_weak());
+        ui.on_toggle_save_collection(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut state = state.borrow_mut();
+            let (Some(kind), Some(meta)) = (state.library_kind, state.library_meta.clone()) else {
+                return;
+            };
+            let saved = match kind {
+                LibraryKind::Albums => state.library.toggle_saved_album(meta),
+                LibraryKind::Artists => state.library.toggle_saved_artist(meta),
+                _ => return,
+            };
+            ui.set_library_saved(saved);
+            save_library(&ui, &state);
+            ui.set_status(if saved { "Đã lưu vào Thư viện" } else { "Đã bỏ lưu" }.into());
+        });
+    }
+    {
+        let (state, weak, downloads, controls, events) = (
+            state.clone(),
+            ui.as_weak(),
+            downloads.clone(),
+            controls.clone(),
+            events.clone(),
+        );
+        ui.on_play_library_all(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut state = state.borrow_mut();
+            let tracks: Vec<Track> = state
+                .library_songs
+                .iter()
+                .filter(|s| state.can_play(&s.track, &downloads))
+                .map(|s| s.track.clone())
+                .collect();
+            if tracks.is_empty() {
+                ui.set_status("Chưa có bài hát khả dụng để phát".into());
+                return;
+            }
+            state.queue.replace(tracks, 0);
+            play(&ui, &mut state, &downloads, &controls, &events);
+        });
+    }
+
+    // Listening stats
+    {
         let (state, weak) = (state.clone(), ui.as_weak());
         ui.on_show_listening_period(move |period| {
             let Some(ui) = weak.upgrade() else { return };
@@ -1157,29 +2093,31 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     {
-        let (state, weak, controls, downloads) = (
-            state.clone(), ui.as_weak(), controls.clone(), downloads.clone(),
+        let (state, weak, controls, downloads, events) = (
+            state.clone(), ui.as_weak(), controls.clone(), downloads.clone(), events.clone(),
         );
         ui.on_play_listening(move |index| {
             let Some(ui) = weak.upgrade() else { return };
             let mut state = state.borrow_mut();
             let Some(track) = state.listening_tracks.get(index as usize).cloned() else { return };
-            let can_stream = !state.settings.offline
-                && track.source == "sora-pc"
-                && state.desktop.is_some();
-            if state.can_replay(&track) || can_stream {
+            if state.can_replay(&track) {
                 state.queue.replace(vec![track], 0);
-                play(&ui, &mut state, &downloads, &controls);
+                play(&ui, &mut state, &downloads, &controls, &events);
             } else {
                 ui.set_status("Nguồn phát của bài hát chưa sẵn sàng".into());
             }
         });
     }
+
+    // Sleep timer
     {
         let (state, weak, controls) = (state.clone(), ui.as_weak(), controls.clone());
         ui.on_sleep_after(move |value| {
             let Some(ui) = weak.upgrade() else { return };
-            let Some(deadline) = value.trim().parse::<u32>().ok()
+            let Some(deadline) = value
+                .trim()
+                .parse::<u32>()
+                .ok()
                 .and_then(|minutes| SleepDeadline::from_minutes(minutes, Instant::now()))
             else {
                 ui.set_sleep_error("Nhập số phút từ 1 đến 360".into());
@@ -1227,12 +2165,12 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             ui.set_status("Đã hủy hẹn giờ tắt nhạc".into());
         });
     }
+
+    // Sora PC Pairing
     {
         let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
         ui.on_connect_desktop(move |address| {
-            let Some(ui) = weak.upgrade() else {
-                return;
-            };
+            let Some(ui) = weak.upgrade() else { return };
             let address = address.trim();
             let mut state = state.borrow_mut();
             state.desktop_generation += 1;
@@ -1262,11 +2200,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     .map(|()| Some(source.clone()))
                     .map_err(|error| error.to_string());
                 let connected = result.is_ok();
-                if events
-                    .send(Event::DesktopConnection(generation, result))
-                    .is_ok()
-                    && connected
-                {
+                if events.send(Event::DesktopConnection(generation, result)).is_ok() && connected {
                     let _ = events.send(Event::PlaylistAccess(generation, source.playlist_editing()));
                     let result = source.home().map_err(|error| error.to_string());
                     let _ = events.send(Event::DesktopCatalog(generation, result));
@@ -1274,13 +2208,13 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             });
         });
     }
+
+    // Standalone + PC Search
     {
         let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
         let debounce = Timer::default();
         ui.on_search(move |query| {
-            let Some(ui) = weak.upgrade() else {
-                return;
-            };
+            let Some(ui) = weak.upgrade() else { return };
             let mut state = state.borrow_mut();
             let query = query.trim().to_owned();
             let search_generation = state.search_generation.clone();
@@ -1307,15 +2241,11 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 None
             };
             let source = state.desktop.clone();
-            if kind.is_some() && source.is_none() {
-                ui.set_search_status("Kết nối Sora PC để tìm album, nghệ sĩ và playlist.".into());
-                return;
-            }
             ui.set_search_status(format!("Đang tìm trên {}…", scope.label()).into());
             let events = events.clone();
             debounce.start(
                 TimerMode::SingleShot,
-                Duration::from_millis(250),
+                Duration::from_millis(220),
                 move || {
                     let (events, source, query) = (events.clone(), source.clone(), query.clone());
                     let search_generation = search_generation.clone();
@@ -1324,11 +2254,17 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                         if cancelled() {
                             return;
                         }
-                        let result = if let (Some(source), Some(kind)) = (&source, kind) {
-                            source
-                                .search_collections(&query, kind)
-                                .map(SearchResults::Collections)
-                                .map_err(|error| error.to_string())
+                        let result = if let Some(kind) = kind {
+                            if let Some(source) = &source {
+                                source
+                                    .search_collections(&query, kind)
+                                    .map(SearchResults::Collections)
+                                    .map_err(|error| error.to_string())
+                            } else {
+                                youtube::search_collections(&query, kind)
+                                    .map(SearchResults::Collections)
+                                    .map_err(|error| error.to_string())
+                            }
                         } else {
                             search_catalog(source.as_ref(), &query, scope, &cancelled, |songs| {
                                 let _ = events.send(Event::Search(
@@ -1346,6 +2282,8 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             );
         });
     }
+
+    // Google OAuth
     {
         let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
         ui.on_refresh_account(move || {
@@ -1357,13 +2295,9 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     {
         let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
         ui.on_google_sign_in(move || {
-            let Some(ui) = weak.upgrade() else {
-                return;
-            };
+            let Some(ui) = weak.upgrade() else { return };
             let mut state = state.borrow_mut();
-            let Some(source) = state.desktop.clone() else {
-                return;
-            };
+            let Some(source) = state.desktop.clone() else { return };
             if state.settings.offline || ui.get_account_busy() || !ui.get_google_available() {
                 return;
             }
@@ -1380,12 +2314,9 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     {
         let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
         ui.on_google_confirm(move |code| {
-            let Some(ui) = weak.upgrade() else {
-                return;
-            };
+            let Some(ui) = weak.upgrade() else { return };
             let mut state = state.borrow_mut();
-            let (Some(source), Some(flow)) = (state.desktop.clone(), state.google_flow.clone())
-            else {
+            let (Some(source), Some(flow)) = (state.desktop.clone(), state.google_flow.clone()) else {
                 return;
             };
             if state.settings.offline || ui.get_account_busy() {
@@ -1410,9 +2341,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     {
         let (state, weak) = (state.clone(), ui.as_weak());
         ui.on_google_cancel(move || {
-            let Some(ui) = weak.upgrade() else {
-                return;
-            };
+            let Some(ui) = weak.upgrade() else { return };
             let mut state = state.borrow_mut();
             state.google_generation += 1;
             state.google_flow = None;
@@ -1425,13 +2354,9 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     {
         let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
         ui.on_google_logout(move || {
-            let Some(ui) = weak.upgrade() else {
-                return;
-            };
+            let Some(ui) = weak.upgrade() else { return };
             let mut state = state.borrow_mut();
-            let (Some(source), Some(account)) =
-                (state.desktop.clone(), state.google_account().cloned())
-            else {
+            let (Some(source), Some(account)) = (state.desktop.clone(), state.google_account().cloned()) else {
                 return;
             };
             if state.settings.offline || ui.get_account_busy() {
@@ -1447,6 +2372,8 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             });
         });
     }
+
+    // Play Catalog / Search Result
     {
         let (state, ui, downloads, controls, events) = (
             state.clone(),
@@ -1459,7 +2386,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             let mut state = state.borrow_mut();
             let ui = ui.unwrap();
             let songs = state.tracks_on_page(ui.get_page());
-            let Some(song) = songs.get(index as usize) else {
+            let Some(song) = songs.get(index as usize).cloned() else {
                 return;
             };
             if !state.can_play(&song.track, &downloads) {
@@ -1467,42 +2394,27 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 return;
             }
             let selected_id = song.track.id.clone();
-            if youtube::is_external(&song.track)
-                && downloads.audio_path(&selected_id).is_none()
-                && state.desktop.is_none()
-            {
-                ui.set_source_needed_title(song.track.title.as_str().into());
-                state.pending_external = Some(song.track.clone());
-                return;
-            }
             if ui.get_page() == 1
                 && SearchScope::from_ui(ui.get_search_scope()) != SearchScope::Local
                 && !state.settings.offline
-                && song.track.source == "sora-pc"
             {
-                let seed = song.track.clone();
+                let q = ui.get_query().to_string();
+                if state.settings.push_search_history(&q) {
+                    sync_search_history_ui(&ui, &state.settings);
+                    save_settings(&ui, &state);
+                }
+                let seed = song.track;
                 state.pending_external = None;
                 ui.set_source_needed_title("".into());
                 state.queue.replace(vec![seed], 0);
-                play(&ui, &mut state, &downloads, &controls);
+                play(&ui, &mut state, &downloads, &controls, &events);
                 request_search_radio(&mut state, &events);
                 return;
             }
-            let tracks = songs
+            let tracks = state
+                .tracks_on_page(ui.get_page())
                 .iter()
-                .filter_map(|entry| {
-                    if !youtube::is_external(&entry.track)
-                        || downloads.audio_path(&entry.track.id).is_some()
-                    {
-                        Some(entry.track.clone())
-                    } else {
-                        state
-                            .desktop
-                            .as_ref()?
-                            .song(entry.track.clone())
-                            .map(|song| song.track)
-                    }
-                })
+                .map(|entry| entry.track.clone())
                 .collect::<Vec<_>>();
             let Some(selected) = tracks.iter().position(|entry| entry.id == selected_id) else {
                 return;
@@ -1510,9 +2422,11 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             state.pending_external = None;
             ui.set_source_needed_title("".into());
             state.queue.replace(tracks, selected);
-            play(&ui, &mut state, &downloads, &controls);
+            play(&ui, &mut state, &downloads, &controls, &events);
         });
     }
+
+    // Library Hub & Collection Navigation
     {
         let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
         ui.on_open_library(move |index| {
@@ -1522,6 +2436,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             let mut state = state.borrow_mut();
             state.library_kind = Some(kind);
             state.library_id = None;
+            state.library_meta = None;
             ui.set_library_title(kind.title().into());
             fetch_library(&ui, &mut state, &events);
         });
@@ -1529,9 +2444,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     {
         let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
         ui.on_open_search_collection(move |id| {
-            let Some(ui) = weak.upgrade() else {
-                return;
-            };
+            let Some(ui) = weak.upgrade() else { return };
             let mut state = state.borrow_mut();
             let Some(kind) = LibraryKind::for_search(ui.get_search_filter()) else {
                 return;
@@ -1540,12 +2453,24 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 .search_collections
                 .iter()
                 .find(|entry| entry.id == id.as_str())
+                .cloned()
             else {
                 return;
             };
+            let q = ui.get_query().to_string();
+            if state.settings.push_search_history(&q) {
+                sync_search_history_ui(&ui, &state.settings);
+                save_settings(&ui, &state);
+            }
             ui.set_library_title(item.title.as_str().into());
             state.library_kind = Some(kind);
             state.library_id = Some(id.to_string());
+            state.library_meta = Some(SavedCollection {
+                id: item.id,
+                title: item.title,
+                subtitle: item.subtitle,
+                thumbnail: item.thumbnail,
+            });
             ui.set_collection_return_page(1);
             ui.set_page(8);
             fetch_library(&ui, &mut state, &events);
@@ -1554,33 +2479,37 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     {
         let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
         ui.on_open_collection(move |id| {
-            let Some(ui) = weak.upgrade() else {
-                return;
-            };
+            let Some(ui) = weak.upgrade() else { return };
             let mut state = state.borrow_mut();
             let Some(collection) = state
                 .library_collections
                 .iter()
                 .find(|entry| entry.id == id.as_str())
+                .cloned()
             else {
                 return;
             };
-            let id = collection.id.clone();
             ui.set_library_title(collection.title.as_str().into());
-            state.library_id = Some(id);
+            state.library_id = Some(collection.id.clone());
+            state.library_meta = Some(SavedCollection {
+                id: collection.id,
+                title: collection.title,
+                subtitle: collection.subtitle,
+                thumbnail: collection.thumbnail,
+            });
             fetch_library(&ui, &mut state, &events);
         });
     }
     {
         let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
         ui.on_back_from_collection(move || {
-            let Some(ui) = weak.upgrade() else {
-                return;
-            };
+            let Some(ui) = weak.upgrade() else { return };
             let mut state = state.borrow_mut();
             state.library_generation += 1;
             state.library_id = None;
+            state.library_meta = None;
             ui.set_playlist_local(false);
+            ui.set_library_can_save(false);
             if let Some(kind) = state.library_kind {
                 ui.set_library_title(kind.title().into());
             }
@@ -1604,26 +2533,47 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             }
         });
     }
+
+    // Hybrid Playlists (On-device mobpl_* + PC localpl_*)
     {
         let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
         ui.on_load_playlist_choices(move || {
             let Some(ui) = weak.upgrade() else { return };
             let mut state = state.borrow_mut();
-            let (Some(source), Some(track)) = (state.desktop.clone(), state.queue.current().cloned()) else {
-                return;
-            };
-            if !ui.get_playlist_editable() || ui.get_playlist_busy() || state.settings.offline {
+            let Some(track) = state.queue.current().cloned() else { return };
+            if ui.get_playlist_busy() || state.settings.offline {
                 return;
             }
             ui.set_playlist_track_title(track.title.as_str().into());
             state.playlist_track = Some(track);
-            ui.set_playlist_choices(ModelRc::default());
-            ui.set_playlist_busy(true);
-            let (generation, events) = (state.desktop_generation, events.clone());
-            std::thread::spawn(move || {
-                let result = source.local_playlists().map_err(|error| error.to_string());
-                let _ = events.send(Event::PlaylistChoices(generation, result));
-            });
+            let device_choices: Vec<Collection> = state
+                .library
+                .playlists
+                .iter()
+                .map(|pl| Collection {
+                    id: pl.id.clone(),
+                    title: pl.title.clone(),
+                    subtitle: format!("{} bài hát · Trên thiết bị", pl.tracks.len()),
+                    thumbnail: pl.tracks.first().map_or_else(String::new, |t| t.thumbnail.clone()),
+                })
+                .collect();
+
+            if let Some(source) = state.desktop.clone() {
+                ui.set_playlist_choices(ModelRc::default());
+                ui.set_playlist_busy(true);
+                let (generation, events) = (state.desktop_generation, events.clone());
+                std::thread::spawn(move || {
+                    let mut all = device_choices;
+                    if let Ok(mut pc_list) = source.local_playlists() {
+                        all.append(&mut pc_list);
+                    }
+                    let _ = events.send(Event::PlaylistChoices(generation, Ok(all)));
+                });
+            } else {
+                let model = Rc::new(VecModel::default());
+                render_collections(&state, &device_choices, &model);
+                ui.set_playlist_choices(ModelRc::from(model));
+            }
         });
     }
     {
@@ -1631,8 +2581,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         ui.on_submit_playlist(move |action, value| {
             let Some(ui) = weak.upgrade() else { return };
             let mut state = state.borrow_mut();
-            let Some(source) = state.desktop.clone() else { return };
-            if !ui.get_playlist_editable() || ui.get_playlist_busy() || state.settings.offline {
+            if ui.get_playlist_busy() || state.settings.offline {
                 return;
             }
             let value = value.trim().to_owned();
@@ -1640,7 +2589,75 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 ui.set_playlist_notice("Tên playlist tối đa 120 ký tự.".into());
                 return;
             }
-            let local_id = state.library_id.clone().filter(|id| id.starts_with("localpl_"));
+            let cur_lib_id = state.library_id.clone();
+            let is_device = match action {
+                1 => state.desktop.is_none(),
+                2 | 3 | 5 => cur_lib_id.as_deref().is_some_and(|id| id.starts_with("mobpl_")),
+                4 => value.starts_with("mobpl_"),
+                _ => false,
+            };
+
+            if is_device {
+                let ok = match action {
+                    1 => state.library.create_playlist(&value).is_some(),
+                    2 => cur_lib_id
+                        .as_deref()
+                        .is_some_and(|id| state.library.rename_playlist(id, &value)),
+                    3 => cur_lib_id
+                        .as_deref()
+                        .is_some_and(|id| state.library.delete_playlist(id)),
+                    4 => state
+                        .playlist_track
+                        .clone()
+                        .is_some_and(|track| state.library.add_to_playlist(&value, track)),
+                    5 => cur_lib_id
+                        .as_deref()
+                        .is_some_and(|id| state.library.remove_from_playlist(id, &value)),
+                    _ => false,
+                };
+                if ok {
+                    save_library(&ui, &state);
+                    if action == 2 {
+                        ui.set_library_title(value.into());
+                    }
+                    if ui.get_page() == 9 {
+                        ui.set_page(if action == 3 { 7 } else { ui.get_playlist_return_page() });
+                    }
+                    if action == 3 {
+                        state.library_id = None;
+                        ui.set_library_title("Playlists".into());
+                        ui.set_page(7);
+                    }
+                    if matches!(ui.get_page(), 7 | 8) {
+                        fetch_library(&ui, &mut state, &events);
+                    }
+                    ui.set_status(
+                        match action {
+                            1 => "Đã tạo playlist trên thiết bị",
+                            2 => "Đã đổi tên playlist",
+                            3 => "Đã xóa playlist",
+                            4 => "Đã thêm bài vào playlist",
+                            _ => "Đã bỏ bài khỏi playlist",
+                        }
+                        .into(),
+                    );
+                } else {
+                    let msg = if action == 4 {
+                        "Bài hát đã có trong playlist này."
+                    } else {
+                        "Không thể cập nhật playlist."
+                    };
+                    if ui.get_page() == 9 {
+                        ui.set_playlist_notice(msg.into());
+                    } else {
+                        ui.set_status(msg.into());
+                    }
+                }
+                return;
+            }
+
+            let Some(source) = state.desktop.clone() else { return };
+            let local_id = cur_lib_id.filter(|id| id.starts_with("localpl_"));
             let change = match (action, local_id) {
                 (1, _) if !value.is_empty() => {
                     let request_id = match &state.playlist_create {
@@ -1665,52 +2682,57 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             let library_generation = state.library_generation;
             std::thread::spawn(move || {
                 let _ = events.send(Event::PlaylistChanged(
-                    generation, library_generation, action, source.change_playlist(change),
+                    generation,
+                    library_generation,
+                    action,
+                    source.change_playlist(change),
                 ));
             });
         });
     }
+
+    // Standalone + PC Like / Rating
     {
         let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
         ui.on_toggle_rating(move || {
             let Some(ui) = weak.upgrade() else { return };
             let mut state = state.borrow_mut();
-            let (Some(source), Some(track)) = (state.desktop.clone(), state.queue.current()) else {
-                ui.set_status("Kết nối Sora PC để thích bài".into());
-                return;
-            };
-            if state.rating_change.is_some() || !DesktopSource::can_add_to_playlist(track) {
-                return;
-            }
-            if state.settings.offline || state.google_account().is_some() || !state.rating_editable
-                || state.rating_probe != Some((state.desktop_generation, state.playback_generation))
+            let Some(track) = state.queue.current().cloned() else { return };
+
+            // Always update on-device Liked Songs immediately!
+            let liked = state.library.toggle_like(track.clone());
+            ui.set_playing_liked(liked);
+            save_library(&ui, &state);
+
+            if let Some(source) = state.desktop.clone()
+                && !state.settings.offline
+                && state.google_account().is_none()
+                && state.rating_editable
+                && state.rating_change.is_none()
+                && state.rating_probe == Some((state.desktop_generation, state.playback_generation))
+                && DesktopSource::can_add_to_playlist(&track)
             {
-                let status = if state.settings.offline {
-                    "Tắt Offline để thích bài trên Sora PC"
-                } else if state.google_account().is_some() {
-                    "Tài khoản Google trên điện thoại hiện chỉ đọc thư viện"
-                } else {
-                    "Bật quyền thích bài trong mục Phát trên điện thoại của Sora PC"
-                };
-                ui.set_status(status.into());
-                return;
+                let (generation, id, events) = (state.desktop_generation, track.id.clone(), events.clone());
+                state.rating_change = Some((generation, id.clone()));
+                ui.set_rating_busy(true);
+                std::thread::spawn(move || {
+                    let result = source.change_rating(&id, liked);
+                    let _ = events.send(Event::RatingChanged(generation, id, result));
+                });
+            } else {
+                ui.set_status(if liked { "Đã thích bài hát" } else { "Đã bỏ thích bài hát" }.into());
             }
-            let (generation, id, liked, events) =
-                (state.desktop_generation, track.id.clone(), !ui.get_playing_liked(), events.clone());
-            state.rating_change = Some((generation, id.clone()));
-            ui.set_rating_busy(true);
-            std::thread::spawn(move || {
-                let result = source.change_rating(&id, liked);
-                let _ = events.send(Event::RatingChanged(generation, id, result));
-            });
         });
     }
+
+    // Downloads & Recent & Transport
     {
-        let (state, ui, downloads, controls) = (
+        let (state, ui, downloads, controls, events) = (
             state.clone(),
             ui.as_weak(),
             downloads.clone(),
             controls.clone(),
+            events.clone(),
         );
         ui.unwrap().on_play_download(move |index| {
             let mut state = state.borrow_mut();
@@ -1721,16 +2743,17 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 .collect::<Vec<_>>();
             if (index as usize) < tracks.len() {
                 state.queue.replace(tracks, index as usize);
-                play(&ui, &mut state, &downloads, &controls);
+                play(&ui, &mut state, &downloads, &controls, &events);
             }
         });
     }
     {
-        let (state, ui, downloads, controls) = (
+        let (state, ui, downloads, controls, events) = (
             state.clone(),
             ui.as_weak(),
             downloads.clone(),
             controls.clone(),
+            events.clone(),
         );
         ui.unwrap().on_play_recent(move |index| {
             let mut state = state.borrow_mut();
@@ -1757,7 +2780,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 .collect::<Vec<_>>();
             if let Some(index) = tracks.iter().position(|track| track.id == selected.id) {
                 state.queue.replace(tracks, index);
-                play(&ui, &mut state, &downloads, &controls);
+                play(&ui, &mut state, &downloads, &controls, &events);
             }
         });
     }
@@ -1773,38 +2796,39 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     {
-        let (state, ui, downloads, controls) = (
+        let (state, ui, downloads, controls, events) = (
             state.clone(),
             ui.as_weak(),
             downloads.clone(),
             controls.clone(),
+            events.clone(),
         );
         ui.unwrap().on_next(move || {
             let mut state = state.borrow_mut();
             if let Some(index) = state.next_track(&downloads, true) {
                 state.queue.select(index);
-                play(&ui.unwrap(), &mut state, &downloads, &controls);
+                play(&ui.unwrap(), &mut state, &downloads, &controls, &events);
             }
         });
     }
     {
-        let (state, ui, downloads, controls) = (
+        let (state, ui, downloads, controls, events) = (
             state.clone(),
             ui.as_weak(),
             downloads.clone(),
             controls.clone(),
+            events.clone(),
         );
         ui.unwrap().on_previous(move || {
             let ui = ui.unwrap();
             let mut state = state.borrow_mut();
             match state
                 .queue
-                .previous_available(ui.get_elapsed() as u64, |track| {
-                    state.can_play(track, &downloads)
-                }) {
+                .previous_available(ui.get_elapsed() as u64, |track| state.can_play(track, &downloads))
+            {
                 Previous::Play(index) => {
                     state.queue.select(index);
-                    play(&ui, &mut state, &downloads, &controls);
+                    play(&ui, &mut state, &downloads, &controls, &events);
                 }
                 Previous::Restart => {
                     let _ = controls.send(Command::Seek(0));
@@ -1814,24 +2838,22 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     {
-        let (state, ui, downloads, controls) = (
+        let (state, ui, downloads, controls, events) = (
             state.clone(),
             ui.as_weak(),
             downloads.clone(),
             controls.clone(),
+            events.clone(),
         );
         ui.unwrap().on_play_queue(move |index| {
             let mut state = state.borrow_mut();
-            let Some(track) = state.queue.tracks().get(index as usize) else {
-                return;
-            };
+            let Some(track) = state.queue.tracks().get(index as usize) else { return };
             if !state.can_play(track, &downloads) {
-                ui.unwrap()
-                    .set_status("Bật Offline · bài này chưa tải".into());
+                ui.unwrap().set_status("Bật Offline · bài này chưa tải".into());
                 return;
             }
             if state.queue.select(index as usize) {
-                play(&ui.unwrap(), &mut state, &downloads, &controls);
+                play(&ui.unwrap(), &mut state, &downloads, &controls, &events);
             }
         });
     }
@@ -1853,11 +2875,12 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     {
-        let (state, ui, downloads, controls) = (
+        let (state, ui, downloads, controls, events) = (
             state.clone(),
             ui.as_weak(),
             downloads.clone(),
             controls.clone(),
+            events.clone(),
         );
         ui.unwrap().on_enqueue(move |index, local| {
             let ui = ui.unwrap();
@@ -1875,23 +2898,24 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     .nth(index as usize)
                     .map(|entry| entry.track.clone())
             } else {
-                let songs = state.tracks_on_page(ui.get_page());
-                songs
+                state
+                    .tracks_on_page(ui.get_page())
                     .get(index as usize)
-                    .filter(|entry| !youtube::is_external(&entry.track))
                     .map(|entry| entry.track.clone())
             };
             if let Some(track) = track {
                 let start = state.queue.current().is_none() && state.can_play(&track, &downloads);
                 state.queue.enqueue(track, true);
                 if start {
-                    play(&ui, &mut state, &downloads, &controls);
+                    play(&ui, &mut state, &downloads, &controls, &events);
                 } else {
                     save_queue(&ui, &state);
                     if !state.loaded {
                         render_track(&ui, &state);
                     }
+                    ui.set_status("Đã thêm vào Hàng đợi".into());
                 }
+                prewarm_next_track(&state, &downloads);
             } else if ui.get_page() == 11 {
                 let status = if state.settings.offline {
                     "Bật Offline · bài này chưa tải"
@@ -1921,18 +2945,19 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     {
-        let (state, ui, downloads, controls) = (
+        let (state, ui, downloads, controls, events) = (
             state.clone(),
             ui.as_weak(),
             downloads.clone(),
             controls.clone(),
+            events.clone(),
         );
         ui.unwrap().on_toggle_play(move || {
             let mut state = state.borrow_mut();
             if state.loaded {
                 let _ = controls.send(Command::Toggle);
             } else {
-                play(&ui.unwrap(), &mut state, &downloads, &controls);
+                play(&ui.unwrap(), &mut state, &downloads, &controls, &events);
             }
         });
     }
@@ -1957,12 +2982,35 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     {
         let (state, events, weak) = (state.clone(), events.clone(), ui.as_weak());
         ui.on_retry_lyrics(move || {
-            let Some(ui) = weak.upgrade() else {
-                return;
-            };
+            let Some(ui) = weak.upgrade() else { return };
             let mut state = state.borrow_mut();
             state.lyrics_attempt = None;
             request_lyrics(&ui, &mut state, &events);
+        });
+    }
+    {
+        let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
+        ui.on_choose_lyric_language(move |index| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut state = state.borrow_mut();
+            let mode = TranslationMode::from_index(index);
+            if state.settings.lyrics_translation != mode {
+                state.settings.lyrics_translation = mode;
+                state.translation_attempt = None;
+                ui.set_lyric_language(mode.index());
+                render_translation(&ui, &state);
+                save_settings(&ui, &state);
+                request_translation(&ui, &mut state, &events);
+            }
+        });
+    }
+    {
+        let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
+        ui.on_retry_translation(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut state = state.borrow_mut();
+            state.translation_attempt = None;
+            request_translation(&ui, &mut state, &events);
         });
     }
     {
@@ -1974,6 +3022,8 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             let _ = controls.send(Command::Seek(elapsed as u32));
         });
     }
+
+    // Playback position polling (300ms)
     let progress = Timer::default();
     {
         let (controls, state, weak) = (controls.clone(), state.clone(), ui.as_weak());
@@ -1989,13 +3039,13 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             }
         });
     }
+
+    // Download triggers
     {
         let (state, ui, jobs) = (state.clone(), ui.as_weak(), download_jobs.clone());
         ui.unwrap().on_download(move |id| {
             let mut state = state.borrow_mut();
-            let Some(song) = state.song(id.as_str()) else {
-                return;
-            };
+            let Some(song) = state.song(id.as_str()) else { return };
             let title = song.track.title.clone();
             if state.queue_download(song, &jobs) {
                 let ui = ui.unwrap();
@@ -2054,14 +3104,15 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    // Main reactive UI loop (80ms) — zero idle Model churn, targeted cover patching, smooth visualizer
     let timer = Timer::default();
     let weak = ui.as_weak();
     let event_state = state.clone();
-    timer.start(TimerMode::Repeated, Duration::from_millis(80), move || {
-        let Some(ui) = weak.upgrade() else {
-            return;
-        };
-        if ui.get_google_confirming() && !ui.get_account_busy()
+    let bg_events = events.clone();
+    timer.start(TimerMode::Repeated, Duration::from_millis(75), move || {
+        let Some(ui) = weak.upgrade() else { return };
+        if ui.get_google_confirming()
+            && !ui.get_account_busy()
             && let Some(result) = google_account::take_browser_return()
         {
             match result {
@@ -2074,21 +3125,122 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 BrowserReturn::Cancelled => ui.invoke_google_cancel(),
             }
         }
+
         let mut state = event_state.borrow_mut();
-        let mut catalog_changed = false;
-        let mut covers_changed = false;
-        let cover = state.queue.current().map_or("", |track| &track.thumbnail);
-        if cover != state.cover_for {
-            let cover = cover.to_owned();
-            state.cover_for = cover.clone();
-            ui.set_has_art(false);
-            if let Some(artwork) = state.covers.get(&cover) {
-                ui.set_artwork(artwork.clone());
-                ui.set_has_art(true);
-            } else {
-                request_covers(&mut state, &cover_events, Some(cover));
+
+        // Advance visualizer phase ONLY while actively playing
+        if state.playing_active && state.settings.visualizer_mode != "off" {
+            state.viz_phase = (state.viz_phase + 0.34) % 62.83;
+            ui.set_viz_phase(state.viz_phase);
+        }
+
+        // Targeted cover patching (no full VecModel rebuilds!)
+        let mut arrived_covers = Vec::new();
+        if let Some(rx) = &state.cover_rx {
+            for res in rx.try_iter() {
+                if res.generation == state.cover_generation {
+                    arrived_covers.push(res);
+                }
             }
         }
+        for res in arrived_covers {
+            if let Some(artwork_img) = res.image {
+                let pixels = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                    artwork_img.as_raw(),
+                    artwork_img.width(),
+                    artwork_img.height(),
+                );
+                let slint_img = slint::Image::from_rgba8(pixels);
+                if let Some(rgb) = res.ambient {
+                    state.cover_ambients.insert(res.url.clone(), rgb);
+                }
+                if state.cover_order.len() >= 96
+                    && let Some(oldest) = state.cover_order.pop_front()
+                {
+                    state.covers.remove(&oldest);
+                    state.cover_ambients.remove(&oldest);
+                }
+                state.cover_order.push_back(res.url.clone());
+                state.covers.insert(res.url.clone(), slint_img.clone());
+
+                if res.url == state.cover_for {
+                    ui.set_artwork(slint_img.clone());
+                    ui.set_has_art(true);
+                    apply_ambient_for_current(&ui, &state);
+                }
+                // Check anime wallpaper arrival
+                let active_wp_id = state.settings.anime_wallpaper.clone();
+                if !active_wp_id.is_empty() && res.url == anime_thumb_url(&active_wp_id, 1200) {
+                    let theme = ui.global::<Theme>();
+                    theme.set_wallpaper(slint_img.clone());
+                    theme.set_has_wallpaper(true);
+                }
+                for (idx, spec) in ANIME_PRESETS.iter().enumerate() {
+                    if res.url == anime_thumb_url(spec.id, 400)
+                        && let Some(mut item) = state.anime_rows.row_data(idx)
+                    {
+                        item.preview = slint_img.clone();
+                        item.has_preview = true;
+                        state.anime_rows.set_row_data(idx, item);
+                    }
+                }
+                // Patch ONLY matching rows in each VecModel
+                patch_cover_rows(
+                    &state.home_rows,
+                    state.combined_home.iter().map(|s| s.track.thumbnail.as_str()),
+                    &res.url,
+                    &slint_img,
+                );
+                patch_cover_rows(
+                    &state.featured_rows,
+                    state.featured_collections.iter().map(|c| c.thumbnail.as_str()),
+                    &res.url,
+                    &slint_img,
+                );
+                if state.search_collections.is_empty() {
+                    patch_cover_rows(
+                        &state.search_rows,
+                        state.visible.iter().map(|s| s.track.thumbnail.as_str()),
+                        &res.url,
+                        &slint_img,
+                    );
+                } else {
+                    patch_cover_rows(
+                        &state.search_rows,
+                        state.search_collections.iter().map(|c| c.thumbnail.as_str()),
+                        &res.url,
+                        &slint_img,
+                    );
+                }
+                patch_cover_rows(
+                    &state.library_rows,
+                    state.library_songs.iter().map(|s| s.track.thumbnail.as_str()),
+                    &res.url,
+                    &slint_img,
+                );
+                patch_cover_rows(
+                    &state.collection_rows,
+                    state.library_collections.iter().map(|c| c.thumbnail.as_str()),
+                    &res.url,
+                    &slint_img,
+                );
+                patch_cover_rows(
+                    &state.download_rows,
+                    state.saved_tracks(false).map(|d| d.track.thumbnail.as_str()),
+                    &res.url,
+                    &slint_img,
+                );
+                patch_cover_rows(
+                    &state.recent_rows,
+                    state.queue.recent().iter().map(|t| t.thumbnail.as_str()),
+                    &res.url,
+                    &slint_img,
+                );
+                ui.set_cover_count(state.covers.len() as i32);
+            }
+        }
+
+        let mut catalog_changed = false;
         for event in updates.try_iter() {
             match event {
                 Event::Catalog(generation, address, result)
@@ -2097,13 +3249,10 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     match result {
                         Ok(songs) => {
                             let _ = std::fs::write(&configuration, address);
-                            let urls = songs
-                                .iter()
-                                .take(20)
-                                .map(|song| &song.track.thumbnail)
-                                .cloned();
-                            request_covers(&mut state, &cover_events, urls);
+                            let urls: Vec<_> = songs.iter().take(16).map(|s| s.track.thumbnail.clone()).collect();
+                            request_covers(&state, urls);
                             state.catalog = songs;
+                            state.rebuild_combined_home();
                             if state.settings.offline
                                 || SearchScope::from_ui(ui.get_search_scope()) == SearchScope::Local
                             {
@@ -2111,12 +3260,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                             }
                             catalog_changed = true;
                             ui.set_status(
-                                if ui.get_page() == 3 {
-                                    "Đã cập nhật nguồn nhạc"
-                                } else {
-                                    ""
-                                }
-                                .into(),
+                                if ui.get_page() == 3 { "Đã cập nhật nguồn nhạc" } else { "" }.into(),
                             );
                         }
                         Err(error) => {
@@ -2125,6 +3269,62 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 Event::Catalog(..) => {}
+                Event::YtmHome(generation, result) if generation == state.catalog_generation => {
+                    if let Ok(feed) = result {
+                        let song_urls: Vec<_> = feed.quick_picks.iter().take(16).map(|s| s.track.thumbnail.clone()).collect();
+                        let col_urls: Vec<_> = feed.featured.iter().take(12).map(|c| c.thumbnail.clone()).collect();
+                        state.ytm_home = feed.quick_picks;
+                        state.featured_collections = feed.featured;
+                        state.rebuild_combined_home();
+                        request_covers(&state, song_urls.into_iter().chain(col_urls));
+                        catalog_changed = true;
+                        if ui.get_page() == 0 && ui.get_status().as_str().starts_with("Đang làm mới") {
+                            ui.set_status("Đã làm mới trang Home".into());
+                        }
+                    }
+                }
+                Event::YtmHome(..) => {}
+                Event::StreamResolved(generation, id, result)
+                    if generation == state.playback_generation =>
+                {
+                    match result {
+                        Ok(resolved) => {
+                            let vol = f32::from(state.settings.volume) / 100.0;
+                            let spd = f32::from(state.settings.speed) / 100.0;
+                            let dsp = state.dsp_config();
+                            let media = match stream_proxy::register(&id, resolved.clone()) {
+                                Ok(proxy_url) => Media::Online(proxy_url),
+                                Err(_) => Media::OnlineWithHeaders(
+                                    resolved.url.to_string(),
+                                    resolved.user_agent,
+                                ),
+                            };
+                            ui.set_engine_state(2);
+                            state.loaded = controls
+                                .send(Command::Load(
+                                    generation,
+                                    media,
+                                    vol,
+                                    spd,
+                                    dsp,
+                                ))
+                                .is_ok();
+                            state.opening = state.loaded;
+                            if !state.loaded {
+                                ui.set_status("Không mở được trình phát".into());
+                            }
+                        }
+                        Err(error) => {
+                            state.opening = false;
+                            state.loaded = false;
+                            state.playing_active = false;
+                            ui.set_engine_state(0);
+                            ui.set_playing(false);
+                            ui.set_status(format!("Không phát được ({id}): {error}").into());
+                        }
+                    }
+                }
+                Event::StreamResolved(..) => {}
                 Event::DesktopConnection(generation, result)
                     if generation == state.desktop_generation =>
                 {
@@ -2135,8 +3335,6 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                             state.rating_probe = None;
                             state.rating_editable = false;
                             ui.set_rating_busy(false);
-                            ui.set_playing_liked(false);
-                            ui.set_playlist_editable(false);
                             state.search_radio_generation = None;
                             state.google_generation += 1;
                             state.google_flow = None;
@@ -2146,23 +3344,19 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                             ui.set_pc_authenticated(false);
                             ui.set_account_busy(false);
                             ui.set_account_notice("".into());
-                            ui.set_google_name(state.google_account().map_or("", |account| &account.name).into());
-                            refresh_account(&ui, &mut state, &cover_events);
+                            ui.set_google_name(state.google_account().map_or("", |a| &a.name).into());
+                            refresh_account(&ui, &mut state, &bg_events);
                             state.library_generation += 1;
                             state.library_songs.clear();
                             state.library_collections.clear();
-                            render_collections(
-                                &state,
-                                &state.library_collections,
-                                &state.collection_rows,
-                            );
+                            render_collections(&state, &state.library_collections, &state.collection_rows);
                             if matches!(ui.get_page(), 7 | 8)
-                                || (ui.get_page() == 3
-                                    && matches!(ui.get_settings_return_page(), 7 | 8))
+                                || (ui.get_page() == 3 && matches!(ui.get_settings_return_page(), 7 | 8))
                             {
-                                fetch_library(&ui, &mut state, &cover_events);
+                                fetch_library(&ui, &mut state, &bg_events);
                             }
                             state.desktop_home.clear();
+                            state.rebuild_combined_home();
                             state.settings.desktop_url = state
                                 .desktop
                                 .as_ref()
@@ -2171,17 +3365,6 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                             ui.set_desktop_url(state.settings.desktop_url.as_str().into());
                             ui.set_desktop_connected(state.desktop.is_some());
                             save_settings(&ui, &state);
-                            if let Some(source) = state.desktop.as_ref()
-                                && let Some(track) = state.pending_external.as_ref()
-                                && ui.get_source_needed_title().as_str() == track.title
-                                && let Some(song) = source.song(track.clone())
-                            {
-                                state.pending_external = None;
-                                state.queue.replace(vec![song.track], 0);
-                                ui.set_source_needed_title("".into());
-                                play(&ui, &mut state, &downloads, &controls);
-                                request_search_radio(&mut state, &cover_events);
-                            }
                             catalog_changed = true;
                             let weak = ui.as_weak();
                             slint::invoke_from_event_loop(move || {
@@ -2198,9 +3381,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 Event::DesktopConnection(..) => {}
-                Event::PlaylistAccess(generation, editable) if generation == state.desktop_generation => {
-                    ui.set_playlist_editable(editable);
-                }
+                Event::PlaylistAccess(..) => {}
                 Event::PlaylistChoices(generation, result) if generation == state.desktop_generation => {
                     ui.set_playlist_busy(false);
                     match result {
@@ -2209,9 +3390,10 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                             render_collections(&state, &choices, &model);
                             ui.set_playlist_choices(ModelRc::from(model));
                         }
-                        Err(_) => ui.set_playlist_notice("Không tải được playlist cục bộ từ Sora PC".into()),
+                        Err(_) => ui.set_playlist_notice("Không tải được danh sách playlist".into()),
                     }
                 }
+                Event::PlaylistChoices(..) => {}
                 Event::PlaylistChanged(generation, library_generation, action, result)
                     if generation == state.desktop_generation =>
                 {
@@ -2227,21 +3409,26 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                         let returning_to_library = action == 4
                             && ui.get_page() == 5
                             && matches!(ui.get_return_page(), 7 | 8);
-                        if library_generation == state.library_generation && (library_visible || returning_to_library) {
+                        if library_generation == state.library_generation
+                            && (library_visible || returning_to_library)
+                        {
                             if action == 3 {
                                 state.library_id = None;
                                 ui.set_library_title("Playlists".into());
                                 ui.set_page(7);
                             }
-                            fetch_library(&ui, &mut state, &cover_events);
+                            fetch_library(&ui, &mut state, &bg_events);
                         }
-                        ui.set_status(match action {
-                            1 => "Đã tạo playlist trên PC",
-                            2 => "Đã đổi tên playlist",
-                            3 => "Đã xóa playlist",
-                            4 => "Đã thêm bài vào playlist",
-                            _ => "Đã bỏ bài khỏi playlist",
-                        }.into());
+                        ui.set_status(
+                            match action {
+                                1 => "Đã tạo playlist trên PC",
+                                2 => "Đã đổi tên playlist",
+                                3 => "Đã xóa playlist",
+                                4 => "Đã thêm bài vào playlist",
+                                _ => "Đã bỏ bài khỏi playlist",
+                            }
+                            .into(),
+                        );
                     } else {
                         let error = "Chưa lưu được. Kiểm tra kết nối và quyền sửa playlist trên Sora PC.";
                         if ui.get_page() == 9 {
@@ -2251,7 +3438,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
                 }
-                Event::PlaylistAccess(..) | Event::PlaylistChoices(..) | Event::PlaylistChanged(..) => {}
+                Event::PlaylistChanged(..) => {}
                 Event::Rating(desktop, playback, result)
                     if state.rating_probe == Some((desktop, playback))
                         && desktop == state.desktop_generation
@@ -2259,14 +3446,16 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                         && !state.settings.offline
                         && state.google_account().is_none() =>
                 {
-                    state.rating_editable = result.as_ref().is_some_and(|rating| rating.editable);
-                    ui.set_playing_liked(result.is_some_and(|rating| rating.liked));
+                    state.rating_editable = result.as_ref().is_some_and(|r| r.editable);
+                    let local_liked = state
+                        .queue
+                        .current()
+                        .is_some_and(|t| state.library.is_liked(&t.id));
+                    ui.set_playing_liked(local_liked || result.is_some_and(|r| r.liked));
                     ui.set_rating_busy(false);
                 }
                 Event::RatingChanged(generation, id, result)
-                    if state.rating_change.as_ref().is_some_and(|(pending, track)| {
-                        *pending == generation && *track == id
-                    }) =>
+                    if state.rating_change.as_ref().is_some_and(|(p, t)| *p == generation && *t == id) =>
                 {
                     state.rating_change = None;
                     state.rating_probe = None;
@@ -2278,24 +3467,27 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                             Ok(rating) => {
                                 state.rating_probe = Some((generation, state.playback_generation));
                                 ui.set_playing_liked(rating.liked);
-                                ui.set_status(if rating.remote_synced {
-                                    if rating.liked { "Đã thích bài trên YouTube Music" }
-                                    else { "Đã bỏ thích bài trên YouTube Music" }
-                                } else if rating.liked {
-                                    "Đã thích bài trên Sora PC"
-                                } else {
-                                    "Đã bỏ thích bài trên Sora PC"
-                                }.into());
+                                ui.set_status(
+                                    if rating.remote_synced {
+                                        if rating.liked { "Đã thích bài trên YouTube Music" } else { "Đã bỏ thích bài trên YouTube Music" }
+                                    } else if rating.liked {
+                                        "Đã thích bài trên Sora PC"
+                                    } else {
+                                        "Đã bỏ thích bài trên Sora PC"
+                                    }
+                                    .into(),
+                                );
                             }
-                            Err(_) => ui.set_status("Chưa xác nhận được thay đổi trên Sora PC".into()),
+                            Err(_) => ui.set_status("Đã lưu cục bộ (chưa đồng bộ lên PC)".into()),
                         }
                     }
                 }
                 Event::Rating(..) | Event::RatingChanged(..) => {}
                 Event::DesktopCatalog(generation, Ok(songs)) if generation == state.desktop_generation => {
-                    let urls = songs.iter().take(12).map(|song| song.track.thumbnail.clone());
-                    request_covers(&mut state, &cover_events, urls);
+                    let urls: Vec<_> = songs.iter().take(12).map(|s| s.track.thumbnail.clone()).collect();
                     state.desktop_home = songs;
+                    state.rebuild_combined_home();
+                    request_covers(&state, urls);
                     catalog_changed = true;
                 }
                 Event::DesktopCatalog(..) => {}
@@ -2366,12 +3558,13 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                                 ui.set_library_title(kind.title().into());
                             }
                         }
-                        fetch_library(&ui, &mut state, &cover_events);
+                        fetch_library(&ui, &mut state, &bg_events);
                     }
                 }
                 Event::Google(..) => {}
                 Event::Lyrics(generation, id, lyrics)
-                    if generation == state.desktop_generation && !state.settings.offline
+                    if generation == state.desktop_generation
+                        && !state.settings.offline
                         && state.queue.current().is_some_and(|track| track.id == id) =>
                 {
                     match lyrics {
@@ -2379,7 +3572,10 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                             ui.set_lyrics_status("".into());
                             ui.set_lyrics_retry(false);
                             if state.queue.save_current_lyrics(&id, lyrics) {
-                                render_lyrics(&ui, state.queue.current().and_then(|track| track.lyrics.as_ref()));
+                                render_lyrics(&ui, state.queue.current().and_then(|t| t.lyrics.as_ref()));
+                                state.translation_attempt = None;
+                                render_translation(&ui, &state);
+                                request_translation(&ui, &mut state, &bg_events);
                                 persist_queue(&ui, &state);
                             }
                         }
@@ -2394,24 +3590,35 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 Event::Lyrics(..) => {}
+                Event::Translation(desktop, playback, mode, result)
+                    if (desktop, playback, mode)
+                        == (state.desktop_generation, state.playback_generation, state.settings.lyrics_translation)
+                        && !state.settings.offline =>
+                {
+                    if result.is_ok_and(|lines| state.queue.save_current_translation(mode, lines)) {
+                        render_translation(&ui, &state);
+                        persist_queue(&ui, &state);
+                    } else {
+                        ui.set_translation_notice("Chưa lấy được bản dịch cho bài này.".into());
+                        ui.set_translation_retry(true);
+                    }
+                }
+                Event::Translation(..) => {}
                 Event::Search(generation, result)
                     if generation == state.search_generation.load(Ordering::Relaxed)
                         && !state.settings.offline =>
                 {
                     match result {
                         Ok(SearchResults::Songs(songs)) => {
-                            let urls = songs
-                                .iter()
-                                .take(8)
-                                .map(|song| song.track.thumbnail.clone());
-                            request_covers(&mut state, &cover_events, urls);
+                            let urls: Vec<_> = songs.iter().take(12).map(|s| s.track.thumbnail.clone()).collect();
+                            request_covers(&state, urls);
                             state.visible = songs;
                             update_catalog_rows(&state, &state.visible, &state.search_rows);
                             ui.set_search_status("".into());
                         }
                         Ok(SearchResults::Collections(items)) => {
-                            let urls = items.iter().take(10).map(|item| item.thumbnail.clone());
-                            request_covers(&mut state, &cover_events, urls);
+                            let urls: Vec<_> = items.iter().take(12).map(|i| i.thumbnail.clone()).collect();
+                            request_covers(&state, urls);
                             state.search_collections = items;
                             render_collections(&state, &state.search_collections, &state.search_rows);
                             ui.set_search_status("".into());
@@ -2431,6 +3638,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                         state.search_radio_generation = None;
                         if state.queue.append_recommendations(tracks) {
                             save_queue(&ui, &state);
+                            prewarm_next_track(&state, &downloads);
                         }
                     }
                 }
@@ -2440,30 +3648,19 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     ui.set_library_loading(false);
                     let status = match result {
                         Ok(LibraryContent::Collections(items, authenticated)) => {
-                            let urls = items.iter().take(10).map(|item| item.thumbnail.clone());
-                            request_covers(&mut state, &cover_events, urls);
+                            let urls: Vec<_> = items.iter().take(12).map(|i| i.thumbnail.clone()).collect();
+                            request_covers(&state, urls);
                             state.library_collections = items;
-                            render_collections(
-                                &state,
-                                &state.library_collections,
-                                &state.collection_rows,
-                            );
+                            render_collections(&state, &state.library_collections, &state.collection_rows);
                             if state.library_collections.is_empty() && !authenticated {
                                 "Chưa đăng nhập YouTube Music trên Sora PC".to_owned()
                             } else {
                                 String::new()
                             }
                         }
-                        Ok(LibraryContent::Tracks {
-                            title,
-                            subtitle,
-                            songs,
-                        }) => {
-                            let urls = songs
-                                .iter()
-                                .take(10)
-                                .map(|song| song.track.thumbnail.clone());
-                            request_covers(&mut state, &cover_events, urls);
+                        Ok(LibraryContent::Tracks { title, subtitle, songs }) => {
+                            let urls: Vec<_> = songs.iter().take(12).map(|s| s.track.thumbnail.clone()).collect();
+                            request_covers(&state, urls);
                             state.library_songs = songs;
                             ui.set_library_title(title.into());
                             ui.set_library_subtitle(
@@ -2482,35 +3679,6 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     ui.set_library_status(status.into());
                 }
                 Event::Library(..) => {}
-                Event::Cover(generation, address, Some(artwork))
-                    if generation == state.cover_generation =>
-                {
-                    state.cover_requests.remove(&address);
-                    let pixels = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
-                        artwork.as_raw(),
-                        artwork.width(),
-                        artwork.height(),
-                    );
-                    let artwork = slint::Image::from_rgba8(pixels);
-                    if address == state.cover_for {
-                        ui.set_artwork(artwork.clone());
-                        ui.set_has_art(true);
-                    }
-                    if state.cover_order.len() == 64 {
-                        let oldest = state
-                            .cover_order
-                            .pop_front()
-                            .expect("cover order is nonempty");
-                        state.covers.remove(&oldest);
-                    }
-                    state.cover_order.push_back(address.clone());
-                    state.covers.insert(address, artwork);
-                    covers_changed = true;
-                }
-                Event::Cover(generation, address, None) if generation == state.cover_generation => {
-                    state.cover_requests.remove(&address);
-                }
-                Event::Cover(..) => {}
                 Event::DownloadFinished(id, result) => {
                     state.downloading.remove(&id);
                     catalog_changed = true;
@@ -2536,6 +3704,40 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 Event::Listening(stats::Update::Error(error)) => {
                     ui.set_listening_notice(format!("Không lưu được thống kê nghe nhạc: {error}").into());
                 }
+                Event::UpdateChecked(result) => {
+                    ui.set_update_checking(false);
+                    match result {
+                        Ok(info) => {
+                            ui.set_update_available(info.has_update);
+                            ui.set_update_remote_version(info.remote_version.as_str().into());
+                            ui.set_update_changelog(info.changelog.as_str().into());
+                            ui.set_update_status(info.note.as_str().into());
+                            state.update_info = Some(info);
+                        }
+                        Err(error) => {
+                            ui.set_update_status(error.into());
+                        }
+                    }
+                }
+                Event::UpdateProgress(pct) => {
+                    ui.set_update_progress(i32::from(pct));
+                }
+                Event::UpdateDownloaded(result) => {
+                    ui.set_update_downloading(false);
+                    match result {
+                        Ok(path) => {
+                            state.downloaded_apk = Some(path.clone());
+                            ui.set_update_ready(true);
+                            ui.set_update_status("Đã tải xong gói cập nhật. Đang mở trình cài đặt…".into());
+                            if let Err(err) = app_updater::launch_installer(&path) {
+                                ui.set_update_status(err.into());
+                            }
+                        }
+                        Err(error) => {
+                            ui.set_update_status(error.into());
+                        }
+                    }
+                }
                 #[cfg(any(target_os = "android", target_os = "ios"))]
                 Event::ImportFinished { saved, existing, unreadable } => {
                     ui.set_importing(false);
@@ -2556,6 +3758,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
+
         let count = state.downloaded.len();
         for entry in new_downloads.try_iter() {
             if state.saved_ids.insert(entry.track.id.clone()) {
@@ -2571,26 +3774,40 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             }
             catalog_changed = true;
         }
-        if covers_changed {
-            ui.set_cover_count(state.covers.len() as i32);
-            update_download_rows(&state);
-            update_recent_rows(&state);
-            render_collections(&state, &state.library_collections, &state.collection_rows);
-        }
-        if catalog_changed || covers_changed {
+        if catalog_changed {
             refresh_catalog(&ui, &state);
         }
-        request_lyrics(&ui, &mut state, &cover_events);
-        request_rating(&ui, &mut state, &cover_events);
+
+        // Only evaluate lyrics / translation / rating when page == 5 and context actually changed
+        let page = ui.get_page();
+        if page == 5
+            && (state.last_synced_page != 5
+                || state.last_synced_playback != state.playback_generation
+                || state.last_synced_desktop != state.desktop_generation)
+        {
+            state.last_synced_page = page;
+            state.last_synced_playback = state.playback_generation;
+            state.last_synced_desktop = state.desktop_generation;
+            request_lyrics(&ui, &mut state, &bg_events);
+            request_translation(&ui, &mut state, &bg_events);
+            request_rating(&ui, &mut state, &bg_events);
+        } else if page != 5 {
+            state.last_synced_page = page;
+        }
+
         for (generation, status) in playback.borrow_mut().drain() {
-            if generation != state.playback_generation && !matches!(status, Ok(Update::SleepElapsed { .. })) {
+            if generation != state.playback_generation
+                && !matches!(status, Ok(Update::SleepElapsed { .. }))
+            {
                 continue;
             }
             match status {
                 Ok(Update::Playing(playing)) => {
                     let just_opened = state.opening && playing;
                     state.opening = false;
+                    state.playing_active = playing;
                     ui.set_playing(playing);
+                    ui.set_engine_state(if playing { 2 } else { 0 });
                     ui.set_status("".into());
                     if just_opened && state.queue.record_current_playback() {
                         update_recent_rows(&state);
@@ -2606,11 +3823,8 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                         recorder.flush();
                     }
                 }
-                Ok(Update::Position {
-                    elapsed,
-                    duration,
-                    playing,
-                }) => {
+                Ok(Update::Position { elapsed, duration, playing }) => {
+                    state.playing_active = playing;
                     let speed = state.settings.speed;
                     if let Some(recorder) = &mut state.recorder
                         && recorder.sample(elapsed.min(duration), playing, speed)
@@ -2633,6 +3847,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                         && duration > 0
                         && elapsed >= duration.saturating_sub(300)
                     {
+                        state.playing_active = false;
                         ui.set_playing(false);
                         if let Some(recorder) = &mut state.recorder {
                             recorder.finish_track();
@@ -2642,16 +3857,21 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                             state.loaded = false;
                             render_sleep_timer(&ui, &state);
                             ui.set_status("Hẹn giờ tắt nhạc · Đã dừng sau khi hết bài".into());
-                        } else if state.sleep_deadline.is_none_or(|deadline| !deadline.remaining(Instant::now()).is_zero())
+                        } else if state
+                            .sleep_deadline
+                            .is_none_or(|deadline| !deadline.remaining(Instant::now()).is_zero())
                             && let Some(index) = state.next_track(&downloads, false)
                         {
                             state.queue.select(index);
-                            play(&ui, &mut state, &downloads, &controls);
+                            play(&ui, &mut state, &downloads, &controls, &bg_events);
                         }
                     }
                 }
-                Ok(Update::SleepElapsed { request, reopen }) if request == state.sleep_request && state.sleep_deadline.is_some() => {
+                Ok(Update::SleepElapsed { request, reopen })
+                    if request == state.sleep_request && state.sleep_deadline.is_some() =>
+                {
                     state.sleep_deadline = None;
+                    state.playing_active = false;
                     if generation == state.playback_generation {
                         state.loaded &= !reopen;
                     } else {
@@ -2666,7 +3886,10 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     ui.set_status("Hẹn giờ tắt nhạc · Đã tạm dừng".into());
                 }
                 Ok(Update::SleepElapsed { .. }) => {}
-                Ok(Update::Paused) => ui.set_playing(false),
+                Ok(Update::Paused) => {
+                    state.playing_active = false;
+                    ui.set_playing(false);
+                }
                 Ok(Update::Unchanged) => {}
                 Err(error) => {
                     if let Some(recorder) = &mut state.recorder {
@@ -2674,7 +3897,9 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     }
                     state.loaded = false;
                     state.opening = false;
+                    state.playing_active = false;
                     ui.set_playing(false);
+                    ui.set_engine_state(0);
                     ui.set_status(format!("Không phát được: {error}").into());
                 }
             }
@@ -2690,6 +3915,32 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     if !ui.get_offline() && !ui.get_desktop_url().trim().is_empty() {
         ui.invoke_connect_desktop(ui.get_desktop_url());
     }
+
+    // Standalone Home Feed + Background Self-Update Check on boot
+    if !state.borrow().settings.offline {
+        let generation = state.borrow().catalog_generation;
+        let home_ev = events.clone();
+        std::thread::Builder::new()
+            .name("sora-boot-home".into())
+            .spawn(move || {
+                let feed = youtube::home_feed().map_err(|e| e.to_string());
+                let _ = home_ev.send(Event::YtmHome(generation, feed));
+            })?;
+
+        if state.borrow().settings.auto_check_updates {
+            let upd_ev = events.clone();
+            std::thread::Builder::new()
+                .name("sora-boot-update".into())
+                .spawn(move || {
+                    if let Ok(info) = app_updater::check_for_updates()
+                        && info.has_update
+                    {
+                        let _ = upd_ev.send(Event::UpdateChecked(Ok(info)));
+                    }
+                })?;
+        }
+    }
+
     let result = ui.run();
     if let Some(writer) = state.borrow_mut().queue_writer.take() {
         writer.close().map_err(|_| std::io::Error::other("Không lưu được hàng đợi"))?;

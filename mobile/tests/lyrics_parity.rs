@@ -1,4 +1,23 @@
-use sora_mobile_core::{lyrics::Lyrics, queue::Queue};
+use sora_mobile_core::{lyrics::{Lyrics, TranslationMode}, queue::Queue};
+
+#[test]
+fn keeps_translations_aligned_with_timestamps_after_reopening() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("queue.json");
+    let mut queue = Queue::default();
+    let track = serde_json::from_str(r#"{"id":"song","title":"Track"}"#).unwrap();
+    queue.replace(vec![track], 0);
+    let lyrics = Lyrics::from_lrc("[00:05.00] First\n[00:14.00] Second", String::new(), "QA".into());
+    assert!(queue.save_current_lyrics("song", lyrics));
+    assert!(!queue.save_current_translation(TranslationMode::Vi, vec!["Thiếu dòng".into()]));
+    assert!(queue.save_current_translation(TranslationMode::Vi, vec!["Dòng đầu".into(), "Dòng hai".into()]));
+    queue.save(&path).unwrap();
+    let restored = Queue::read(&path).unwrap();
+    let lyrics = restored.current().unwrap().lyrics.as_ref().unwrap();
+    assert_eq!(lyrics.translation(TranslationMode::Vi).unwrap(), ["Dòng đầu", "Dòng hai"]);
+    assert!(lyrics.translation(TranslationMode::Off).is_none());
+    assert_eq!(lyrics.seek_position(1), Some(14.0));
+}
 
 #[test]
 fn saves_lyrics_for_the_selected_track_and_restores_them_offline() {

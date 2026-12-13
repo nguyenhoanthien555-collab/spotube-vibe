@@ -1,19 +1,35 @@
 use sora_mobile_core::sleep::SleepDeadline;
-use std::{path::PathBuf, sync::mpsc, time::Instant};
+use std::{
+    collections::VecDeque,
+    path::PathBuf,
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DspConfig {
+    pub eq_bands: [i8; 10],
+    pub bass_boost: u8,
+    pub reverb: u8,
+    pub normalize: bool,
+    pub crossfade_sec: u8,
+}
 
 pub enum Media {
     Online(String),
+    OnlineWithHeaders(String, #[cfg_attr(not(target_os = "android"), allow(dead_code))] Option<String>),
     File(PathBuf),
 }
 
 pub enum Command {
-    Load(u64, Media, f32, f32),
+    Load(u64, Media, f32, f32, DspConfig),
     Stop(u64),
     Toggle,
     Pause,
     Seek(u32),
     SetVolume(f32),
     SetSpeed(f32),
+    SetDsp(DspConfig),
     SetSleep(Option<(u64, SleepDeadline)>),
     Inspect,
 }
@@ -49,20 +65,60 @@ impl Events {
         #[cfg(target_os = "ios")]
         {
             let mut reports = Vec::new();
-            for command in self.input.try_iter() {
+            let pending: Vec<Command> = self.input.try_iter().collect();
+            for command in coalesce_commands(pending) {
                 reports.push(self.player.report(command));
             }
+            self.player.tick_crossfade();
             reports.extend(self.player.update_sleep());
             reports
         }
     }
 }
 
+fn coalesce_commands(mut pending: Vec<Command>) -> Vec<Command> {
+    if pending.len() <= 1 {
+        return pending;
+    }
+    let last_reset = pending
+        .iter()
+        .rposition(|cmd| matches!(cmd, Command::Load(..) | Command::Stop(..)));
+    if let Some(reset_idx) = last_reset {
+        let mut kept = Vec::new();
+        for cmd in pending.drain(..reset_idx) {
+            match cmd {
+                Command::SetVolume(_) | Command::SetSpeed(_) | Command::SetDsp(_) | Command::SetSleep(_) => {
+                    kept.push(cmd);
+                }
+                _ => {}
+            }
+        }
+        kept.extend(pending);
+        pending = kept;
+    }
+    let mut inspect_seen = false;
+    let mut out = Vec::with_capacity(pending.len());
+    for cmd in pending.into_iter().rev() {
+        if matches!(cmd, Command::Inspect) {
+            if inspect_seen {
+                continue;
+            }
+            inspect_seen = true;
+        }
+        out.push(cmd);
+    }
+    out.reverse();
+    out
+}
+
 #[derive(Default)]
 struct Playback {
     player: Option<PlatformPlayer>,
+    outgoing: Option<(PlatformPlayer, Instant, Duration, f32)>,
+    fade_in: Option<(Instant, Duration)>,
     generation: u64,
     volume: f32,
+    dsp: DspConfig,
     sleep: Option<(u64, SleepDeadline)>,
 }
 
@@ -75,7 +131,42 @@ impl Playback {
     }
 
     fn effective_volume(&self) -> f32 {
-        self.volume * self.sleep.map_or(1.0, |(_, deadline)| deadline.volume_ratio(Instant::now()))
+        let sleep_ratio = self
+            .sleep
+            .map_or(1.0, |(_, deadline)| deadline.volume_ratio(Instant::now()));
+        let fade_ratio = match self.fade_in {
+            Some((started, dur)) if !dur.is_zero() => {
+                (started.elapsed().as_secs_f32() / dur.as_secs_f32()).clamp(0.05, 1.0)
+            }
+            _ => 1.0,
+        };
+        (self.volume * sleep_ratio * fade_ratio).clamp(0.0, 1.0)
+    }
+
+    fn tick_crossfade(&mut self) -> bool {
+        let mut active = false;
+        if let Some((started, dur)) = self.fade_in {
+            if started.elapsed() >= dur {
+                self.fade_in = None;
+            } else {
+                active = true;
+            }
+            let _ = self.apply_volume();
+        }
+        if let Some((ref mut out_player, started, dur, start_vol)) = self.outgoing {
+            let progress = if dur.is_zero() {
+                1.0
+            } else {
+                (started.elapsed().as_secs_f32() / dur.as_secs_f32()).clamp(0.0, 1.0)
+            };
+            if progress >= 1.0 {
+                self.outgoing.take();
+            } else {
+                let _ = out_player.set_volume((start_vol * (1.0 - progress)).clamp(0.0, 1.0));
+                active = true;
+            }
+        }
+        active
     }
 
     fn apply_volume(&mut self) -> Result<Update, String> {
@@ -96,6 +187,8 @@ impl Playback {
             return None;
         }
         self.sleep = None;
+        self.outgoing.take();
+        self.fade_in = None;
         let reopen = self.player.as_mut().is_some_and(|player| player.pause().is_err());
         if reopen {
             self.player.take();
@@ -106,20 +199,39 @@ impl Playback {
 
     fn dispatch(&mut self, command: Command) -> Result<Update, String> {
         match command {
-            Command::Load(_, media, volume, speed) => {
-                self.player.take();
+            Command::Load(_, media, volume, speed, dsp) => {
                 self.volume = volume;
-                self.player = Some(PlatformPlayer::open(media, self.effective_volume(), speed)?);
+                self.dsp = dsp.clone();
+                let fade_secs = self.dsp.crossfade_sec.min(12);
+                let prev = self.player.take();
+                if fade_secs > 0
+                    && let Some(prev_player) = prev
+                {
+                    let dur = Duration::from_secs(u64::from(fade_secs));
+                    self.outgoing = Some((prev_player, Instant::now(), dur, self.effective_volume()));
+                    self.fade_in = Some((Instant::now(), dur));
+                } else {
+                    self.outgoing.take();
+                    self.fade_in = None;
+                }
+                let initial_vol = self.effective_volume();
+                let mut new_player = PlatformPlayer::open(media, initial_vol, speed)?;
+                new_player.apply_dsp(&self.dsp);
+                self.player = Some(new_player);
                 Ok(Update::Playing(true))
             }
             Command::Stop(_) => {
                 self.player.take();
+                self.outgoing.take();
+                self.fade_in = None;
                 Ok(Update::Unchanged)
             }
             Command::Toggle => self.player.as_mut().map_or(Ok(Update::Unchanged), |player| {
                 player.toggle().map(Update::Playing)
             }),
             Command::Pause => {
+                self.outgoing.take();
+                self.fade_in = None;
                 if let Some(player) = self.player.as_mut() {
                     player.pause()?;
                 }
@@ -138,6 +250,13 @@ impl Playback {
             Command::SetSpeed(speed) => {
                 if let Some(player) = self.player.as_mut() {
                     player.set_speed(speed)?;
+                }
+                Ok(Update::Unchanged)
+            }
+            Command::SetDsp(dsp) => {
+                self.dsp = dsp;
+                if let Some(player) = self.player.as_mut() {
+                    player.apply_dsp(&self.dsp);
                 }
                 Ok(Update::Unchanged)
             }
@@ -167,29 +286,51 @@ pub fn spawn() -> (mpsc::Sender<Command>, Events) {
     #[cfg(not(target_os = "ios"))]
     {
         let (output, states) = mpsc::channel();
-        std::thread::spawn(move || {
-            let mut player = Playback::default();
-            loop {
-                if let Some(report) = player.update_sleep()
-                    && output.send(report).is_err() {
-                    break;
-                }
-                let command = if let Some((_, deadline)) = player.sleep {
-                    match input.recv_timeout(deadline.next_check(Instant::now())) {
-                        Ok(command) => command,
-                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        std::thread::Builder::new()
+            .name("sora-audio-player".into())
+            .spawn(move || {
+                let mut player = Playback::default();
+                let mut backlog: VecDeque<Command> = VecDeque::new();
+                loop {
+                    let crossfading = player.tick_crossfade();
+                    if let Some(report) = player.update_sleep()
+                        && output.send(report).is_err()
+                    {
+                        break;
                     }
-                } else if let Ok(command) = input.recv() {
-                    command
-                } else {
-                    break;
-                };
-                if output.send(player.report(command)).is_err() {
-                    break;
+                    let next_cmd = if let Some(cmd) = backlog.pop_front() {
+                        cmd
+                    } else {
+                        let wait = if crossfading {
+                            Some(Duration::from_millis(60))
+                        } else {
+                            player.sleep.map(|(_, deadline)| deadline.next_check(Instant::now()))
+                        };
+                        let first = if let Some(timeout) = wait {
+                            match input.recv_timeout(timeout) {
+                                Ok(cmd) => cmd,
+                                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                            }
+                        } else if let Ok(cmd) = input.recv() {
+                            cmd
+                        } else {
+                            break;
+                        };
+                        let mut batch = vec![first];
+                        batch.extend(input.try_iter());
+                        let coalesced = coalesce_commands(batch);
+                        let mut iter = coalesced.into_iter();
+                        let Some(first) = iter.next() else { continue };
+                        backlog.extend(iter);
+                        first
+                    };
+                    if output.send(player.report(next_cmd)).is_err() {
+                        break;
+                    }
                 }
-            }
-        });
+            })
+            .expect("spawn audio worker");
         (commands, Events { states })
     }
 }
@@ -198,16 +339,15 @@ pub fn spawn() -> (mpsc::Sender<Command>, Events) {
 struct PlatformPlayer {
     vm: jni::JavaVM,
     object: jni::objects::GlobalRef,
+    eq: Option<jni::objects::GlobalRef>,
+    bass: Option<jni::objects::GlobalRef>,
+    reverb: Option<jni::objects::GlobalRef>,
+    loudness: Option<jni::objects::GlobalRef>,
 }
 
 #[cfg(target_os = "android")]
 impl PlatformPlayer {
     fn open(media: Media, volume: f32, speed: f32) -> Result<Self, String> {
-        let source = match media {
-            Media::Online(url) => url,
-            Media::File(path) => path.to_str().ok_or("Tên tệp không hợp lệ")?.to_owned(),
-        };
-        // android-activity owns the JVM for the lifetime of the process.
         let vm = unsafe { jni::JavaVM::from_raw(ndk_context::android_context().vm().cast()) }
             .map_err(|error| error.to_string())?;
         let object = {
@@ -218,13 +358,63 @@ impl PlatformPlayer {
                 .new_object("android/media/MediaPlayer", "()V", &[])
                 .map_err(|error| error.to_string())?;
             let configure = (|| -> jni::errors::Result<()> {
-                let source = env.new_string(source)?;
-                env.call_method(
-                    &player,
-                    "setDataSource",
-                    "(Ljava/lang/String;)V",
-                    &[(&source).into()],
-                )?;
+                if let Ok(builder) = env.new_object("android/media/AudioAttributes$Builder", "()V", &[]) {
+                    let _ = env.call_method(&builder, "setUsage", "(I)Landroid/media/AudioAttributes$Builder;", &[1i32.into()]);
+                    let _ = env.call_method(&builder, "setContentType", "(I)Landroid/media/AudioAttributes$Builder;", &[2i32.into()]);
+                    if let Ok(attrs) = env.call_method(&builder, "build", "()Landroid/media/AudioAttributes;", &[]).and_then(|v| v.l()) {
+                        let _ = env.call_method(&player, "setAudioAttributes", "(Landroid/media/AudioAttributes;)V", &[(&attrs).into()]);
+                    }
+                }
+                let _ = env.exception_clear();
+                match media {
+                    Media::OnlineWithHeaders(url, Some(ua)) => {
+                        let ctx = unsafe { jni::objects::JObject::from_raw(ndk_context::android_context().context().cast()) };
+                        let url_j = env.new_string(&url)?;
+                        let uri = env.call_static_method(
+                            "android/net/Uri",
+                            "parse",
+                            "(Ljava/lang/String;)Landroid/net/Uri;",
+                            &[(&url_j).into()],
+                        )?.l()?;
+                        let map = env.new_object("java/util/HashMap", "()V", &[])?;
+                        let ua_key = env.new_string("User-Agent")?;
+                        let ua_val = env.new_string(&ua)?;
+                        env.call_method(&map, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", &[(&ua_key).into(), (&ua_val).into()])?;
+                        if env.call_method(
+                            &player,
+                            "setDataSource",
+                            "(Landroid/content/Context;Landroid/net/Uri;Ljava/util/Map;)V",
+                            &[(&ctx).into(), (&uri).into(), (&map).into()],
+                        ).is_err() {
+                            let _ = env.exception_clear();
+                            env.call_method(
+                                &player,
+                                "setDataSource",
+                                "(Ljava/lang/String;)V",
+                                &[(&url_j).into()],
+                            )?;
+                        }
+                    }
+                    Media::OnlineWithHeaders(url, None) | Media::Online(url) => {
+                        let source = env.new_string(url)?;
+                        env.call_method(
+                            &player,
+                            "setDataSource",
+                            "(Ljava/lang/String;)V",
+                            &[(&source).into()],
+                        )?;
+                    }
+                    Media::File(path) => {
+                        let text = path.to_str().unwrap_or("");
+                        let source = env.new_string(text)?;
+                        env.call_method(
+                            &player,
+                            "setDataSource",
+                            "(Ljava/lang/String;)V",
+                            &[(&source).into()],
+                        )?;
+                    }
+                }
                 env.call_method(&player, "prepare", "()V", &[])?;
                 env.call_method(
                     &player,
@@ -243,11 +433,140 @@ impl PlatformPlayer {
             env.new_global_ref(player)
                 .map_err(|error| error.to_string())?
         };
-        let mut player = Self { vm, object };
-        if speed != 1.0 {
-            player.set_speed(speed)?;
+        let mut player = Self {
+            vm,
+            object,
+            eq: None,
+            bass: None,
+            reverb: None,
+            loudness: None,
+        };
+        if (speed - 1.0).abs() > 0.01 {
+            let _ = player.set_speed(speed);
         }
         Ok(player)
+    }
+
+    fn ensure_audio_effects(&mut self) {
+        if self.eq.is_some() || self.bass.is_some() || self.reverb.is_some() || self.loudness.is_some() {
+            return;
+        }
+        let Ok(mut env) = self.vm.attach_current_thread() else {
+            return;
+        };
+        let Ok(session_id) = env
+            .call_method(&self.object, "getAudioSessionId", "()I", &[])
+            .and_then(|v| v.i())
+        else {
+            let _ = env.exception_clear();
+            return;
+        };
+        if session_id <= 0 {
+            return;
+        }
+        self.eq = env
+            .new_object("android/media/audiofx/Equalizer", "(II)V", &[0i32.into(), session_id.into()])
+            .ok()
+            .and_then(|obj| env.new_global_ref(obj).ok());
+        let _ = env.exception_clear();
+        self.bass = env
+            .new_object("android/media/audiofx/BassBoost", "(II)V", &[0i32.into(), session_id.into()])
+            .ok()
+            .and_then(|obj| env.new_global_ref(obj).ok());
+        let _ = env.exception_clear();
+        self.reverb = env
+            .new_object("android/media/audiofx/PresetReverb", "(II)V", &[0i32.into(), session_id.into()])
+            .ok()
+            .and_then(|obj| env.new_global_ref(obj).ok());
+        let _ = env.exception_clear();
+        self.loudness = env
+            .new_object("android/media/audiofx/LoudnessEnhancer", "(I)V", &[session_id.into()])
+            .ok()
+            .and_then(|obj| env.new_global_ref(obj).ok());
+        let _ = env.exception_clear();
+    }
+
+    fn apply_dsp(&mut self, dsp: &DspConfig) {
+        let needs_effects = dsp.eq_bands.iter().any(|&v| v != 0)
+            || dsp.bass_boost > 0
+            || dsp.reverb > 0
+            || dsp.normalize;
+        if !needs_effects && self.eq.is_none() && self.bass.is_none() && self.reverb.is_none() && self.loudness.is_none() {
+            return;
+        }
+        self.ensure_audio_effects();
+        let Ok(mut env) = self.vm.attach_current_thread() else {
+            return;
+        };
+        const EQ_FREQS_HZ: [f32; 10] = [32.0, 64.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0];
+        if let Some(eq) = &self.eq {
+            let _ = (|| -> jni::errors::Result<()> {
+                let active = dsp.eq_bands.iter().any(|&v| v != 0);
+                env.call_method(eq, "setEnabled", "(Z)I", &[active.into()])?;
+                if active {
+                    let bands = env.call_method(eq, "getNumberOfBands", "()S", &[])?.s()?;
+                    let range_obj = env.call_method(eq, "getBandLevelRange", "()[S", &[])?.l()?;
+                    let range_arr: jni::objects::JShortArray = range_obj.into();
+                    let mut range = [0i16; 2];
+                    env.get_short_array_region(&range_arr, 0, &mut range)?;
+                    let (min_mb, max_mb) = (range[0], range[1]);
+                    for b in 0..bands {
+                        let center_mhz = env.call_method(eq, "getCenterFreq", "(S)I", &[b.into()])?.i()?;
+                        let center_hz = (center_mhz as f32 / 1000.0).max(20.0);
+                        let nearest = EQ_FREQS_HZ
+                            .iter()
+                            .enumerate()
+                            .min_by(|(_, a), (_, c)| {
+                                ((*a).ln() - center_hz.ln())
+                                    .abs()
+                                    .total_cmp(&((*c).ln() - center_hz.ln()).abs())
+                            })
+                            .map_or(0, |(idx, _)| idx);
+                        let mb = (i32::from(dsp.eq_bands[nearest]) * 100)
+                            .clamp(i32::from(min_mb), i32::from(max_mb)) as i16;
+                        env.call_method(eq, "setBandLevel", "(SS)V", &[b.into(), mb.into()])?;
+                    }
+                }
+                Ok(())
+            })();
+            let _ = env.exception_clear();
+        }
+        if let Some(bass) = &self.bass {
+            let _ = (|| -> jni::errors::Result<()> {
+                let enabled = dsp.bass_boost > 0;
+                env.call_method(bass, "setEnabled", "(Z)I", &[enabled.into()])?;
+                if enabled {
+                    let strength = (i32::from(dsp.bass_boost) * 10).clamp(0, 1000) as i16;
+                    env.call_method(bass, "setStrength", "(S)V", &[strength.into()])?;
+                }
+                Ok(())
+            })();
+            let _ = env.exception_clear();
+        }
+        if let Some(reverb) = &self.reverb {
+            let _ = (|| -> jni::errors::Result<()> {
+                let preset: i16 = match dsp.reverb {
+                    0 => 0,
+                    1..=25 => 1,
+                    26..=50 => 2,
+                    51..=75 => 3,
+                    _ => 5,
+                };
+                env.call_method(reverb, "setPreset", "(S)V", &[preset.into()])?;
+                env.call_method(reverb, "setEnabled", "(Z)I", &[(preset > 0).into()])?;
+                Ok(())
+            })();
+            let _ = env.exception_clear();
+        }
+        if let Some(loudness) = &self.loudness {
+            let _ = (|| -> jni::errors::Result<()> {
+                let gain_mb: i32 = if dsp.normalize { 350 } else { 0 };
+                env.call_method(loudness, "setTargetGain", "(I)V", &[gain_mb.into()])?;
+                env.call_method(loudness, "setEnabled", "(Z)I", &[dsp.normalize.into()])?;
+                Ok(())
+            })();
+            let _ = env.exception_clear();
+        }
     }
 
     fn set_volume(&mut self, volume: f32) -> Result<(), String> {
@@ -297,7 +616,6 @@ impl PlatformPlayer {
                 "(Landroid/media/PlaybackParams;)V",
                 &[(&params).into()],
             )?;
-            // Nonzero PlaybackParams start the player, even if the user paused it.
             if !playing {
                 env.call_method(&self.object, "pause", "()V", &[])?;
             }
@@ -396,7 +714,13 @@ impl PlatformPlayer {
 impl Drop for PlatformPlayer {
     fn drop(&mut self) {
         if let Ok(mut env) = self.vm.attach_current_thread() {
+            for fx in [&self.eq, &self.bass, &self.reverb, &self.loudness] {
+                if let Some(obj) = fx {
+                    let _ = env.call_method(obj, "release", "()V", &[]);
+                }
+            }
             let _ = env.call_method(&self.object, "release", "()V", &[]);
+            let _ = env.exception_clear();
         }
     }
 }
@@ -414,8 +738,10 @@ impl PlatformPlayer {
         use objc2_foundation::{NSString, NSURL};
         objc2::rc::autoreleasepool(|_| {
             let url = match media {
-                Media::Online(address) => NSURL::URLWithString(&NSString::from_str(&address))
-                    .ok_or("Địa chỉ phát không hợp lệ")?,
+                Media::Online(address) | Media::OnlineWithHeaders(address, _) => {
+                    NSURL::URLWithString(&NSString::from_str(&address))
+                        .ok_or("Địa chỉ phát không hợp lệ")?
+                }
                 Media::File(path) => NSURL::fileURLWithPath(&NSString::from_str(
                     path.to_str().ok_or("Tên tệp không hợp lệ")?,
                 )),
@@ -434,6 +760,8 @@ impl PlatformPlayer {
             })
         })
     }
+
+    fn apply_dsp(&mut self, _dsp: &DspConfig) {}
 
     fn activate_session() -> Result<(), String> {
         use objc2_avf_audio::{AVAudioSession, AVAudioSessionCategoryPlayback};
@@ -544,11 +872,13 @@ struct PlatformPlayer;
 impl PlatformPlayer {
     fn open(media: Media, _volume: f32, _speed: f32) -> Result<Self, String> {
         let source = match media {
-            Media::Online(address) => address,
+            Media::Online(address) | Media::OnlineWithHeaders(address, _) => address,
             Media::File(path) => path.display().to_string(),
         };
         Err(format!("Hãy thử phát trên Android hoặc iOS ({source})"))
     }
+
+    fn apply_dsp(&mut self, _dsp: &DspConfig) {}
 
     fn toggle(&mut self) -> Result<bool, String> {
         Ok(false)

@@ -1,7 +1,7 @@
 use crate::catalog::{self, Song};
 use serde::Deserialize;
 use serde_json::json;
-use sora_mobile_core::{lyrics::Lyrics, queue::Track};
+use sora_mobile_core::{lyrics::{Lyrics, TranslationMode}, queue::Track};
 use std::{collections::HashSet, io, net::Ipv4Addr, time::Duration};
 use url::Url;
 
@@ -425,6 +425,27 @@ impl DesktopSource {
             .append_pair("artist", &track.artist)
             .append_pair("duration", &track.duration.to_string());
         self.get_with_timeout(url, Duration::from_secs(24))
+    }
+
+    pub fn translate_lyrics(&self, id: &str, mode: TranslationMode, lines: Vec<String>) -> Result<Vec<String>, ureq::Error> {
+        #[derive(Deserialize)]
+        struct Translation {
+            ok: bool,
+            items: Vec<String>,
+        }
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(45)))
+            .max_redirects(0)
+            .build()
+            .into();
+        let response: Translation = agent
+            .post(self.endpoint("api/lyrics/translate").as_str())
+            .send_json(json!({"trackId": id, "mode": mode, "lines": lines}))?
+            .body_mut()
+            .with_config()
+            .limit(1024 * 1024)
+            .read_json()?;
+        Ok(if response.ok { response.items } else { Vec::new() })
     }
 
     fn get<T: serde::de::DeserializeOwned>(

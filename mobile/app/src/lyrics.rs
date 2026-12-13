@@ -1,64 +1,514 @@
 use crate::desktop::DesktopSource;
 use serde::Deserialize;
-use sora_mobile_core::{lyrics::Lyrics, queue::Track};
-use std::time::Duration;
+use serde_json::Value;
+use sora_mobile_core::{
+    lyrics::{Lyrics, TRANSLATION_LINE_LIMIT, TranslationMode},
+    queue::Track,
+};
+use std::{collections::HashSet, sync::LazyLock, time::Duration};
 use url::Url;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct LrcLib {
+    track_name: Option<String>,
+    artist_name: Option<String>,
+    duration: Option<f64>,
     plain_lyrics: Option<String>,
     synced_lyrics: Option<String>,
 }
 
+fn http_agent() -> &'static ureq::Agent {
+    static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
+        ureq::Agent::config_builder()
+            .timeout_connect(Some(Duration::from_secs(5)))
+            .timeout_global(Some(Duration::from_secs(14)))
+            .max_redirects(2)
+            .build()
+            .into()
+    });
+    &AGENT
+}
+
 pub fn lookup(source: Option<&DesktopSource>, track: &Track) -> Result<Lyrics, String> {
-    if let Some(source) = source {
-        return source.lyrics(track).map_err(|error| error.to_string());
+    if let Some(source) = source
+        && let Ok(lyrics) = source.lyrics(track)
+        && !lyrics.is_empty()
+    {
+        return Ok(lyrics);
     }
     get_lrclib(track).map_err(|error| error.to_string())
 }
 
+fn clean_title(title: &str) -> String {
+    let mut t = title.trim();
+    if let Some(idx) = t.find('|').or_else(|| t.find('｜')) {
+        let left = t[..idx].trim();
+        if left.chars().count() >= 2 {
+            t = left;
+        }
+    }
+    let mut out = String::with_capacity(t.len());
+    let mut depth = 0usize;
+    let mut close = '\0';
+    for ch in t.chars() {
+        if depth == 0 {
+            match ch {
+                '(' => {
+                    depth = 1;
+                    close = ')';
+                }
+                '[' => {
+                    depth = 1;
+                    close = ']';
+                }
+                '【' => {
+                    depth = 1;
+                    close = '】';
+                }
+                _ => out.push(ch),
+            }
+        } else if ch == close {
+            depth = 0;
+        }
+    }
+    let mut cleaned = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    for marker in [
+        " - Official Video",
+        " - Official Audio",
+        " - Official MV",
+        " - Lyrics",
+        " Official MV",
+        " Official Video",
+        " Official Audio",
+        " Music Video",
+        " Lyric Video",
+    ] {
+        if let Some(idx) = cleaned.to_lowercase().find(&marker.to_lowercase()) {
+            cleaned.truncate(idx);
+        }
+    }
+    cleaned.trim_matches(|c: char| c.is_whitespace() || c == '-' || c == '–').to_owned()
+}
+
+fn primary_artist(artist: &str) -> String {
+    let s = artist.trim().trim_end_matches("- Topic").trim();
+    s.split([',', '&', '×'])
+        .next()
+        .unwrap_or(s)
+        .split("feat.")
+        .next()
+        .unwrap_or(s)
+        .split("ft.")
+        .next()
+        .unwrap_or(s)
+        .trim()
+        .to_owned()
+}
+
 fn get_lrclib(track: &Track) -> Result<Lyrics, ureq::Error> {
-    if track.title.trim().is_empty() || track.artist.trim().is_empty() {
+    let clean = clean_title(&track.title);
+    let title = if clean.is_empty() { track.title.trim() } else { clean.as_str() };
+    let artist = primary_artist(&track.artist);
+    if title.is_empty() {
         return Ok(Lyrics::default());
     }
-    let mut url = Url::parse("https://lrclib.net/api/get").expect("static LRCLIB address");
-    let mut params = url.query_pairs_mut();
-    params
-        .append_pair("track_name", &track.title)
-        .append_pair("artist_name", &track.artist);
-    if !track.album.is_empty() {
-        params.append_pair("album_name", &track.album);
+
+    if !artist.is_empty() {
+        let mut url = Url::parse("https://lrclib.net/api/get").expect("static LRCLIB address");
+        {
+            let mut params = url.query_pairs_mut();
+            params
+                .append_pair("track_name", title)
+                .append_pair("artist_name", &artist);
+            if !track.album.is_empty() {
+                params.append_pair("album_name", &track.album);
+            }
+            if (1..=3600).contains(&track.duration) {
+                params.append_pair("duration", &track.duration.to_string());
+            }
+        }
+        match http_agent()
+            .get(url.as_str())
+            .header("User-Agent", concat!("Sora/", env!("CARGO_PKG_VERSION"), " (Spotube Vibe)"))
+            .call()
+        {
+            Ok(mut response) => {
+                let data: LrcLib = response
+                    .body_mut()
+                    .with_config()
+                    .limit(256 * 1024)
+                    .read_json()?;
+                let lyrics = Lyrics::from_lrc(
+                    data.synced_lyrics.as_deref().unwrap_or(""),
+                    data.plain_lyrics.unwrap_or_default(),
+                    "LRCLIB".into(),
+                );
+                if !lyrics.is_empty() {
+                    return Ok(lyrics);
+                }
+            }
+            Err(ureq::Error::StatusCode(404)) => {}
+            Err(error) => return Err(error),
+        }
     }
-    if (1..=3600).contains(&track.duration) {
-        params.append_pair("duration", &track.duration.to_string());
-    }
-    drop(params);
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(14)))
-        .max_redirects(0)
-        .build()
-        .into();
-    let mut response = match agent
-        .get(url.as_str())
-        .header(
-            "User-Agent",
-            concat!("Sora/", env!("CARGO_PKG_VERSION"), " (Spotube Vibe)"),
-        )
-        .call()
-    {
-        Ok(response) => response,
-        Err(ureq::Error::StatusCode(404)) => return Ok(Lyrics::default()),
-        Err(error) => return Err(error),
+
+    // Fallback search when exact metadata / YouTube uploader name differs
+    let query = if artist.is_empty() {
+        title.to_owned()
+    } else {
+        format!("{title} {artist}")
     };
-    let data: LrcLib = response
+    let mut search_url = Url::parse("https://lrclib.net/api/search").expect("static LRCLIB search");
+    search_url.query_pairs_mut().append_pair("q", &query);
+    let Ok(mut response) = http_agent()
+        .get(search_url.as_str())
+        .header("User-Agent", concat!("Sora/", env!("CARGO_PKG_VERSION"), " (Spotube Vibe)"))
+        .call()
+    else {
+        return Ok(Lyrics::default());
+    };
+    let candidates: Vec<LrcLib> = response
         .body_mut()
         .with_config()
-        .limit(192 * 1024)
-        .read_json()?;
-    Ok(Lyrics::from_lrc(
-        data.synced_lyrics.as_deref().unwrap_or(""),
-        data.plain_lyrics.unwrap_or_default(),
-        "LRCLIB".into(),
-    ))
+        .limit(512 * 1024)
+        .read_json()
+        .unwrap_or_default();
+    let best = pick_best_lrclib(&candidates, title, &artist, track.duration);
+    Ok(best.map_or_else(Lyrics::default, |cand| {
+        Lyrics::from_lrc(
+            cand.synced_lyrics.as_deref().unwrap_or(""),
+            cand.plain_lyrics.clone().unwrap_or_default(),
+            "LRCLIB".into(),
+        )
+    }))
+}
+
+fn word_set(s: &str) -> HashSet<String> {
+    s.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn pick_best_lrclib<'a>(
+    candidates: &'a [LrcLib],
+    title: &str,
+    artist: &str,
+    duration: u32,
+) -> Option<&'a LrcLib> {
+    let t_words = word_set(title);
+    let a_words = word_set(artist);
+    candidates
+        .iter()
+        .filter(|c| {
+            c.synced_lyrics.as_deref().is_some_and(|s| !s.trim().is_empty())
+                || c.plain_lyrics.as_deref().is_some_and(|s| !s.trim().is_empty())
+        })
+        .max_by_key(|c| {
+            let mut score = 0i32;
+            if c.synced_lyrics.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+                score += 40;
+            }
+            if let Some(ct) = &c.track_name {
+                let cw = word_set(ct);
+                let overlap = t_words.intersection(&cw).count() as i32;
+                score += overlap * 25;
+            }
+            if !a_words.is_empty()
+                && let Some(ca) = &c.artist_name
+            {
+                let cw = word_set(ca);
+                let overlap = a_words.intersection(&cw).count() as i32;
+                score += overlap * 20;
+            }
+            if duration > 0
+                && let Some(cd) = c.duration
+            {
+                let diff = (cd - f64::from(duration)).abs();
+                if diff <= 3.0 {
+                    score += 35;
+                } else if diff <= 12.0 {
+                    score += 15;
+                } else if diff > 35.0 {
+                    score -= 40;
+                }
+            }
+            score
+        })
+}
+
+pub fn translate_standalone(
+    mode: TranslationMode,
+    lines: &[String],
+) -> Result<Vec<String>, String> {
+    if mode == TranslationMode::Off || lines.is_empty() {
+        return Ok(Vec::new());
+    }
+    let count = lines.len().min(TRANSLATION_LINE_LIMIT);
+    let slice = &lines[..count];
+    if mode == TranslationMode::Roman {
+        if let Ok(gtx) = gtx_translate(slice, "en", true)
+            && gtx.iter().any(|line| !line.is_empty())
+        {
+            return Ok(gtx);
+        }
+        return Ok(slice.iter().map(|line| romanize_offline(line)).collect());
+    }
+    let tl = match mode {
+        TranslationMode::En => "en",
+        _ => "vi",
+    };
+    match gtx_translate(slice, tl, false) {
+        Ok(lines) if lines.iter().any(|l| !l.is_empty()) => Ok(lines),
+        err => match mymemory_translate(slice, tl) {
+            Ok(lines) if lines.iter().any(|l| !l.is_empty()) => Ok(lines),
+            _ => err,
+        },
+    }
+}
+
+fn detect_source_lang(lines: &[String]) -> &'static str {
+    let mut sample = String::new();
+    for line in lines.iter().take(24) {
+        sample.push_str(line);
+        sample.push(' ');
+    }
+    if sample.chars().any(|c| ('\u{3040}'..='\u{30ff}').contains(&c)) {
+        return "ja";
+    }
+    if sample.chars().any(|c| ('\u{ac00}'..='\u{d7af}').contains(&c)) {
+        return "ko";
+    }
+    if sample.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)) {
+        return "zh-CN";
+    }
+    if sample.chars().any(|c| ('\u{0400}'..='\u{04ff}').contains(&c)) {
+        return "ru";
+    }
+    "en"
+}
+
+fn decode_basic_html(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+}
+
+fn mymemory_translate(lines: &[String], tl: &str) -> Result<Vec<String>, String> {
+    let src = detect_source_lang(lines);
+    if src == tl {
+        return Ok(lines.to_vec());
+    }
+    let pair = format!("{src}|{tl}");
+    let mut cache: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut out = vec![String::new(); lines.len()];
+    let mut any_ok = false;
+
+    for (idx, raw) in lines.iter().enumerate() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed == "♪" {
+            continue;
+        }
+        if let Some(cached) = cache.get(trimmed) {
+            out[idx] = cached.clone();
+            if !cached.is_empty() {
+                any_ok = true;
+            }
+            continue;
+        }
+        if cache.len() >= 40 {
+            continue;
+        }
+        let mut url = Url::parse("https://api.mymemory.translated.net/get")
+            .expect("static MyMemory URL");
+        {
+            let mut params = url.query_pairs_mut();
+            let q: String = trimmed.chars().take(480).collect();
+            params.append_pair("q", &q).append_pair("langpair", &pair);
+        }
+        let mut resp = http_agent()
+            .get(url.as_str())
+            .header("User-Agent", "Mozilla/5.0")
+            .call()
+            .map_err(|e| format!("Lỗi MyMemory: {e}"))?;
+        let data: Value = resp
+            .body_mut()
+            .with_config()
+            .limit(128 * 1024)
+            .read_json()
+            .map_err(|e| format!("Lỗi đọc MyMemory: {e}"))?;
+        let text = data
+            .pointer("/responseData/translatedText")
+            .and_then(Value::as_str)
+            .map(decode_basic_html)
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        let valid = !text.is_empty() && !text.to_ascii_uppercase().contains("MYMEMORY WARNING");
+        if valid {
+            any_ok = true;
+            cache.insert(trimmed.to_owned(), text.clone());
+            out[idx] = text;
+        } else {
+            cache.insert(trimmed.to_owned(), String::new());
+        }
+    }
+    if any_ok {
+        Ok(out)
+    } else {
+        Err("Không lấy được bản dịch lúc này".into())
+    }
+}
+
+fn gtx_translate(lines: &[String], tl: &str, roman_only: bool) -> Result<Vec<String>, String> {
+    let mut out = vec![String::new(); lines.len()];
+    let mut chunks: Vec<Vec<usize>> = Vec::new();
+    let mut current = Vec::new();
+    let mut cur_len = 0usize;
+
+    for (idx, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed == "♪" {
+            continue;
+        }
+        if !current.is_empty() && (cur_len + trimmed.len() > 1200 || current.len() >= 25) {
+            chunks.push(current);
+            current = Vec::new();
+            cur_len = 0;
+        }
+        current.push(idx);
+        cur_len += trimmed.len() + 1;
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+
+    for idxs in chunks {
+        let joined = idxs
+            .iter()
+            .map(|&i| lines[i].trim())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut url = Url::parse("https://translate.googleapis.com/translate_a/single")
+            .expect("static GTX URL");
+        {
+            let mut params = url.query_pairs_mut();
+            params
+                .append_pair("client", "gtx")
+                .append_pair("sl", "auto")
+                .append_pair("tl", tl)
+                .append_pair("dt", if roman_only { "rm" } else { "t" })
+                .append_pair("q", &joined);
+        }
+        let data: Value = http_agent()
+            .get(url.as_str())
+            .header("User-Agent", "Mozilla/5.0")
+            .call()
+            .map_err(|e| format!("Lỗi dịch lời: {e}"))?
+            .body_mut()
+            .with_config()
+            .limit(512 * 1024)
+            .read_json()
+            .map_err(|e| format!("Lỗi đọc bản dịch: {e}"))?;
+
+        let segments = data
+            .get(0)
+            .and_then(Value::as_array)
+            .ok_or("Phản hồi dịch không hợp lệ")?;
+
+        let combined: String = if roman_only {
+            segments
+                .iter()
+                .filter_map(|seg| seg.get(3).and_then(Value::as_str))
+                .collect()
+        } else {
+            segments
+                .iter()
+                .filter_map(|seg| seg.get(0).and_then(Value::as_str))
+                .collect()
+        };
+        let split: Vec<&str> = combined.lines().collect();
+        for (j, &idx) in idxs.iter().enumerate() {
+            if let Some(tr) = split.get(j) {
+                out[idx] = tr.trim().to_owned();
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn romanize_offline(text: &str) -> String {
+    let mut out = String::new();
+    for ch in text.chars() {
+        let code = ch as u32;
+        if (0xAC00..=0xD7A3).contains(&code) {
+            const L: [&str; 19] = ["g", "kk", "n", "d", "tt", "r", "m", "b", "pp", "s", "ss", "", "j", "jj", "ch", "k", "t", "p", "h"];
+            const V: [&str; 21] = ["a", "ae", "ya", "yae", "eo", "e", "yeo", "ye", "o", "wa", "wae", "oe", "yo", "u", "wo", "we", "wi", "yu", "eu", "ui", "i"];
+            const T: [&str; 28] = ["", "k", "k", "k", "n", "n", "n", "t", "l", "l", "l", "l", "l", "l", "l", "l", "m", "p", "p", "t", "t", "ng", "t", "t", "k", "t", "p", "t"];
+            let s_idx = (code - 0xAC00) as usize;
+            let l_i = s_idx / 588;
+            let v_i = (s_idx % 588) / 28;
+            let t_i = s_idx % 28;
+            if out.ends_with(|c: char| c.is_ascii_alphabetic()) {
+                out.push('-');
+            }
+            out.push_str(L[l_i]);
+            out.push_str(V[v_i]);
+            out.push_str(T[t_i]);
+            continue;
+        }
+        let norm = if (0x30A1..=0x30F6).contains(&code) {
+            char::from_u32(code - 0x60).unwrap_or(ch)
+        } else {
+            ch
+        };
+        let mapped = match norm {
+            'あ' | 'ぁ' => "a", 'い' | 'ぃ' => "i", 'う' | 'ぅ' => "u", 'え' | 'ぇ' => "e", 'お' | 'ぉ' => "o",
+            'か' => "ka", 'き' => "ki", 'く' => "ku", 'け' => "ke", 'こ' => "ko",
+            'さ' => "sa", 'し' => "shi", 'す' => "su", 'せ' => "se", 'そ' => "so",
+            'た' => "ta", 'ち' => "chi", 'つ' => "tsu", 'て' => "te", 'と' => "to",
+            'な' => "na", 'に' => "ni", 'ぬ' => "nu", 'ね' => "ne", 'の' => "no",
+            'は' => "ha", 'ひ' => "hi", 'ふ' => "fu", 'へ' => "he", 'ほ' => "ho",
+            'ま' => "ma", 'み' => "mi", 'む' => "mu", 'め' => "me", 'も' => "mo",
+            'や' | 'ゃ' => "ya", 'ゆ' | 'ゅ' => "yu", 'よ' | 'ょ' => "yo",
+            'ら' => "ra", 'り' => "ri", 'る' => "ru", 'れ' => "re", 'ろ' => "ro",
+            'わ' => "wa", 'を' => "wo", 'ん' => "n",
+            'が' => "ga", 'ぎ' => "gi", 'ぐ' => "gu", 'げ' => "ge", 'ご' => "go",
+            'ざ' => "za", 'じ' => "ji", 'ず' => "zu", 'ぜ' => "ze", 'ぞ' => "zo",
+            'だ' => "da", 'ぢ' => "ji", 'づ' => "zu", 'で' => "de", 'ど' => "do",
+            'ば' => "ba", 'び' => "bi", 'ぶ' => "bu", 'べ' => "be", 'ぼ' => "bo",
+            'ぱ' => "pa", 'ぴ' => "pi", 'ぷ' => "pu", 'ぺ' => "pe", 'ぽ' => "po",
+            'っ' => "",
+            other => {
+                out.push(other);
+                continue;
+            }
+        };
+        out.push_str(mapped);
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleans_youtube_noise_from_titles_and_artists() {
+        assert_eq!(clean_title("Lovers Rock (Official Video) | TV Girl"), "Lovers Rock");
+        assert_eq!(clean_title("Chạy Ngay Đi - Official MV [4K]"), "Chạy Ngay Đi");
+        assert_eq!(primary_artist("TV Girl - Topic"), "TV Girl");
+        assert_eq!(primary_artist("Sơn Tùng M-TP feat. Snoop Dogg"), "Sơn Tùng M-TP");
+    }
+
+    #[test]
+    fn offline_romanizer_converts_kana_and_hangul() {
+        assert_eq!(romanize_offline("さくら"), "sakura");
+        assert_eq!(romanize_offline("사랑"), "sa-rang");
+    }
 }

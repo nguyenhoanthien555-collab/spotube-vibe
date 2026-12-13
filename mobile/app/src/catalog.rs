@@ -71,6 +71,7 @@ pub fn get(address: &str) -> Result<Vec<Song>, Box<dyn std::error::Error>> {
     Ok(catalog.into_tracks())
 }
 
+#[allow(dead_code)]
 pub fn cover(address: &str) -> Option<image::RgbaImage> {
     let url = Url::parse(address).ok()?;
     if !allowed_url(&url) {

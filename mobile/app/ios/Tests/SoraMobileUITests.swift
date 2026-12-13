@@ -125,6 +125,7 @@ final class SoraMobileUITests: XCTestCase {
         let search = try waitForText("hoặc link YouTube", where: { $0.midY > 0.7 })
         tap(search, in: app)
         app.typeText(track + "\n")
+        try waitForText("Thư viện", where: { $0.midY < 0.13 })
         let result = try waitForText(track, where: { $0.midY > 0.56 && $0.midY < 0.73 })
         tap(result, in: app)
         try waitForPlayback(second: 2)
