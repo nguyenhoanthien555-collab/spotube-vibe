@@ -87,19 +87,121 @@ fn web_remix_context() -> Value {
 fn post_music(endpoint: &str, body: &Value) -> Result<Value, Box<dyn std::error::Error>> {
     let origin = "https://music.youtube.com";
     let url = format!("{origin}/youtubei/v1/{endpoint}?prettyPrint=false");
-    let data: Value = agent()
+    let mut req = agent()
         .post(url.as_str())
         .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
         .header("Origin", origin)
         .header("Referer", format!("{origin}/"))
         .header("X-YouTube-Client-Name", "67")
-        .header("X-YouTube-Client-Version", "1.20241126.01.00")
+        .header("X-YouTube-Client-Version", "1.20241126.01.00");
+    if let Some((cookie, auth)) = crate::ytm_auth::auth_headers() {
+        req = req
+            .header("Cookie", &cookie)
+            .header("Authorization", &auth)
+            .header("X-Goog-AuthUser", "0")
+            .header("X-Origin", origin);
+    }
+    let data: Value = req
         .send_json(body)?
         .body_mut()
         .with_config()
         .limit(4 * 1024 * 1024)
         .read_json()?;
     Ok(data)
+}
+
+pub fn fetch_account_info() -> Result<(String, String), String> {
+    if !crate::ytm_auth::is_authenticated() {
+        return Err("Chưa có phiên đăng nhập YouTube Music".into());
+    }
+    let body = json!({ "context": web_remix_context() });
+    let data = post_music("account/account_menu", &body)
+        .map_err(|err| format!("Không kiểm tra được tài khoản Google: {err}"))?;
+    let mut found = (String::new(), String::new());
+    find_active_account(&data, &mut found);
+    if found.0.is_empty() {
+        if data.pointer("/actions/0/openPopupAction").is_none()
+            && data.get("responseContext").is_none()
+        {
+            return Err("Phiên Google đã hết hạn hoặc không hợp lệ".into());
+        }
+        return Ok(("Tài khoản YouTube Music".into(), String::new()));
+    }
+    Ok(found)
+}
+
+fn find_active_account(value: &Value, out: &mut (String, String)) {
+    if !out.0.is_empty() {
+        return;
+    }
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                find_active_account(item, out);
+            }
+        }
+        Value::Object(map) => {
+            if let Some(hdr) = map.get("activeAccountHeaderRenderer") {
+                let name = text(&hdr["accountName"]);
+                let handle = text(&hdr["channelHandle"]);
+                let email = text(&hdr["email"]);
+                if !name.is_empty() {
+                    out.0 = name;
+                    out.1 = if !handle.is_empty() { handle } else { email };
+                    return;
+                }
+            }
+            for child in map.values() {
+                find_active_account(child, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn fetch_liked_songs() -> Result<Vec<Song>, Box<dyn std::error::Error>> {
+    let body = json!({
+        "context": web_remix_context(),
+        "browseId": "FEmusic_liked_videos"
+    });
+    let data = post_music("browse", &body)?;
+    let mut songs = Vec::new();
+    let mut seen = HashSet::new();
+    collect_browse_tracks(&data, "", "", &mut seen, &mut songs);
+    Ok(songs)
+}
+
+pub fn fetch_library_collections(
+    kind: LibraryKind,
+) -> Result<Vec<Collection>, Box<dyn std::error::Error>> {
+    let browse_id = match kind {
+        LibraryKind::Playlists => "FEmusic_liked_playlists",
+        LibraryKind::Albums => "FEmusic_liked_albums",
+        LibraryKind::Artists => "FEmusic_library_corpus_track_artists",
+        LibraryKind::Liked => return Ok(Vec::new()),
+    };
+    let body = json!({
+        "context": web_remix_context(),
+        "browseId": browse_id
+    });
+    let data = post_music("browse", &body)?;
+    let mut items = Vec::new();
+    let mut seen = HashSet::new();
+    collect_library_collections(&data, kind, &mut seen, &mut items);
+    Ok(items)
+}
+
+pub fn rate_track(video_id: &str, like: bool) -> Result<(), Box<dyn std::error::Error>> {
+    if !valid_id(video_id) {
+        return Err(io::Error::other("ID bài hát không hợp lệ").into());
+    }
+    let endpoint = if like { "like/like" } else { "like/removelike" };
+    let body = json!({
+        "context": web_remix_context(),
+        "target": { "videoId": video_id }
+    });
+    post_music(endpoint, &body)?;
+    Ok(())
 }
 
 pub fn search(
@@ -484,6 +586,79 @@ fn collect_collections(
     }
 }
 
+fn collect_library_collections(
+    value: &Value,
+    kind: LibraryKind,
+    seen: &mut HashSet<String>,
+    out: &mut Vec<Collection>,
+) {
+    if out.len() >= 50 {
+        return;
+    }
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                collect_library_collections(item, kind, seen, out);
+            }
+        }
+        Value::Object(object) => {
+            if let Some(item) = object.get("musicTwoRowItemRenderer") {
+                if let Some(col) = collection_from_two_row(item, kind)
+                    && seen.insert(col.id.clone())
+                {
+                    out.push(col);
+                }
+            } else if let Some(item) = object.get("musicResponsiveListItemRenderer") {
+                if let Some(col) = collection_from_responsive(item, kind)
+                    && seen.insert(col.id.clone())
+                {
+                    out.push(col);
+                }
+            } else {
+                for child in object.values() {
+                    collect_library_collections(child, kind, seen, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collection_from_two_row(item: &Value, kind: LibraryKind) -> Option<Collection> {
+    let raw_id = item
+        .pointer("/navigationEndpoint/browseEndpoint/browseId")
+        .and_then(Value::as_str)?;
+    let id = raw_id.strip_prefix("VL").unwrap_or(raw_id);
+    if id.is_empty() || id.len() > 160 || matches!(id, "LM" | "SE") {
+        return None;
+    }
+    let matches_kind = match kind {
+        LibraryKind::Albums => id.starts_with("MPRE") || id.starts_with("OLAK"),
+        LibraryKind::Artists => id.starts_with("UC") || id.starts_with("MPLA"),
+        LibraryKind::Playlists => {
+            id.starts_with("PL") || id.starts_with("RD") || raw_id.starts_with("VL")
+        }
+        LibraryKind::Liked => false,
+    };
+    if !matches_kind {
+        return None;
+    }
+    let title = text(&item["title"]);
+    if title.is_empty() {
+        return None;
+    }
+    let subtitle = text(&item["subtitle"]);
+    let thumb = best_thumbnail(
+        item.pointer("/thumbnailRenderer/musicThumbnailRenderer/thumbnail/thumbnails"),
+    );
+    Some(Collection {
+        id: id.to_owned(),
+        title,
+        subtitle,
+        thumbnail: upgrade_thumb_url(&thumb, 544),
+    })
+}
+
 fn collection_from_responsive(item: &Value, kind: LibraryKind) -> Option<Collection> {
     let raw_id = item
         .pointer("/navigationEndpoint/browseEndpoint/browseId")
@@ -493,12 +668,12 @@ fn collection_from_responsive(item: &Value, kind: LibraryKind) -> Option<Collect
                 .and_then(Value::as_str)
         })?;
     let id = raw_id.strip_prefix("VL").unwrap_or(raw_id);
-    if id.is_empty() || id.len() > 160 {
+    if id.is_empty() || id.len() > 160 || matches!(id, "LM" | "SE") {
         return None;
     }
     let matches_kind = match kind {
         LibraryKind::Albums => id.starts_with("MPRE") || id.starts_with("OLAK"),
-        LibraryKind::Artists => id.starts_with("UC"),
+        LibraryKind::Artists => id.starts_with("UC") || id.starts_with("MPLA"),
         LibraryKind::Playlists => id.starts_with("PL") || id.starts_with("RD") || raw_id.starts_with("VL"),
         LibraryKind::Liked => false,
     };

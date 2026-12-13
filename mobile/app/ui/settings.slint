@@ -1,5 +1,5 @@
-import { LineEdit, ScrollView, Slider } from "std-widgets.slint";
-import { Chip, IconButton } from "controls.slint";
+import { ScrollView, Slider } from "std-widgets.slint";
+import { Chip, IconButton, ToggleSwitch } from "controls.slint";
 import { Theme } from "theme.slint";
 
 component SettingDescription inherits Text {
@@ -16,7 +16,7 @@ component SettingCard inherits Rectangle {
     background: Theme.current.surface;
     VerticalLayout {
         padding: 14px;
-        spacing: 10px;
+        spacing: 12px;
         Text {
             text: root.heading;
             font-size: 15px;
@@ -25,6 +25,81 @@ component SettingCard inherits Rectangle {
             wrap: word-wrap;
         }
         @children
+    }
+}
+
+component ToggleRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> subtitle;
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled();
+
+    spacing: 10px;
+    alignment: space-between;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: 2px;
+        Text {
+            text: root.label;
+            color: Theme.current.text;
+            font-size: 13px;
+            font-weight: 650;
+            overflow: elide;
+        }
+        if root.subtitle != "": Text {
+            text: root.subtitle;
+            color: Theme.current.secondary;
+            font-size: 11px;
+            overflow: elide;
+        }
+    }
+    ToggleSwitch {
+        checked: root.checked;
+        enabled: root.enabled;
+        toggled => { root.toggled(); }
+    }
+}
+
+component ExpandRow inherits Rectangle {
+    in property <string> label;
+    in property <string> summary;
+    in property <bool> expanded;
+    callback toggled();
+
+    height: 44px;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: root.expanded ? Theme.current.strong : Theme.current.border;
+    background: tap.pressed ? Theme.current.active : Theme.current.canvas;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 8px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Text { text: root.label; color: Theme.current.text; font-size: 13px; font-weight: 650; overflow: elide; }
+            if root.summary != "": Text { text: root.summary; color: Theme.current.secondary; font-size: 11px; overflow: elide; }
+        }
+        Rectangle {
+            width: 18px;
+            Image {
+                source: root.expanded ? @image-url("icons/arrow-up.svg") : @image-url("icons/arrow-down.svg");
+                colorize: Theme.current.secondary;
+                width: 16px;
+                height: 16px;
+                x: 1px;
+                y: (parent.height - self.height) / 2;
+            }
+        }
+    }
+    tap := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        clicked => { root.toggled(); }
     }
 }
 
@@ -68,6 +143,10 @@ export component SettingsPage inherits VerticalLayout {
     in property <int> update-progress;
     in property <bool> update-ready;
 
+    // Progressive disclosure drawers
+    private property <bool> show-eq-bands: false;
+    private property <bool> show-advanced-audio: false;
+
     callback connect(string);
     callback connect-desktop(string);
     callback refresh-account();
@@ -99,7 +178,7 @@ export component SettingsPage inherits VerticalLayout {
     Text {
         text: "Settings";
         color: Theme.current.text;
-        font-size: 29px;
+        font-size: 28px;
         font-weight: 800;
         dismiss-keyboard := FocusScope { width: 0px; height: 0px; }
     }
@@ -107,13 +186,70 @@ export component SettingsPage inherits VerticalLayout {
     settings-scroll := ScrollView {
         vertical-stretch: 1;
         content-width: self.visible-width;
+        horizontal-scrollbar-policy: always-off;
+        vertical-scrollbar-policy: always-off;
         VerticalLayout {
             spacing: 12px;
-            padding-bottom: 12px;
+            padding-bottom: 14px;
 
-            // 1. Themes & Anime Wallpapers (using axis-locked Flickables so vertical scroll never locks!)
+            // Card 1: Standalone Google / YouTube Music Account
             SettingCard {
-                heading: "Giao diện & Chất liệu UI";
+                heading: "Tài khoản YouTube Music";
+                if !root.google-name.is-empty: HorizontalLayout {
+                    spacing: 10px;
+                    Rectangle {
+                        width: 36px;
+                        height: 36px;
+                        border-radius: 18px;
+                        background: Theme.current.ready.with-alpha(0.18);
+                        Image {
+                            source: @image-url("icons/artists.svg");
+                            colorize: Theme.current.ready;
+                            width: 18px;
+                            height: 18px;
+                            x: 9px;
+                            y: 9px;
+                        }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        Text { text: root.google-name; color: Theme.current.text; font-size: 14px; font-weight: 700; overflow: elide; }
+                        Text { text: "Đã đăng nhập · Đồng bộ Liked & Playlist"; color: Theme.current.secondary; font-size: 11px; overflow: elide; }
+                    }
+                }
+                if root.google-name.is-empty: SettingDescription {
+                    text: "Đăng nhập tài khoản Google để đồng bộ bài hát đã thích, playlist & gợi ý cá nhân trên điện thoại.";
+                }
+                if root.google-name.is-empty: Chip {
+                    label: root.account-busy ? "Đang mở trang đăng nhập…" : "Đăng nhập Google";
+                    icon: @image-url("icons/artists.svg");
+                    has-icon: true;
+                    accent-style: true;
+                    enabled: root.google-available && !root.account-busy && !root.offline;
+                    selected => { dismiss-keyboard.focus(); root.google-sign-in(); }
+                }
+                if !root.google-name.is-empty: HorizontalLayout {
+                    spacing: 8px;
+                    Chip {
+                        label: root.account-busy ? "Đang đồng bộ…" : "Đồng bộ";
+                        horizontal-stretch: 1;
+                        enabled: !root.account-busy && !root.offline;
+                        selected => { root.refresh-account(); }
+                    }
+                    Chip {
+                        label: "Đăng xuất";
+                        horizontal-stretch: 1;
+                        enabled: !root.account-busy && !root.offline;
+                        selected => { root.google-logout(); }
+                    }
+                }
+                if !root.account-notice.is-empty: SettingDescription { text: root.account-notice; }
+            }
+
+            // Card 2: Themes & Anime Wallpapers
+            SettingCard {
+                heading: "Giao diện & Hình nền";
                 HorizontalLayout {
                     spacing: 6px;
                     SettingDescription {
@@ -121,74 +257,73 @@ export component SettingsPage inherits VerticalLayout {
                         vertical-alignment: center;
                         horizontal-stretch: 1;
                     }
-                    Chip {
-                        label: "Ngẫu nhiên";
+                    if Theme.has-wallpaper: Chip {
+                        label: "Tắt nền";
+                        selected => { Theme.select-anime(""); }
+                    }
+                    IconButton {
                         icon: @image-url("icons/sparkles.svg");
-                        has-icon: true;
+                        description: "Chọn ngẫu nhiên";
+                        subtle: false;
                         enabled: Theme.choices.length > 0 || (Theme.category == "anime" && Theme.anime-choices.length > 0);
-                        selected => {
+                        activated => {
                             if Theme.category == "anime" { Theme.random-anime(); }
                             else { root.random-theme(); }
                         }
                     }
                 }
 
-                // Horizontal Flickable (content-height == height so vertical drags flow straight to settings-scroll)
-                categories := Flickable {
-                    height: 46px;
-                    interactive: true;
-                    content-width: max(self.width, tabs.preferred-width);
-                    content-height: self.height;
-                    tabs := HorizontalLayout {
-                        height: parent.height;
-                        alignment: start;
+                // Clean 2x3 wrapped category grid (zero nested horizontal swipe!)
+                VerticalLayout {
+                    spacing: 6px;
+                    HorizontalLayout {
                         spacing: 6px;
                         for tab in [
                             { id: "", label: "Tất cả (22)" },
                             { id: "glass", label: "Glass & Aurora" },
                             { id: "dark", label: "Dark & Hi-Fi" },
-                            { id: "3d", label: "3D & Nghệ thuật" },
-                            { id: "light", label: "Sáng & Editorial" },
-                            { id: "anime", label: "Anime / Japanese" },
                         ]: Chip {
                             label: tab.label;
+                            horizontal-stretch: 1;
+                            active: Theme.category == tab.id;
+                            selected => { Theme.category = tab.id; Theme.filter(tab.id); }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        for tab in [
+                            { id: "3d", label: "3D & Nghệ thuật" },
+                            { id: "light", label: "Sáng" },
+                            { id: "anime", label: "Anime" },
+                        ]: Chip {
+                            label: tab.label;
+                            horizontal-stretch: 1;
                             active: Theme.category == tab.id;
                             selected => { Theme.category = tab.id; Theme.filter(tab.id); }
                         }
                     }
                 }
 
-                if Theme.category == "anime": HorizontalLayout {
-                    spacing: 6px;
-                    Chip {
-                        label: "Ngẫu nhiên Anime";
-                        horizontal-stretch: 1;
-                        selected => { Theme.random-anime(); }
-                    }
-                    if Theme.has-wallpaper: Chip {
-                        label: "Tắt hình nền";
-                        selected => { Theme.select-anime(""); }
-                    }
-                }
-
                 if Theme.category == "anime" && Theme.anime-choices.length > 0: anime-gallery := Flickable {
-                    height: 138px;
+                    height: 136px;
                     interactive: true;
-                    content-width: max(self.width, Theme.anime-choices.length * 134px - 8px);
+                    content-width: max(self.width, anime-row.preferred-width);
                     content-height: self.height;
-                    HorizontalLayout {
+                    anime-row := HorizontalLayout {
+                        x: 0px;
+                        y: 0px;
+                        width: self.preferred-width;
                         height: parent.height;
                         alignment: start;
                         spacing: 8px;
                         for item in Theme.anime-choices: Rectangle {
-                            width: 126px;
+                            width: 124px;
                             height: 130px;
                             border-radius: 12px;
                             border-width: Theme.active-anime-id == item.id && Theme.has-wallpaper ? 2px : 1px;
                             border-color: Theme.active-anime-id == item.id && Theme.has-wallpaper ? item.accent : Theme.current.border;
                             background: item.bg-tint;
                             clip: true;
-                            animate border-color { duration: 160ms; easing: ease-out; }
 
                             VerticalLayout {
                                 padding: 6px;
@@ -203,13 +338,6 @@ export component SettingsPage inherits VerticalLayout {
                                         height: parent.height;
                                         source: item.preview;
                                         image-fit: cover;
-                                    }
-                                    HorizontalLayout {
-                                        x: 5px;
-                                        y: parent.height - 14px;
-                                        spacing: 4px;
-                                        Rectangle { width: 9px; height: 9px; border-radius: 5px; background: item.accent; border-width: 1px; border-color: #ffffff80; }
-                                        Rectangle { width: 9px; height: 9px; border-radius: 5px; background: item.accent2; border-width: 1px; border-color: #ffffff80; }
                                     }
                                 }
                                 Text {
@@ -232,22 +360,24 @@ export component SettingsPage inherits VerticalLayout {
                 }
 
                 if Theme.category != "anime" && Theme.choices.length > 0: gallery := Flickable {
-                    height: 120px;
+                    height: 114px;
                     interactive: true;
-                    content-width: max(self.width, Theme.choices.length * 128px - 8px);
+                    content-width: max(self.width, preset-row.preferred-width);
                     content-height: self.height;
-                    HorizontalLayout {
+                    preset-row := HorizontalLayout {
+                        x: 0px;
+                        y: 0px;
+                        width: self.preferred-width;
                         height: parent.height;
                         alignment: start;
                         spacing: 8px;
                         for preset in Theme.choices: Rectangle {
-                            width: 120px;
-                            height: 112px;
+                            width: 118px;
+                            height: 108px;
                             border-radius: 12px;
                             border-width: Theme.selected == preset.index && !Theme.has-wallpaper ? 2px : 1px;
                             border-color: Theme.selected == preset.index && !Theme.has-wallpaper ? Theme.current.ready : Theme.current.border;
-                            background: Theme.selected == preset.index && !Theme.has-wallpaper ? Theme.current.hover : Theme.current.surface;
-                            animate border-color, background { duration: 150ms; easing: ease-out; }
+                            background: Theme.selected == preset.index && !Theme.has-wallpaper ? Theme.current.hover : Theme.current.canvas;
 
                             accessible-role: button;
                             accessible-label: preset.name;
@@ -257,13 +387,13 @@ export component SettingsPage inherits VerticalLayout {
                                 padding: 7px;
                                 spacing: 5px;
                                 Rectangle {
-                                    height: 57px;
+                                    height: 54px;
                                     border-radius: 7px;
                                     background: preset.preview;
-                                    Rectangle { x: 7px; y: parent.height - 19px; width: parent.width * 0.53; height: 12px; border-radius: 5px; background: #ffffff40; }
-                                    Rectangle { x: parent.width - 18px; y: parent.height - 17px; width: 9px; height: 9px; border-radius: 5px; background: preset.dot; }
+                                    Rectangle { x: 7px; y: parent.height - 17px; width: parent.width * 0.52; height: 10px; border-radius: 4px; background: #ffffff40; }
+                                    Rectangle { x: parent.width - 17px; y: parent.height - 16px; width: 8px; height: 8px; border-radius: 4px; background: preset.dot; }
                                 }
-                                Text { text: preset.name; color: Theme.current.text; font-size: 11px; font-weight: 700; wrap: word-wrap; }
+                                Text { text: preset.name; color: Theme.current.text; font-size: 11px; font-weight: 700; overflow: elide; }
                             }
                             TouchArea { clicked => { root.choose-theme(preset.index); } }
                         }
@@ -271,18 +401,42 @@ export component SettingsPage inherits VerticalLayout {
                 }
             }
 
-            // 2. Audio Pro Studio (Full 10-Band EQ, Bass Boost, Reverb, Crossfade, Normalize, Visualizer)
+            // Card 3: Audio & Playback (Clean switches + Progressive Disclosure)
             SettingCard {
-                heading: "Audio Pro, Crossfade & Visualizer";
-                SettingDescription { text: "Âm lượng trong Sora · " + round(root.volume) + "%"; }
-                Slider {
-                    minimum: 0;
-                    maximum: 100;
-                    step: 5;
-                    value <=> root.volume;
-                    accessible-label: "Âm lượng trong Sora";
-                    changed(value) => { root.change-volume(value); }
-                    released => { root.commit-volume(); }
+                heading: "Âm thanh & Phát nhạc";
+                VerticalLayout {
+                    spacing: 4px;
+                    SettingDescription { text: "Âm lượng · " + round(root.volume) + "%"; }
+                    Slider {
+                        minimum: 0;
+                        maximum: 100;
+                        step: 5;
+                        value <=> root.volume;
+                        accessible-label: "Âm lượng trong Sora";
+                        changed(value) => { root.change-volume(value); }
+                        released => { root.commit-volume(); }
+                    }
+                }
+
+                ToggleRow {
+                    label: "Auto-Radio";
+                    subtitle: "Tự phát bài tương tự khi hết hàng đợi";
+                    checked: root.endless;
+                    toggled => { root.toggle-endless(); }
+                }
+
+                ToggleRow {
+                    label: "Chuẩn hóa âm lượng";
+                    subtitle: "Cân bằng độ lớn giữa các bài";
+                    checked: root.normalize;
+                    toggled => { root.toggle-normalize(); }
+                }
+
+                ToggleRow {
+                    label: "Chế độ Offline";
+                    subtitle: "Chỉ phát bài hát đã tải về máy";
+                    checked: root.offline;
+                    toggled => { root.toggle-offline(); }
                 }
 
                 SettingDescription { text: "Tốc độ phát"; }
@@ -299,164 +453,173 @@ export component SettingsPage inherits VerticalLayout {
                     }
                 }
 
-                SettingDescription { text: "Equalizer 10 dải · Chế độ: " + root.eq-preset; }
-                eq-presets-row := Flickable {
-                    height: 46px;
-                    interactive: true;
-                    content-width: max(self.width, eq-preset-layout.preferred-width);
-                    content-height: self.height;
-                    eq-preset-layout := HorizontalLayout {
-                        height: parent.height;
+                SettingDescription { text: "Equalizer · " + root.eq-preset; }
+                VerticalLayout {
+                    spacing: 6px;
+                    HorizontalLayout {
                         spacing: 6px;
                         for p in [
                             { id: "flat", label: "Flat" },
                             { id: "bass", label: "Bass Boost" },
                             { id: "pop", label: "Pop" },
+                        ]: Chip {
+                            label: p.label;
+                            horizontal-stretch: 1;
+                            active: root.eq-preset == p.id;
+                            selected => { root.select-eq-preset(p.id); }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        for p in [
                             { id: "vocal", label: "Vocal" },
                             { id: "acoustic", label: "Acoustic" },
                             { id: "lofi", label: "Lo-Fi" },
                         ]: Chip {
                             label: p.label;
+                            horizontal-stretch: 1;
                             active: root.eq-preset == p.id;
                             selected => { root.select-eq-preset(p.id); }
                         }
                     }
                 }
 
-                // Compact 10-band EQ visual grid (two clean 5-band rows for mobile ergonomics)
-                for row-start in [0, 5]: HorizontalLayout {
-                    spacing: 5px;
-                    for offset in 5: Rectangle {
-                        property <int> band-idx: row-start + offset;
-                        property <int> gain: self.band-idx < root.eq-bands.length ? root.eq-bands[self.band-idx] : 0;
-                        property <[string]> freqs: ["32", "64", "125", "250", "500", "1K", "2K", "4K", "8K", "16K"];
-                        horizontal-stretch: 1;
-                        height: 98px;
-                        border-radius: 10px;
-                        border-width: 1px;
-                        border-color: Theme.current.border;
-                        background: Theme.current.canvas;
+                ExpandRow {
+                    label: "Tùy chỉnh EQ 10 dải";
+                    summary: root.eq-preset == "custom" ? "Đang dùng mức tự chỉnh" : "Chạm để mở chi tiết 32Hz – 16kHz";
+                    expanded: root.show-eq-bands;
+                    toggled => { root.show-eq-bands = !root.show-eq-bands; }
+                }
 
-                        VerticalLayout {
-                            padding: 4px;
-                            spacing: 2px;
-                            alignment: space-between;
-                            Rectangle {
-                                height: 24px;
-                                border-radius: 6px;
-                                background: plus-tap.pressed ? Theme.current.active : Theme.current.surface;
-                                Text { text: "+"; color: Theme.current.text; font-size: 13px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-                                plus-tap := TouchArea { clicked => { root.adjust-eq-band(band-idx, 1); } }
-                            }
-                            Text {
-                                text: (gain > 0 ? "+" : "") + gain + "dB";
-                                color: gain == 0 ? Theme.current.muted : Theme.current.accent;
-                                font-size: 10px;
-                                font-weight: 700;
-                                horizontal-alignment: center;
-                            }
-                            Text {
-                                text: freqs[band-idx];
-                                color: Theme.current.secondary;
-                                font-size: 9px;
-                                horizontal-alignment: center;
-                            }
-                            Rectangle {
-                                height: 24px;
-                                border-radius: 6px;
-                                background: minus-tap.pressed ? Theme.current.active : Theme.current.surface;
-                                Text { text: "-"; color: Theme.current.text; font-size: 13px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-                                minus-tap := TouchArea { clicked => { root.adjust-eq-band(band-idx, -1); } }
+                if root.show-eq-bands: VerticalLayout {
+                    spacing: 6px;
+                    for row-start in [0, 5]: HorizontalLayout {
+                        spacing: 5px;
+                        for offset in 5: Rectangle {
+                            property <int> band-idx: row-start + offset;
+                            property <int> gain: self.band-idx < root.eq-bands.length ? root.eq-bands[self.band-idx] : 0;
+                            property <[string]> freqs: ["32", "64", "125", "250", "500", "1K", "2K", "4K", "8K", "16K"];
+                            horizontal-stretch: 1;
+                            height: 92px;
+                            border-radius: 10px;
+                            border-width: 1px;
+                            border-color: Theme.current.border;
+                            background: Theme.current.canvas;
+
+                            VerticalLayout {
+                                padding: 4px;
+                                spacing: 2px;
+                                alignment: space-between;
+                                Rectangle {
+                                    height: 22px;
+                                    border-radius: 6px;
+                                    background: plus-tap.pressed ? Theme.current.active : Theme.current.surface;
+                                    Text { text: "+"; color: Theme.current.text; font-size: 13px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                                    plus-tap := TouchArea { clicked => { root.adjust-eq-band(band-idx, 1); } }
+                                }
+                                Text {
+                                    text: (gain > 0 ? "+" : "") + gain + "dB";
+                                    color: gain == 0 ? Theme.current.muted : Theme.current.accent;
+                                    font-size: 10px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                }
+                                Text {
+                                    text: freqs[band-idx];
+                                    color: Theme.current.secondary;
+                                    font-size: 9px;
+                                    horizontal-alignment: center;
+                                }
+                                Rectangle {
+                                    height: 22px;
+                                    border-radius: 6px;
+                                    background: minus-tap.pressed ? Theme.current.active : Theme.current.surface;
+                                    Text { text: "-"; color: Theme.current.text; font-size: 13px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                                    minus-tap := TouchArea { clicked => { root.adjust-eq-band(band-idx, -1); } }
+                                }
                             }
                         }
                     }
                 }
 
-                SettingDescription { text: "Tăng cường Bass (Bass Boost) · " + root.bass-boost + "%"; }
-                HorizontalLayout {
-                    spacing: 5px;
-                    for b in [
-                        { val: 0, label: "Tắt" },
-                        { val: 35, label: "Vừa" },
-                        { val: 70, label: "Mạnh" },
-                        { val: 100, label: "Max" },
-                    ]: Chip {
-                        label: b.label;
-                        horizontal-stretch: 1;
-                        active: root.bass-boost == b.val;
-                        selected => { root.set-bass-boost(b.val); }
-                    }
+                ExpandRow {
+                    label: "Hiệu ứng nâng cao";
+                    summary: "Bass " + root.bass-boost + "% · Reverb " + (root.reverb > 0 ? root.reverb + "%" : "Tắt") + " · Crossfade " + root.crossfade-sec + "s";
+                    expanded: root.show-advanced-audio;
+                    toggled => { root.show-advanced-audio = !root.show-advanced-audio; }
                 }
 
-                SettingDescription { text: "Hiệu ứng Không gian (Reverb)"; }
-                HorizontalLayout {
-                    spacing: 5px;
-                    for r in [
-                        { val: 0, label: "Tắt" },
-                        { val: 25, label: "Phòng nhỏ" },
-                        { val: 50, label: "Studio" },
-                        { val: 85, label: "Hall" },
-                    ]: Chip {
-                        label: r.label;
-                        horizontal-stretch: 1;
-                        active: root.reverb == r.val;
-                        selected => { root.set-reverb(r.val); }
+                if root.show-advanced-audio: VerticalLayout {
+                    spacing: 8px;
+                    SettingDescription { text: "Tăng cường Bass · " + root.bass-boost + "%"; }
+                    HorizontalLayout {
+                        spacing: 5px;
+                        for b in [
+                            { val: 0, label: "Tắt" },
+                            { val: 35, label: "Vừa" },
+                            { val: 70, label: "Mạnh" },
+                            { val: 100, label: "Max" },
+                        ]: Chip {
+                            label: b.label;
+                            horizontal-stretch: 1;
+                            active: root.bass-boost == b.val;
+                            selected => { root.set-bass-boost(b.val); }
+                        }
                     }
-                }
 
-                SettingDescription { text: "Chuyển bài mượt (Crossfade)"; }
-                HorizontalLayout {
-                    spacing: 5px;
-                    for cf in [
-                        { val: 0, label: "Tắt" },
-                        { val: 2, label: "2s" },
-                        { val: 4, label: "4s" },
-                        { val: 6, label: "6s" },
-                        { val: 10, label: "10s" },
-                    ]: Chip {
-                        label: cf.label;
-                        horizontal-stretch: 1;
-                        active: root.crossfade-sec == cf.val;
-                        selected => { root.set-crossfade(cf.val); }
+                    SettingDescription { text: "Hiệu ứng Không gian (Reverb)"; }
+                    HorizontalLayout {
+                        spacing: 5px;
+                        for r in [
+                            { val: 0, label: "Tắt" },
+                            { val: 25, label: "Phòng" },
+                            { val: 50, label: "Studio" },
+                            { val: 85, label: "Hall" },
+                        ]: Chip {
+                            label: r.label;
+                            horizontal-stretch: 1;
+                            active: root.reverb == r.val;
+                            selected => { root.set-reverb(r.val); }
+                        }
                     }
-                }
 
-                SettingDescription { text: "Sóng nhạc (Visualizer)"; }
-                HorizontalLayout {
-                    spacing: 5px;
-                    for vz in [
-                        { id: "bars", label: "Cột sóng" },
-                        { id: "wave", label: "Sóng mềm" },
-                        { id: "off", label: "Tắt" },
-                    ]: Chip {
-                        label: vz.label;
-                        horizontal-stretch: 1;
-                        active: root.visualizer-mode == vz.id;
-                        selected => { root.set-visualizer(vz.id); }
+                    SettingDescription { text: "Chuyển bài mượt (Crossfade)"; }
+                    HorizontalLayout {
+                        spacing: 5px;
+                        for cf in [
+                            { val: 0, label: "Tắt" },
+                            { val: 2, label: "2s" },
+                            { val: 4, label: "4s" },
+                            { val: 6, label: "6s" },
+                            { val: 10, label: "10s" },
+                        ]: Chip {
+                            label: cf.label;
+                            horizontal-stretch: 1;
+                            active: root.crossfade-sec == cf.val;
+                            selected => { root.set-crossfade(cf.val); }
+                        }
                     }
-                }
 
-                HorizontalLayout {
-                    spacing: 6px;
-                    Chip {
-                        label: root.normalize ? "Chuẩn hóa âm lượng: Bật" : "Chuẩn hóa âm lượng: Tắt";
-                        horizontal-stretch: 1;
-                        active: root.normalize;
-                        selected => { root.toggle-normalize(); }
+                    SettingDescription { text: "Sóng nhạc (Visualizer)"; }
+                    HorizontalLayout {
+                        spacing: 5px;
+                        for vz in [
+                            { id: "bars", label: "Cột sóng" },
+                            { id: "wave", label: "Sóng mềm" },
+                            { id: "off", label: "Tắt" },
+                        ]: Chip {
+                            label: vz.label;
+                            horizontal-stretch: 1;
+                            active: root.visualizer-mode == vz.id;
+                            selected => { root.set-visualizer(vz.id); }
+                        }
                     }
-                }
-
-                SettingDescription { text: "Tự thêm bài tương tự khi hết hàng đợi."; }
-                Chip {
-                    label: root.endless ? "Auto-Radio đang bật" : "Auto-Radio đang tắt";
-                    active: root.endless;
-                    selected => { root.toggle-endless(); }
                 }
             }
 
-            // 3. In-App Self-Updater & Cache (Parity with PC Updater!)
+            // Card 4: Storage & App Updater
             SettingCard {
-                heading: "Cache & Cập nhật";
+                heading: "Lưu trữ & Cập nhật";
                 HorizontalLayout {
                     spacing: 8px;
                     SettingDescription {
@@ -465,7 +628,7 @@ export component SettingsPage inherits VerticalLayout {
                         horizontal-stretch: 1;
                     }
                     Chip {
-                        label: root.update-checking ? "Đang kiểm tra…" : "Kiểm tra cập nhật";
+                        label: root.update-checking ? "Đang kiểm tra…" : "Kiểm tra";
                         icon: @image-url("icons/update.svg");
                         has-icon: true;
                         enabled: !root.update-checking && !root.update-downloading && !root.offline;
@@ -528,135 +691,20 @@ export component SettingsPage inherits VerticalLayout {
                     selected => { root.install-update(); }
                 }
 
-                SettingDescription { text: root.saved-storage; }
-                SettingDescription { text: "Ảnh bìa trong bộ nhớ · " + root.cover-count; }
-                Chip {
-                    label: "Xóa cache ảnh bìa";
-                    enabled: root.cover-count > 0;
-                    selected => { root.clear-covers(); }
-                }
-            }
-
-            // 4. Smart Offline Mode
-            SettingCard {
-                heading: "Chế độ Offline thông minh";
-                SettingDescription { text: "Chỉ phát nhạc đã tải. Tự bỏ qua bài cần mạng khi chuyển bài."; }
-                Chip {
-                    label: root.offline ? "Offline đang bật" : "Offline đang tắt";
-                    active: root.offline;
-                    selected => { root.toggle-offline(); }
-                }
-            }
-
-            // 5. YouTube Music Account
-            SettingCard {
-                heading: "Tài khoản YouTube Music";
-                if !root.google-confirming: SettingDescription {
-                    text: !root.google-name.is-empty ? "Google · " + root.google-name
-                        : root.pc-authenticated ? "Đang dùng thư viện của tài khoản đã đăng nhập trên Sora PC."
-                        : root.desktop-connected ? "Chưa đăng nhập Google."
-                        : "Hoạt động độc lập với YouTube Music công khai. Kết nối Sora PC nếu muốn đồng bộ tài khoản riêng.";
-                }
-                if root.google-available && !root.google-confirming: Chip {
-                    label: root.google-name.is-empty ? "Đăng nhập Google" : "Đổi tài khoản Google";
-                    enabled: !root.account-busy && !root.offline;
-                    selected => { dismiss-keyboard.focus(); root.google-sign-in(); }
-                }
-                if root.google-confirming: SettingDescription {
-                    text: "Hoàn tất cấp quyền và chọn Quay lại Sora. Nếu app chưa nhận, nhập mã từ trình duyệt.";
-                }
-                if root.google-confirming: LineEdit {
-                    placeholder-text: "Mã xác nhận Google";
-                    text <=> root.google-code;
-                    accepted => { dismiss-keyboard.focus(); root.google-confirm(root.google-code); }
-                }
-                if root.google-confirming: HorizontalLayout {
+                HorizontalLayout {
                     spacing: 8px;
+                    SettingDescription {
+                        text: root.saved-storage + " · " + root.cover-count + " ảnh";
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
                     Chip {
-                        label: "Xác nhận";
-                        enabled: root.google-code != "" && !root.account-busy && !root.offline;
-                        selected => { dismiss-keyboard.focus(); root.google-confirm(root.google-code); }
+                        label: "Xóa cache";
+                        enabled: root.cover-count > 0;
+                        selected => { root.clear-covers(); }
                     }
-                    Chip { label: "Hủy"; enabled: !root.account-busy; selected => { root.google-cancel(); } }
                 }
-                if !root.google-name.is-empty && !root.google-confirming: Chip {
-                    label: "Đăng xuất Google";
-                    enabled: !root.account-busy && !root.offline;
-                    selected => { root.google-logout(); }
-                }
-                if root.desktop-connected && !root.google-confirming: Chip {
-                    label: "Cập nhật tài khoản";
-                    enabled: !root.account-busy && !root.offline;
-                    selected => { root.refresh-account(); }
-                }
-                if root.account-busy: SettingDescription { text: "Đang kết nối tài khoản…"; }
-                if !root.account-notice.is-empty: SettingDescription { text: root.account-notice; }
             }
-
-            // 6. Music Catalog & Sora PC Pairing
-            SettingCard {
-                heading: "Nguồn nhạc";
-                LineEdit {
-                    placeholder-text: "Địa chỉ danh mục nhạc HTTPS";
-                    text <=> root.catalog-url;
-                    accepted => { if root.catalog-url != "" { root.connect(root.catalog-url); } }
-                }
-                HorizontalLayout {
-                    spacing: 6px;
-                    Chip { label: "Kết nối"; enabled: root.catalog-url != ""; selected => { root.connect(root.catalog-url); } }
-                    if root.catalog-url != "": Chip {
-                        label: "Dùng danh mục Sora";
-                        selected => { root.catalog-url = ""; root.connect(""); }
-                    }
-                }
-                SettingDescription { text: "Nhạc có sẵn của Kevin MacLeod · incompetech.com\nCC BY 4.0 · creativecommons.org/licenses/by/4.0/"; }
-            }
-
-            source-panel := SettingCard {
-                heading: "Máy chủ Sora PC";
-                SettingDescription {
-                    text: root.desktop-connected ? "Đang kết nối bổ sung với Sora PC." : "Tùy chọn: ghép nối với Sora PC cùng Wi-Fi để đồng bộ thư viện riêng.";
-                }
-                LineEdit {
-                    placeholder-text: "Địa chỉ phát từ Sora PC";
-                    text <=> root.desktop-url;
-                    accepted => {
-                        if !root.desktop-url.is-empty {
-                            dismiss-keyboard.focus();
-                            root.connect-desktop(root.desktop-url);
-                        }
-                    }
-                }
-                HorizontalLayout {
-                    spacing: 6px;
-                    Chip {
-                        label: "Kết nối PC";
-                        enabled: !root.desktop-url.is-empty;
-                        selected => { dismiss-keyboard.focus(); root.connect-desktop(root.desktop-url); }
-                    }
-                    if !root.desktop-url.is-empty: Chip {
-                        label: "Ngắt kết nối";
-                        selected => { root.connect-desktop(""); }
-                    }
-                }
-                if !root.desktop-status.is-empty: SettingDescription { text: root.desktop-status; }
-            }
-
-            SettingCard {
-                heading: "Thao tác nhanh";
-                SettingDescription { text: "Chạm tên bài trên thanh phát để mở Now Playing. Chạm dòng lời để tua. Các mục Đã tải và Hàng đợi nằm ở thanh dưới."; }
-            }
-        }
-    }
-
-    Timer {
-        interval: 40ms;
-        running: root.show-source;
-        triggered => {
-            settings-scroll.content-y = -min(
-                source-panel.y,
-                max(0px, settings-scroll.content-height - settings-scroll.visible-height));
-            self.running = false;
         }
     }
 }

@@ -14,13 +14,14 @@ use std::{
 };
 
 const CHUNK_SIZE: u64 = 512 * 1024;
-const MAX_CACHED_CHUNKS_PER_STREAM: usize = 20;
-const MAX_ACTIVE_STREAMS: usize = 3;
+const MAX_CACHED_CHUNKS_PER_STREAM: usize = 32;
+const MAX_ACTIVE_STREAMS: usize = 4;
 
 static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
 
 struct StreamEntry {
-    stream: ResolvedStream,
+    video_id: String,
+    stream: Mutex<ResolvedStream>,
     total_len: Mutex<Option<u64>>,
     chunks: Mutex<HashMap<u64, Arc<Vec<u8>>>>,
     fetch_guard: Mutex<()>,
@@ -75,7 +76,7 @@ fn start_server() -> Result<Arc<ProxyServer>, String> {
 
 /// Registers a resolved upstream stream and returns a loopback URL that serves
 /// fast bounded-Range chunks without YouTube un-ranged throttling.
-pub fn register(_video_id: &str, stream: ResolvedStream) -> Result<String, String> {
+pub fn register(video_id: &str, stream: ResolvedStream) -> Result<String, String> {
     let server = match &*PROXY {
         Ok(srv) => srv,
         Err(err) => return Err(err.clone()),
@@ -92,7 +93,8 @@ pub fn register(_video_id: &str, stream: ResolvedStream) -> Result<String, Strin
     };
     let total = stream.content_length;
     let entry = Arc::new(StreamEntry {
-        stream,
+        video_id: video_id.to_owned(),
+        stream: Mutex::new(stream),
         total_len: Mutex::new(total),
         chunks: Mutex::new(HashMap::new()),
         fetch_guard: Mutex::new(()),
@@ -195,8 +197,10 @@ impl Read for ChunkedRangeReader {
 
 fn handle_connection(server: &ProxyServer, mut tcp: TcpStream) {
     let _ = tcp.set_nodelay(true);
-    let _ = tcp.set_read_timeout(Some(Duration::from_secs(10)));
-    let _ = tcp.set_write_timeout(Some(Duration::from_secs(20)));
+    let _ = tcp.set_read_timeout(Some(Duration::from_secs(15)));
+    // MediaPlayer (NuCachedSource2) pauses socket reads for 60-120s while playing from its
+    // internal buffer; never drop the socket due to a short write timeout.
+    let _ = tcp.set_write_timeout(None);
 
     let Ok(reader_stream) = tcp.try_clone() else { return };
     let mut reader = BufReader::new(reader_stream);
@@ -263,11 +267,13 @@ fn handle_connection(server: &ProxyServer, mut tcp: TcpStream) {
         None => (0, total_len - 1, false),
     };
     let len = end - start + 1;
-    let mime = if entry.stream.mime.is_empty() {
-        "audio/mp4"
-    } else {
-        entry.stream.mime.as_str()
-    };
+    let mime = entry
+        .stream
+        .lock()
+        .ok()
+        .map(|s| s.mime.clone())
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| "audio/mp4".to_owned());
 
     let header = if is_partial {
         format!(
@@ -278,7 +284,7 @@ fn handle_connection(server: &ProxyServer, mut tcp: TcpStream) {
             "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nAccept-Ranges: bytes\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n"
         )
     };
-    if tcp.write_all(header.as_bytes()).is_err() {
+    if write_all_retry(&mut tcp, header.as_bytes()).is_err() {
         return;
     }
     if method == "HEAD" {
@@ -300,12 +306,31 @@ fn handle_connection(server: &ProxyServer, mut tcp: TcpStream) {
         let wanted = ((end - pos) + 1) as usize;
         let avail = chunk.len() - offset_in_chunk;
         let slice = &chunk[offset_in_chunk..offset_in_chunk + wanted.min(avail)];
-        if tcp.write_all(slice).is_err() {
+        if write_slice_chunked(&mut tcp, slice).is_err() {
             break;
         }
         pos += slice.len() as u64;
     }
     let _ = tcp.flush();
+}
+
+fn write_all_retry(tcp: &mut TcpStream, mut buf: &[u8]) -> io::Result<()> {
+    while !buf.is_empty() {
+        match tcp.write(buf) {
+            Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero)),
+            Ok(n) => buf = &buf[n..],
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(())
+}
+
+fn write_slice_chunked(tcp: &mut TcpStream, data: &[u8]) -> io::Result<()> {
+    for sub in data.chunks(16 * 1024) {
+        write_all_retry(tcp, sub)?;
+    }
+    Ok(())
 }
 
 fn write_http_error(tcp: &mut TcpStream, status: &str) -> io::Result<()> {
@@ -326,8 +351,24 @@ fn ensure_total_length(entry: &StreamEntry) -> Result<u64, String> {
     {
         return Ok(len);
     }
-    let probed = probe_total_length(&entry.stream)?
-        .ok_or_else(|| "Không xác định được kích thước tệp phát".to_owned())?;
+    let stream = entry
+        .stream
+        .lock()
+        .map_err(|_| "Lỗi khóa luồng".to_owned())?
+        .clone();
+    let probed = match probe_total_length(&stream)? {
+        Some(n) if n > 0 => Some(n),
+        _ if crate::stream_resolver::valid_video_id(&entry.video_id) => {
+            let fresh = crate::stream_resolver::resolve(&entry.video_id, true)?;
+            let fresh_len = fresh.content_length.or_else(|| probe_total_length(&fresh).ok().flatten());
+            if let Ok(mut guard) = entry.stream.lock() {
+                *guard = fresh;
+            }
+            fresh_len
+        }
+        _ => None,
+    }
+    .ok_or_else(|| "Không xác định được kích thước tệp phát".to_owned())?;
     if let Ok(mut guard) = entry.total_len.lock() {
         *guard = Some(probed);
     }
@@ -380,10 +421,51 @@ fn get_or_fetch_chunk(
     if start > end {
         return Err("Đoạn dữ liệu vượt kích thước tệp".into());
     }
-    let data = Arc::new(fetch_upstream_range(&entry.stream, start, end)?);
+    let current_stream = entry
+        .stream
+        .lock()
+        .map_err(|_| "Lỗi khóa luồng".to_owned())?
+        .clone();
+    let fetched = match fetch_upstream_range(&current_stream, start, end) {
+        Ok(bytes) => bytes,
+        Err(first_err) => {
+            if crate::stream_resolver::valid_video_id(&entry.video_id) {
+                let fresh = crate::stream_resolver::resolve(&entry.video_id, true)
+                    .map_err(|resolve_err| format!("{first_err}; {resolve_err}"))?;
+                let fresh_len = fresh.content_length;
+                if let Ok(mut s) = entry.stream.lock() {
+                    *s = fresh.clone();
+                }
+                if let Some(new_total) = fresh_len
+                    && new_total != total_len
+                {
+                    if let Ok(mut tl) = entry.total_len.lock() {
+                        *tl = Some(new_total);
+                    }
+                    if let Ok(mut chunks) = entry.chunks.lock() {
+                        chunks.clear();
+                    }
+                }
+                let retry_end = (start + CHUNK_SIZE - 1).min(
+                    fresh_len.unwrap_or(total_len).saturating_sub(1),
+                );
+                if start > retry_end {
+                    return Err("Đoạn dữ liệu vượt kích thước tệp".into());
+                }
+                fetch_upstream_range(&fresh, start, retry_end)?
+            } else {
+                return Err(first_err);
+            }
+        }
+    };
+    let data = Arc::new(fetched);
     if let Ok(mut guard) = entry.chunks.lock() {
         if guard.len() >= MAX_CACHED_CHUNKS_PER_STREAM {
-            let evict_key = guard.keys().find(|&&k| k != chunk_idx).copied();
+            let evict_key = guard
+                .keys()
+                .filter(|&&k| k != chunk_idx)
+                .max_by_key(|&&k| k.abs_diff(chunk_idx))
+                .copied();
             if let Some(k) = evict_key {
                 guard.remove(&k);
             }
@@ -396,7 +478,8 @@ fn get_or_fetch_chunk(
 fn fetch_upstream_range(stream: &ResolvedStream, start: u64, end: u64) -> Result<Vec<u8>, String> {
     let range_val = format!("bytes={start}-{end}");
     let mut last_err = String::new();
-    for _attempt in 0..2 {
+    const BACKOFF_MS: [u64; 3] = [250, 600, 1200];
+    for attempt in 0..4 {
         let mut req = http_agent()
             .get(stream.url.as_str())
             .header("Range", &range_val);
@@ -419,6 +502,9 @@ fn fetch_upstream_range(stream: &ResolvedStream, start: u64, end: u64) -> Result
             Err(err) => {
                 last_err = err.to_string();
             }
+        }
+        if let Some(&delay) = BACKOFF_MS.get(attempt) {
+            thread::sleep(Duration::from_millis(delay));
         }
     }
     Err(last_err)

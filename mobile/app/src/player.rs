@@ -346,6 +346,26 @@ struct PlatformPlayer {
 }
 
 #[cfg(target_os = "android")]
+fn describe_jni_error(env: &mut jni::JNIEnv<'_>, error: jni::errors::Error) -> String {
+    if matches!(env.exception_check(), Ok(true)) {
+        if let Ok(throwable) = env.exception_occurred() {
+            let _ = env.exception_clear();
+            if let Ok(text_obj) = env
+                .call_method(&throwable, "toString", "()Ljava/lang/String;", &[])
+                .and_then(|v| v.l())
+            {
+                let jstr: jni::objects::JString = text_obj.into();
+                if let Ok(msg) = env.get_string(&jstr) {
+                    return msg.to_string_lossy().into_owned();
+                }
+            }
+        }
+        let _ = env.exception_clear();
+    }
+    error.to_string()
+}
+
+#[cfg(target_os = "android")]
 impl PlatformPlayer {
     fn open(media: Media, volume: f32, speed: f32) -> Result<Self, String> {
         let vm = unsafe { jni::JavaVM::from_raw(ndk_context::android_context().vm().cast()) }
@@ -357,7 +377,7 @@ impl PlatformPlayer {
             let player = env
                 .new_object("android/media/MediaPlayer", "()V", &[])
                 .map_err(|error| error.to_string())?;
-            let configure = (|| -> jni::errors::Result<()> {
+            let configure = (|| -> Result<(), String> {
                 if let Ok(builder) = env.new_object("android/media/AudioAttributes$Builder", "()V", &[]) {
                     let _ = env.call_method(&builder, "setUsage", "(I)Landroid/media/AudioAttributes$Builder;", &[1i32.into()]);
                     let _ = env.call_method(&builder, "setContentType", "(I)Landroid/media/AudioAttributes$Builder;", &[2i32.into()]);
@@ -366,20 +386,26 @@ impl PlatformPlayer {
                     }
                 }
                 let _ = env.exception_clear();
+                let ctx = unsafe { jni::objects::JObject::from_raw(ndk_context::android_context().context().cast()) };
+                let _ = env.call_method(&player, "setWakeMode", "(Landroid/content/Context;I)V", &[(&ctx).into(), 1i32.into()]);
+                let _ = env.exception_clear();
                 match media {
                     Media::OnlineWithHeaders(url, Some(ua)) => {
-                        let ctx = unsafe { jni::objects::JObject::from_raw(ndk_context::android_context().context().cast()) };
-                        let url_j = env.new_string(&url)?;
+                        let url_j = env.new_string(&url).map_err(|e| describe_jni_error(&mut env, e))?;
                         let uri = env.call_static_method(
                             "android/net/Uri",
                             "parse",
                             "(Ljava/lang/String;)Landroid/net/Uri;",
                             &[(&url_j).into()],
-                        )?.l()?;
-                        let map = env.new_object("java/util/HashMap", "()V", &[])?;
-                        let ua_key = env.new_string("User-Agent")?;
-                        let ua_val = env.new_string(&ua)?;
-                        env.call_method(&map, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", &[(&ua_key).into(), (&ua_val).into()])?;
+                        )
+                        .and_then(|v| v.l())
+                        .map_err(|e| describe_jni_error(&mut env, e))?;
+                        let map = env.new_object("java/util/HashMap", "()V", &[])
+                            .map_err(|e| describe_jni_error(&mut env, e))?;
+                        let ua_key = env.new_string("User-Agent").map_err(|e| describe_jni_error(&mut env, e))?;
+                        let ua_val = env.new_string(&ua).map_err(|e| describe_jni_error(&mut env, e))?;
+                        env.call_method(&map, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", &[(&ua_key).into(), (&ua_val).into()])
+                            .map_err(|e| describe_jni_error(&mut env, e))?;
                         if env.call_method(
                             &player,
                             "setDataSource",
@@ -392,43 +418,50 @@ impl PlatformPlayer {
                                 "setDataSource",
                                 "(Ljava/lang/String;)V",
                                 &[(&url_j).into()],
-                            )?;
+                            )
+                            .map_err(|e| describe_jni_error(&mut env, e))?;
                         }
                     }
                     Media::OnlineWithHeaders(url, None) | Media::Online(url) => {
-                        let source = env.new_string(url)?;
+                        let source = env.new_string(url).map_err(|e| describe_jni_error(&mut env, e))?;
                         env.call_method(
                             &player,
                             "setDataSource",
                             "(Ljava/lang/String;)V",
                             &[(&source).into()],
-                        )?;
+                        )
+                        .map_err(|e| describe_jni_error(&mut env, e))?;
                     }
                     Media::File(path) => {
                         let text = path.to_str().unwrap_or("");
-                        let source = env.new_string(text)?;
+                        let source = env.new_string(text).map_err(|e| describe_jni_error(&mut env, e))?;
                         env.call_method(
                             &player,
                             "setDataSource",
                             "(Ljava/lang/String;)V",
                             &[(&source).into()],
-                        )?;
+                        )
+                        .map_err(|e| describe_jni_error(&mut env, e))?;
                     }
                 }
-                env.call_method(&player, "prepare", "()V", &[])?;
+                env.call_method(&player, "prepare", "()V", &[])
+                    .map_err(|e| describe_jni_error(&mut env, e))?;
                 env.call_method(
                     &player,
                     "setVolume",
                     "(FF)V",
                     &[volume.into(), volume.into()],
-                )?;
-                env.call_method(&player, "start", "()V", &[])?;
+                )
+                .map_err(|e| describe_jni_error(&mut env, e))?;
+                env.call_method(&player, "start", "()V", &[])
+                    .map_err(|e| describe_jni_error(&mut env, e))?;
                 Ok(())
             })();
             if let Err(error) = configure {
                 let _ = env.exception_clear();
                 let _ = env.call_method(&player, "release", "()V", &[]);
-                return Err(error.to_string());
+                let _ = env.exception_clear();
+                return Err(error);
             }
             env.new_global_ref(player)
                 .map_err(|error| error.to_string())?
@@ -581,10 +614,7 @@ impl PlatformPlayer {
             &[volume.into(), volume.into()],
         )
         .map(|_| ())
-        .map_err(|error| {
-            let _ = env.exception_clear();
-            error.to_string()
-        })
+        .map_err(|error| describe_jni_error(&mut env, error))
     }
 
     fn set_speed(&mut self, speed: f32) -> Result<(), String> {
@@ -621,10 +651,12 @@ impl PlatformPlayer {
             }
             Ok(())
         })();
-        result.map_err(|error| {
+        if let Err(_err) = result {
+            // Some OEM codecs throw IllegalStateException/IllegalArgumentException for PlaybackParams;
+            // clear the exception cleanly instead of halting active playback.
             let _ = env.exception_clear();
-            error.to_string()
-        })
+        }
+        Ok(())
     }
 
     fn toggle(&mut self) -> Result<bool, String> {
@@ -644,20 +676,14 @@ impl PlatformPlayer {
             )?;
             Ok(!playing)
         })();
-        result.map_err(|error| {
-            let _ = env.exception_clear();
-            error.to_string()
-        })
+        result.map_err(|error| describe_jni_error(&mut env, error))
     }
 
     fn pause(&mut self) -> Result<(), String> {
         let mut env = self.vm.attach_current_thread().map_err(|error| error.to_string())?;
         env.call_method(&self.object, "pause", "()V", &[])
             .map(|_| ())
-            .map_err(|error| {
-                let _ = env.exception_clear();
-                error.to_string()
-            })
+            .map_err(|error| describe_jni_error(&mut env, error))
     }
 
     fn seek(&mut self, elapsed: u32) -> Result<(), String> {
@@ -674,17 +700,13 @@ impl PlatformPlayer {
             )],
         )
         .map(|_| ())
-        .map_err(|error| {
-            let _ = env.exception_clear();
-            error.to_string()
-        })
+        .map_err(|error| describe_jni_error(&mut env, error))
     }
 
     fn position(&mut self) -> Result<Update, String> {
-        let mut env = self
-            .vm
-            .attach_current_thread()
-            .map_err(|error| error.to_string())?;
+        let Ok(mut env) = self.vm.attach_current_thread() else {
+            return Ok(Update::Unchanged);
+        };
         let position = (|| -> jni::errors::Result<Update> {
             let elapsed = env
                 .call_method(&self.object, "getCurrentPosition", "()I", &[])?
@@ -703,10 +725,15 @@ impl PlatformPlayer {
                 playing,
             })
         })();
-        position.map_err(|error| {
-            let _ = env.exception_clear();
-            error.to_string()
-        })
+        match position {
+            Ok(update) => Ok(update),
+            Err(_) => {
+                // Transient IllegalStateException during MediaPlayer buffer transitions or end-of-stream
+                // must never tear down playback.
+                let _ = env.exception_clear();
+                Ok(Update::Unchanged)
+            }
+        }
     }
 }
 

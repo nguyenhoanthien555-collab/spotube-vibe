@@ -11,6 +11,7 @@ mod stats;
 mod stream_proxy;
 mod stream_resolver;
 mod youtube;
+mod ytm_auth;
 
 use app_updater::UpdateCheckResult;
 use catalog::Song;
@@ -100,6 +101,8 @@ struct State {
     google_path: PathBuf,
     google_flow: Option<String>,
     google_generation: u64,
+    ytm_session: Option<ytm_auth::YtmSession>,
+    ytm_session_path: PathBuf,
     pending_external: Option<Track>,
     playlist_track: Option<Track>,
     playlist_create: Option<(String, String)>,
@@ -137,6 +140,7 @@ struct State {
     opening: bool,
     streaming: bool,
     playing_active: bool,
+    playback_retried: bool,
     viz_phase: f32,
     playback_generation: u64,
     sleep_deadline: Option<SleepDeadline>,
@@ -192,14 +196,14 @@ impl State {
     fn rebuild_combined_home(&mut self) {
         let mut seen = HashSet::new();
         let mut out = Vec::new();
-        // Keep desktop_home / built-in catalog first so offline/iOS tests always find Bossa Antigua immediately,
-        // followed seamlessly by live standalone YouTube Music Home picks.
-        let primary = if self.desktop_home.is_empty() {
-            &self.catalog
+        // Standalone mobile shows live YouTube Music Home picks once loaded;
+        // fallback catalog only populates before YTM responds or when offline.
+        let source_iter: Box<dyn Iterator<Item = &Song>> = if !self.ytm_home.is_empty() {
+            Box::new(self.ytm_home.iter())
         } else {
-            &self.desktop_home
+            Box::new(self.catalog.iter())
         };
-        for song in primary.iter().chain(&self.ytm_home).chain(&self.catalog) {
+        for song in source_iter {
             if seen.insert(song.track.id.clone()) {
                 out.push(song.clone());
             }
@@ -337,11 +341,15 @@ enum Event {
     PlaylistChoices(u64, Result<Vec<Collection>, String>),
     PlaylistChanged(u64, u64, i32, Result<(), ureq::Error>),
     Rating(u64, u64, Option<Rating>),
+    #[allow(dead_code)]
     RatingChanged(u64, String, Result<RatingChange, ureq::Error>),
     Search(u64, Result<SearchResults, String>),
     SearchRadio(u64, Vec<Track>),
     Library(u64, Result<LibraryContent, String>),
+    #[allow(dead_code)]
     Google(u64, AccountUpdate),
+    YtmAccount(u64, Result<(String, String), String>),
+    YtmRated(String, bool, Result<(), String>),
     Lyrics(u64, String, Result<Lyrics, String>),
     Translation(u64, u64, TranslationMode, Result<Vec<String>, String>),
     DownloadFinished(String, Result<(), String>),
@@ -359,6 +367,7 @@ enum SearchResults {
     Collections(Vec<Collection>),
 }
 
+#[allow(dead_code)]
 enum AccountUpdate {
     Status(AccountStatus),
     Start(Result<GoogleFlow, ureq::Error>),
@@ -401,21 +410,33 @@ fn save_library(ui: &SoraWindow, state: &State) {
 }
 
 fn refresh_account(ui: &SoraWindow, state: &mut State, sender: &mpsc::Sender<Event>) {
-    if state.settings.offline || state.google_flow.is_some() {
+    if state.settings.offline || !ytm_auth::is_authenticated() {
         return;
     }
-    let Some(source) = state.desktop.clone() else {
-        return;
-    };
     state.google_generation += 1;
     let generation = state.google_generation;
-    let account = state.google_account().cloned();
     let sender = sender.clone();
     ui.set_account_busy(true);
     std::thread::spawn(move || {
-        let status = GoogleClient::new(source).status(account.as_ref());
-        let _ = sender.send(Event::Google(generation, AccountUpdate::Status(status)));
+        let info = youtube::fetch_account_info();
+        let _ = sender.send(Event::YtmAccount(generation, info));
     });
+}
+
+fn store_ytm_session(ui: &SoraWindow, state: &mut State, session: Option<ytm_auth::YtmSession>) {
+    if ytm_auth::YtmSession::save(&state.ytm_session_path, session.as_ref()).is_err() {
+        ui.set_account_notice("Không lưu được phiên YouTube Music trên thiết bị.".into());
+    }
+    ytm_auth::set_active(session.clone());
+    state.ytm_session = ytm_auth::active();
+    let display = state.ytm_session.as_ref().map_or("", |s| {
+        if s.name.is_empty() {
+            "YouTube Music"
+        } else {
+            s.name.as_str()
+        }
+    });
+    ui.set_google_name(display.into());
 }
 
 fn store_google_account(ui: &SoraWindow, state: &mut State, account: Option<GoogleSession>) {
@@ -795,21 +816,15 @@ fn fetch_library(ui: &SoraWindow, state: &mut State, sender: &mpsc::Sender<Event
         return;
     }
 
-    // Handle Liked Songs standalone when PC isn't connected
+    // Handle Liked Songs (merge on-device + signed-in YouTube Music Liked Songs)
     if matches!(kind, Some(LibraryKind::Liked)) && id.is_none() && state.desktop.is_none() {
         let liked = state.library.liked.clone();
-        if liked.is_empty() {
-            ui.set_library_status(if state.settings.offline {
-                "Tắt Offline để mở thư viện Sora PC".into()
-            } else {
-                "Kết nối Sora PC để mở thư viện".into()
-            });
-        } else {
+        if !liked.is_empty() {
             ui.set_library_subtitle(format!("{} bài hát đã thích", liked.len()).into());
             ui.set_library_status("".into());
             let urls: Vec<_> = liked.iter().take(12).map(|t| t.thumbnail.clone()).collect();
             request_covers(state, urls);
-            state.library_songs = liked.into_iter().map(|t| song_from_track(state, t)).collect();
+            state.library_songs = liked.iter().cloned().map(|t| song_from_track(state, t)).collect();
             update_catalog_rows(state, &state.library_songs, &state.library_rows);
             let available = state
                 .library_songs
@@ -818,10 +833,39 @@ fn fetch_library(ui: &SoraWindow, state: &mut State, sender: &mpsc::Sender<Event
                 .count();
             ui.set_library_download_count(available as i32);
         }
+        if !state.settings.offline && ytm_auth::is_authenticated() {
+            if liked.is_empty() {
+                ui.set_library_status("Đang tải bài hát đã thích từ YouTube Music…".into());
+            }
+            ui.set_library_loading(true);
+            let sender = sender.clone();
+            std::thread::spawn(move || {
+                let result = youtube::fetch_liked_songs()
+                    .map(|songs| LibraryContent::Tracks {
+                        title: "Liked Songs".into(),
+                        subtitle: if songs.is_empty() {
+                            String::new()
+                        } else {
+                            format!("{} bài hát đã thích", songs.len())
+                        },
+                        songs,
+                    })
+                    .map_err(|error| error.to_string());
+                let _ = sender.send(Event::Library(generation, result));
+            });
+            return;
+        }
+        if liked.is_empty() {
+            ui.set_library_status(if state.settings.offline {
+                "Đang bật Offline · Chưa có bài hát đã thích trên máy".into()
+            } else {
+                "Chưa có bài hát đã thích. Đăng nhập Google trong Cài đặt hoặc chạm ♥ để lưu bài.".into()
+            });
+        }
         return;
     }
 
-    // Standalone album/artist/playlist detail browse (when opened from Search or Home or Saved)
+    // Standalone album/artist/playlist detail browse (Search, Home, Saved, or personal YTM playlists)
     if let (Some(col_id), Some(kind)) = (id.clone(), kind)
         && state.desktop.is_none()
     {
@@ -854,7 +898,7 @@ fn fetch_library(ui: &SoraWindow, state: &mut State, sender: &mpsc::Sender<Event
         return;
     }
 
-    // Populate on-device collections even before/without PC connection
+    // Standalone library collections (on-device + signed-in YouTube Music library)
     if id.is_none()
         && let Some(kind) = kind
         && state.desktop.is_none()
@@ -898,11 +942,47 @@ fn fetch_library(ui: &SoraWindow, state: &mut State, sender: &mpsc::Sender<Event
         if !on_device.is_empty() {
             let urls: Vec<_> = on_device.iter().take(12).map(|c| c.thumbnail.clone()).collect();
             request_covers(state, urls);
-            state.library_collections = on_device;
+            state.library_collections = on_device.clone();
             render_collections(state, &state.library_collections, &state.collection_rows);
             ui.set_library_status("".into());
+        }
+        if !state.settings.offline && ytm_auth::is_authenticated() {
+            if on_device.is_empty() {
+                ui.set_library_status("Đang đồng bộ từ YouTube Music…".into());
+            }
+            ui.set_library_loading(true);
+            let sender = sender.clone();
+            std::thread::spawn(move || {
+                let result = youtube::fetch_library_collections(kind)
+                    .map(|mut remote| {
+                        let mut seen: HashSet<String> = on_device.iter().map(|c| c.id.clone()).collect();
+                        let mut merged = on_device;
+                        for col in remote.drain(..) {
+                            if seen.insert(col.id.clone()) {
+                                merged.push(col);
+                            }
+                        }
+                        LibraryContent::Collections(merged, true)
+                    })
+                    .map_err(|error| error.to_string());
+                let _ = sender.send(Event::Library(generation, result));
+            });
             return;
         }
+        if on_device.is_empty() {
+            let msg = if state.settings.offline {
+                "Đang bật Offline · Chỉ hiển thị mục đã lưu trên máy"
+            } else {
+                match kind {
+                    LibraryKind::Playlists => "Chưa có playlist. Bấm + Tạo playlist hoặc đăng nhập Google trong Cài đặt.",
+                    LibraryKind::Albums => "Chưa lưu album nào. Đăng nhập Google trong Cài đặt để đồng bộ album của bạn.",
+                    LibraryKind::Artists => "Chưa lưu nghệ sĩ nào. Đăng nhập Google trong Cài đặt để đồng bộ nghệ sĩ của bạn.",
+                    LibraryKind::Liked => "Chưa có bài hát đã thích.",
+                }
+            };
+            ui.set_library_status(msg.into());
+        }
+        return;
     }
 
     if state.settings.offline {
@@ -1268,6 +1348,7 @@ fn play(
     state.opening = false;
     state.streaming = false;
     state.playing_active = false;
+    state.playback_retried = false;
     state.playback_generation += 1;
     state.search_radio_generation = None;
     ui.set_elapsed(0.0);
@@ -1336,13 +1417,20 @@ fn play(
                 state.opening = state.loaded;
             } else if stream_resolver::valid_video_id(&track.id) {
                 if let Some(cached) = stream_resolver::cached(&track.id) {
+                    let media = match stream_proxy::register(&track.id, cached.clone()) {
+                        Ok(proxy_url) => Media::Online(proxy_url),
+                        Err(_) => Media::OnlineWithHeaders(
+                            cached.url.to_string(),
+                            cached.user_agent,
+                        ),
+                    };
                     ui.set_engine_state(2);
                     ui.set_status("Đang phát tức thì…".into());
                     state.streaming = true;
                     state.loaded = controls
                         .send(Command::Load(
                             state.playback_generation,
-                            Media::OnlineWithHeaders(cached.url.to_string(), cached.user_agent),
+                            media,
                             vol,
                             spd,
                             dsp,
@@ -1461,6 +1549,9 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let settings_path = data_directory.join("settings.json");
     let library_path = data_directory.join("library.json");
     let google_path = data_directory.join("google_session.json");
+    let ytm_session_path = data_directory.join("ytm_session.json");
+    let ytm_session = ytm_auth::YtmSession::read(&ytm_session_path).unwrap_or_default();
+    ytm_auth::set_active(ytm_session.clone());
     let settings = Settings::read(&settings_path).unwrap_or_else(|error| {
         ui.set_status(format!("Không đọc được cài đặt: {error}").into());
         Settings::default()
@@ -1478,7 +1569,18 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     ui.set_offline(settings.offline);
     ui.set_playlist_editable(!settings.offline);
     ui.set_lyric_language(settings.lyrics_translation.index());
-    ui.set_desktop_url(settings.desktop_url.as_str().into());
+    ui.set_desktop_url("".into());
+    ui.set_google_available(cfg!(target_os = "android"));
+    if let Some(active_ytm) = ytm_auth::active() {
+        ui.set_google_name(
+            if active_ytm.name.is_empty() {
+                "YouTube Music"
+            } else {
+                active_ytm.name.as_str()
+            }
+            .into(),
+        );
+    }
     ui.set_version(app_updater::local_version().into());
     sync_dsp_ui(&ui, &settings);
     sync_search_history_ui(&ui, &settings);
@@ -1526,6 +1628,8 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         library_path,
         google: GoogleSession::read(&google_path).unwrap_or_default(),
         google_path,
+        ytm_session: ytm_auth::active(),
+        ytm_session_path,
         cover_pool: Some(cover_pool),
         cover_tx: Some(cover_tx),
         cover_rx: Some(cover_rx),
@@ -2283,59 +2387,51 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // Google OAuth
+    // Standalone YouTube Music / Google WebView Auth
     {
         let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
         ui.on_refresh_account(move || {
-            if let Some(ui) = weak.upgrade() {
-                refresh_account(&ui, &mut state.borrow_mut(), &events);
+            let Some(ui) = weak.upgrade() else { return };
+            let mut state = state.borrow_mut();
+            if state.settings.offline || ui.get_account_busy() || !ytm_auth::is_authenticated() {
+                return;
             }
+            refresh_account(&ui, &mut state, &events);
+            let generation = state.catalog_generation;
+            let ev = events.clone();
+            std::thread::spawn(move || {
+                let feed = youtube::home_feed().map_err(|e| e.to_string());
+                let _ = ev.send(Event::YtmHome(generation, feed));
+            });
         });
     }
     {
-        let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
+        let (state, weak) = (state.clone(), ui.as_weak());
         ui.on_google_sign_in(move || {
             let Some(ui) = weak.upgrade() else { return };
             let mut state = state.borrow_mut();
-            let Some(source) = state.desktop.clone() else { return };
-            if state.settings.offline || ui.get_account_busy() || !ui.get_google_available() {
+            if state.settings.offline || ui.get_account_busy() {
                 return;
             }
             state.google_generation += 1;
-            let (generation, sender) = (state.google_generation, events.clone());
-            ui.set_account_busy(true);
             ui.set_account_notice("".into());
-            std::thread::spawn(move || {
-                let result = GoogleClient::new(source).start();
-                let _ = sender.send(Event::Google(generation, AccountUpdate::Start(result)));
-            });
+            match ytm_auth::open_login() {
+                Ok(()) => {
+                    ui.set_account_busy(true);
+                    ui.set_account_notice("Đang mở trang đăng nhập Google…".into());
+                }
+                Err(error) => {
+                    ui.set_account_busy(false);
+                    ui.set_account_notice(error.to_string().into());
+                }
+            }
         });
     }
     {
         let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
-        ui.on_google_confirm(move |code| {
-            let Some(ui) = weak.upgrade() else { return };
-            let mut state = state.borrow_mut();
-            let (Some(source), Some(flow)) = (state.desktop.clone(), state.google_flow.clone()) else {
-                return;
-            };
-            if state.settings.offline || ui.get_account_busy() {
-                return;
-            }
-            let code = code.trim().to_owned();
-            if code.len() != 12 || !code.bytes().all(|b| b.is_ascii_hexdigit()) {
-                ui.set_account_notice("Nhập đủ 12 ký tự trong mã Google.".into());
-                return;
-            }
-            state.google_generation += 1;
-            let (generation, sender) = (state.google_generation, events.clone());
-            ui.set_account_busy(true);
-            ui.set_account_notice("".into());
-            std::thread::spawn(move || {
-                let client = GoogleClient::new(source);
-                let result = client.claim(flow, code);
-                let _ = sender.send(Event::Google(generation, AccountUpdate::Claim(result)));
-            });
+        ui.on_google_confirm(move |_code| {
+            let Some(_ui) = weak.upgrade() else { return };
+            let _ = (&state, &events);
         });
     }
     {
@@ -2356,20 +2452,26 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         ui.on_google_logout(move || {
             let Some(ui) = weak.upgrade() else { return };
             let mut state = state.borrow_mut();
-            let (Some(source), Some(account)) = (state.desktop.clone(), state.google_account().cloned()) else {
-                return;
-            };
-            if state.settings.offline || ui.get_account_busy() {
-                return;
-            }
             state.google_generation += 1;
-            let (generation, sender) = (state.google_generation, events.clone());
-            ui.set_account_busy(true);
+            store_ytm_session(&ui, &mut state, None);
+            ytm_auth::clear_webview_cookies();
+            ui.set_account_busy(false);
             ui.set_account_notice("".into());
-            std::thread::spawn(move || {
-                let result = GoogleClient::new(source).logout(&account);
-                let _ = sender.send(Event::Google(generation, AccountUpdate::Logout(result)));
-            });
+            ui.set_status("Đã đăng xuất tài khoản Google".into());
+            if !state.settings.offline {
+                let generation = state.catalog_generation;
+                let ev = events.clone();
+                std::thread::spawn(move || {
+                    let feed = youtube::home_feed().map_err(|e| e.to_string());
+                    let _ = ev.send(Event::YtmHome(generation, feed));
+                });
+            }
+            if matches!(ui.get_page(), 7 | 8)
+                || (ui.get_page() == 3 && matches!(ui.get_settings_return_page(), 7 | 8))
+            {
+                state.library_id = None;
+                fetch_library(&ui, &mut state, &events);
+            }
         });
     }
 
@@ -2691,7 +2793,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // Standalone + PC Like / Rating
+    // Standalone Like / Rating (+ YTM Account sync when signed in)
     {
         let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
         ui.on_toggle_rating(move || {
@@ -2704,20 +2806,15 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             ui.set_playing_liked(liked);
             save_library(&ui, &state);
 
-            if let Some(source) = state.desktop.clone()
-                && !state.settings.offline
-                && state.google_account().is_none()
-                && state.rating_editable
-                && state.rating_change.is_none()
-                && state.rating_probe == Some((state.desktop_generation, state.playback_generation))
-                && DesktopSource::can_add_to_playlist(&track)
+            if !state.settings.offline
+                && ytm_auth::is_authenticated()
+                && stream_resolver::valid_video_id(&track.id)
             {
-                let (generation, id, events) = (state.desktop_generation, track.id.clone(), events.clone());
-                state.rating_change = Some((generation, id.clone()));
-                ui.set_rating_busy(true);
+                let id = track.id.clone();
+                let events = events.clone();
                 std::thread::spawn(move || {
-                    let result = source.change_rating(&id, liked);
-                    let _ = events.send(Event::RatingChanged(generation, id, result));
+                    let result = youtube::rate_track(&id, liked).map_err(|e| e.to_string());
+                    let _ = events.send(Event::YtmRated(id, liked, result));
                 });
             } else {
                 ui.set_status(if liked { "Đã thích bài hát" } else { "Đã bỏ thích bài hát" }.into());
@@ -3104,13 +3201,38 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // Main reactive UI loop (80ms) — zero idle Model churn, targeted cover patching, smooth visualizer
+    // Main reactive UI loop (90ms) — zero idle Model churn, targeted cover patching, Now-Playing-only visualizer
     let timer = Timer::default();
     let weak = ui.as_weak();
     let event_state = state.clone();
     let bg_events = events.clone();
-    timer.start(TimerMode::Repeated, Duration::from_millis(75), move || {
+    timer.start(TimerMode::Repeated, Duration::from_millis(90), move || {
         let Some(ui) = weak.upgrade() else { return };
+        if let Some(login) = ytm_auth::take_login_return() {
+            let mut state = event_state.borrow_mut();
+            match login {
+                ytm_auth::LoginReturn::Cookies(cookies) => {
+                    let session = ytm_auth::YtmSession {
+                        cookies,
+                        name: String::new(),
+                        handle: String::new(),
+                    };
+                    store_ytm_session(&ui, &mut state, Some(session));
+                    ui.set_account_notice("Đang xác minh tài khoản Google…".into());
+                    refresh_account(&ui, &mut state, &bg_events);
+                    let generation = state.catalog_generation;
+                    let ev = bg_events.clone();
+                    std::thread::spawn(move || {
+                        let feed = youtube::home_feed().map_err(|e| e.to_string());
+                        let _ = ev.send(Event::YtmHome(generation, feed));
+                    });
+                }
+                ytm_auth::LoginReturn::Cancelled => {
+                    ui.set_account_busy(false);
+                    ui.set_account_notice("".into());
+                }
+            }
+        }
         if ui.get_google_confirming()
             && !ui.get_account_busy()
             && let Some(result) = google_account::take_browser_return()
@@ -3128,18 +3250,21 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
 
         let mut state = event_state.borrow_mut();
 
-        // Advance visualizer phase ONLY while actively playing
-        if state.playing_active && state.settings.visualizer_mode != "off" {
-            state.viz_phase = (state.viz_phase + 0.34) % 62.83;
+        // Advance visualizer phase ONLY while viewing Now Playing (page == 5) and actively playing
+        if state.playing_active && ui.get_page() == 5 && state.settings.visualizer_mode != "off" {
+            state.viz_phase = (state.viz_phase + 0.36) % 62.83;
             ui.set_viz_phase(state.viz_phase);
         }
 
-        // Targeted cover patching (no full VecModel rebuilds!)
+        // Targeted cover patching capped at 4 uploads per tick to keep scrolling at 60 FPS
         let mut arrived_covers = Vec::new();
         if let Some(rx) = &state.cover_rx {
             for res in rx.try_iter() {
                 if res.generation == state.cover_generation {
                     arrived_covers.push(res);
+                    if arrived_covers.len() >= 4 {
+                        break;
+                    }
                 }
             }
         }
@@ -3491,6 +3616,54 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     catalog_changed = true;
                 }
                 Event::DesktopCatalog(..) => {}
+                Event::YtmAccount(generation, result) if generation == state.google_generation => {
+                    ui.set_account_busy(false);
+                    match result {
+                        Ok((name, handle)) => {
+                            if let Some(mut session) = state.ytm_session.clone() {
+                                session.name = name;
+                                session.handle = handle;
+                                store_ytm_session(&ui, &mut state, Some(session));
+                            }
+                            ui.set_account_notice("".into());
+                            ui.set_status("Đã đăng nhập YouTube Music".into());
+                            if matches!(ui.get_page(), 7 | 8)
+                                || (ui.get_page() == 3 && matches!(ui.get_settings_return_page(), 7 | 8))
+                            {
+                                fetch_library(&ui, &mut state, &bg_events);
+                            }
+                        }
+                        Err(err) => {
+                            if err.contains("hết hạn") || err.contains("không hợp lệ") {
+                                store_ytm_session(&ui, &mut state, None);
+                            }
+                            ui.set_account_notice(err.into());
+                        }
+                    }
+                }
+                Event::YtmAccount(..) => {}
+                Event::YtmRated(id, liked, result) => {
+                    if state.queue.current().is_some_and(|t| t.id == id) {
+                        match result {
+                            Ok(()) => ui.set_status(
+                                if liked {
+                                    "Đã thích bài trên YouTube Music"
+                                } else {
+                                    "Đã bỏ thích bài trên YouTube Music"
+                                }
+                                .into(),
+                            ),
+                            Err(_) => ui.set_status(
+                                if liked {
+                                    "Đã thích bài hát (lưu trên máy)"
+                                } else {
+                                    "Đã bỏ thích bài hát"
+                                }
+                                .into(),
+                            ),
+                        }
+                    }
+                }
                 Event::Google(generation, update) if generation == state.google_generation => {
                     ui.set_account_busy(false);
                     let mut library_changed = false;
@@ -3653,28 +3826,59 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                             state.library_collections = items;
                             render_collections(&state, &state.library_collections, &state.collection_rows);
                             if state.library_collections.is_empty() && !authenticated {
-                                "Chưa đăng nhập YouTube Music trên Sora PC".to_owned()
+                                "Đăng nhập Google trong Cài đặt để đồng bộ mục này".to_owned()
                             } else {
                                 String::new()
                             }
                         }
                         Ok(LibraryContent::Tracks { title, subtitle, songs }) => {
-                            let urls: Vec<_> = songs.iter().take(12).map(|s| s.track.thumbnail.clone()).collect();
+                            let merged = if state.library_id.is_none()
+                                && matches!(state.library_kind, Some(LibraryKind::Liked))
+                            {
+                                let mut seen = HashSet::new();
+                                let mut all = Vec::new();
+                                for s in state
+                                    .library
+                                    .liked
+                                    .iter()
+                                    .cloned()
+                                    .map(|t| song_from_track(&state, t))
+                                    .chain(songs)
+                                {
+                                    if seen.insert(s.track.id.clone()) {
+                                        all.push(s);
+                                    }
+                                }
+                                all
+                            } else {
+                                songs
+                            };
+                            let urls: Vec<_> = merged.iter().take(12).map(|s| s.track.thumbnail.clone()).collect();
                             request_covers(&state, urls);
-                            state.library_songs = songs;
+                            state.library_songs = merged;
                             ui.set_library_title(title.into());
-                            ui.set_library_subtitle(
-                                (if subtitle == "Not signed in" {
-                                    "Chưa đăng nhập YouTube Music trên Sora PC"
-                                } else {
-                                    &subtitle
-                                })
-                                .into(),
-                            );
+                            let final_subtitle = if subtitle == "Not signed in" {
+                                "Chưa đăng nhập tài khoản Google".to_owned()
+                            } else if state.library_id.is_none()
+                                && matches!(state.library_kind, Some(LibraryKind::Liked))
+                                && !state.library_songs.is_empty()
+                            {
+                                format!("{} bài hát đã thích", state.library_songs.len())
+                            } else {
+                                subtitle
+                            };
+                            ui.set_library_subtitle(final_subtitle.into());
                             catalog_changed = true;
                             String::new()
                         }
-                        Err(error) => format!("Không tải được thư viện: {error}"),
+                        Err(error) => {
+                            if !state.library_songs.is_empty() || !state.library_collections.is_empty() {
+                                ui.set_status("Chưa đồng bộ được YouTube Music".into());
+                                String::new()
+                            } else {
+                                format!("Không tải được thư viện: {error}")
+                            }
+                        }
                     };
                     ui.set_library_status(status.into());
                 }
@@ -3892,32 +4096,44 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 }
                 Ok(Update::Unchanged) => {}
                 Err(error) => {
-                    if let Some(recorder) = &mut state.recorder {
-                        recorder.finish_track();
+                    let retry_id = (state.opening && state.streaming && !state.playback_retried)
+                        .then(|| state.queue.current().map(|t| t.id.clone()))
+                        .flatten()
+                        .filter(|id| stream_resolver::valid_video_id(id));
+                    if let Some(id) = retry_id {
+                        state.playback_retried = true;
+                        state.loaded = false;
+                        state.opening = true;
+                        ui.set_playing(false);
+                        ui.set_engine_state(1);
+                        ui.set_status("Đang làm mới luồng phát…".into());
+                        let generation = state.playback_generation;
+                        let ev = bg_events.clone();
+                        std::thread::spawn(move || {
+                            let res = stream_resolver::resolve(&id, true);
+                            let _ = ev.send(Event::StreamResolved(generation, id, res));
+                        });
+                    } else {
+                        if let Some(recorder) = &mut state.recorder {
+                            recorder.finish_track();
+                        }
+                        state.loaded = false;
+                        state.opening = false;
+                        state.playing_active = false;
+                        ui.set_playing(false);
+                        ui.set_engine_state(0);
+                        ui.set_status(format!("Không phát được: {error}").into());
                     }
-                    state.loaded = false;
-                    state.opening = false;
-                    state.playing_active = false;
-                    ui.set_playing(false);
-                    ui.set_engine_state(0);
-                    ui.set_status(format!("Không phát được: {error}").into());
                 }
             }
         }
     });
 
-    if let Ok(address) = std::fs::read_to_string(data_directory.join("catalog.txt"))
-        && !address.trim().is_empty()
-    {
-        ui.set_catalog_url(address.trim().into());
-        ui.invoke_connect(address.trim().into());
-    }
-    if !ui.get_offline() && !ui.get_desktop_url().trim().is_empty() {
-        ui.invoke_connect_desktop(ui.get_desktop_url());
-    }
-
-    // Standalone Home Feed + Background Self-Update Check on boot
+    // Standalone Account Check + Home Feed + Background Self-Update Check on boot
     if !state.borrow().settings.offline {
+        if ytm_auth::is_authenticated() {
+            refresh_account(&ui, &mut state.borrow_mut(), &events);
+        }
         let generation = state.borrow().catalog_generation;
         let home_ev = events.clone();
         std::thread::Builder::new()

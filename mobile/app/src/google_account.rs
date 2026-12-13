@@ -46,6 +46,7 @@ pub struct GoogleFlow {
     pub authorization_url: Url,
 }
 
+#[allow(dead_code)]
 #[derive(Deserialize)]
 struct ScopeStatus {
     #[serde(default)]
@@ -54,11 +55,13 @@ struct ScopeStatus {
     authenticated: bool,
 }
 
+#[allow(dead_code)]
 #[derive(Deserialize)]
 struct AccountName {
     name: String,
 }
 
+#[allow(dead_code)]
 #[derive(Deserialize)]
 struct ClaimResponse {
     session: String,
@@ -86,6 +89,7 @@ impl GoogleClient {
         Self(source)
     }
 
+    #[allow(dead_code)]
     pub fn status(&self, account: Option<&GoogleSession>) -> AccountStatus {
         let agent = agent();
         let desktop = self.0.endpoint("api/auth/status");
@@ -116,11 +120,13 @@ impl GoogleClient {
         }
     }
 
+    #[allow(dead_code)]
     pub fn start(&self) -> Result<GoogleFlow, ureq::Error> {
         let url = self.0.endpoint("api/mobile/google/start");
         read(agent().post(url.as_str()).send_empty()?)
     }
 
+    #[allow(dead_code)]
     pub fn claim(&self, flow: String, confirmation: String) -> Result<GoogleSession, ureq::Error> {
         let url = self.0.endpoint("api/mobile/google/claim");
         let result: ClaimResponse = read(agent().post(url.as_str()).send_json(json!({

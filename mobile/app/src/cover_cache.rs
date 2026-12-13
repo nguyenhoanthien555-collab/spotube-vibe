@@ -152,7 +152,7 @@ fn decode_bytes(bytes: &[u8], max_dim: u32) -> Option<RgbaImage> {
 }
 
 fn load_or_fetch(cache_dir: &Path, address: &str) -> Option<RgbaImage> {
-    let max_dim = if address.contains("sz=w1200") { 1280 } else { 512 };
+    let max_dim = if address.contains("sz=w1200") { 720 } else { 256 };
     let file_path = cache_dir.join(cache_key_filename(address));
     if let Ok(bytes) = fs::read(&file_path)
         && let Some(img) = decode_bytes(&bytes, max_dim)

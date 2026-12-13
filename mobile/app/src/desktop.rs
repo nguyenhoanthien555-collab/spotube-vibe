@@ -404,6 +404,7 @@ impl DesktopSource {
         self.get_with_timeout(url, Duration::from_secs(5))
     }
 
+    #[allow(dead_code)]
     pub fn change_rating(&self, id: &str, liked: bool) -> Result<RatingChange, ureq::Error> {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(15)))

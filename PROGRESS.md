@@ -1,5 +1,23 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Đăng nhập Google / YouTube Music độc lập, sửa lỗi đứt nhạc giữa bài & tinh gọn UI/Hiệu năng Mobile (`2026-12-13 17:40 (+07:00)`)
+
+- **Sửa triệt để lỗi `Java exception was thrown` & đứt nhạc giữa bài**:
+  - **`mobile/app/src/stream_proxy.rs`**: Gỡ bỏ `write_timeout(20s)` trên TCP loopback proxy (`set_write_timeout(None)`) vì Android `MediaPlayer` (`NuCachedSource2`) tạm ngưng đọc socket 60–120s khi phát từ bộ nhớ đệm; bổ sung `write_all_retry` / `write_slice_chunked` theo gói 16 KB, tăng cache lên 32 chunk với cơ chế đuổi chunk xa nhất, retry upstream 4 lần có backoff, và tự động `stream_resolver::resolve(..., true)` khi URL stream hết hạn hoặc lỗi giữa chừng.
+  - **`mobile/app/src/player.rs` & `AndroidManifest.xml`**: Thêm `describe_jni_error` đọc thông báo Java exception thực từ `exception_occurred().toString()`, bật `WAKE_LOCK` + `setWakeMode(PARTIAL_WAKE_LOCK)`, xử lý an toàn `IllegalStateException` thoáng qua trong `position()` (trả `Update::Unchanged` thay vì hủy phát) và bọc an toàn `PlaybackParams`.
+  - **`mobile/app/src/lib.rs`**: Luôn dẫn cả stream đã cache qua `stream_proxy::register`, và tự động làm mới luồng phát 1 lần nếu xảy ra lỗi lúc mở bài.
+- **Tách riêng hoàn toàn khỏi Sora PC & Đăng nhập Google / YouTube Music trực tiếp trên Android**:
+  - **Android WebView (`YtmLoginActivity.java`)**: Mở màn hình đăng nhập Google / `music.youtube.com` native ngay trong app (loại bỏ `; wv` User-Agent để Google cho phép đăng nhập), tự thu cookie `__Secure-3PAPISID`/`SAPISID`, hỗ trợ đăng xuất xóa sạch WebView cookie.
+  - **Rust `ytm_auth.rs` & `youtube.rs`**: Cài đặt SHA-1 thuần Rust (RFC 3174, không thêm crate mới giữ nguyên `Cargo.lock`), ký `SAPISIDHASH`, lưu bền vững `ytm_session.json`, xác minh tài khoản `account/account_menu`, đồng bộ `FEmusic_liked_videos`, playlists/albums/artists và tim 2 chiều `like/like` / `like/removelike`.
+  - Bỏ tự động kết nối Sora PC và bỏ danh mục Kevin MacLeod khỏi trang `Khám phá` khi YouTube Music đã tải; tách giao diện Mobile không còn card ghép nối PC.
+- **Tinh gọn giao diện (Declutter) & tối ưu 60 FPS cuộn/vuốt ngang**:
+  - **Settings (`mobile/app/ui/settings.slint` & `controls.slint`)**: Gọn thành 4 card rõ ràng (**Tài khoản YouTube Music**, **Giao diện & Hình nền** với lưới danh mục 2×3, **Âm thanh & Phát nhạc** dùng `ToggleSwitch` + EQ 10 dải / Hiệu ứng nâng cao thu gọn, **Lưu trữ & Cập nhật**), thay icon mở rộng bằng vector SVG.
+  - **Home, TrackRow, Hub & Now Playing (`mobile/app/ui/sora.slint`)**: Gỡ pill `"Instant"`, gỡ nút lồng trên thẻ `Khám phá` (chỉ còn 1 `TouchArea` mỗi thẻ để vuốt ngang mượt), thay `TrackRow` sang icon không viền bỏ animation từng dòng, thiết kế lại **Now Playing** toàn màn hình với tab `[Nhạc | Lời]` ẩn Mini-Player/Bottom Nav, khóa trục ngang trên toàn bộ `ScrollView` (`horizontal-scrollbar-policy: always-off`), giới hạn giải mã ảnh `256px` cover / `720px` wallpaper (`cover_cache.rs`) và chỉ tick `viz_phase` tại trang Now Playing (tối đa 4 ảnh/tick).
+- **Kiểm chứng thực tế**:
+  - `sora-mobile-core`: 27/27 unit tests pass; `sora-mobile` desktop `--lib`: 19/19 unit tests pass (gồm `ytm_auth::tests` và `stream_proxy::tests`).
+  - Cài và kiểm thử trực tiếp bản release `x86_64` trên emulator `Yuna_API35`: kiểm chứng `Home` (nhạc YTM, vuốt ngang carousel `Khám phá`), `YtmLoginActivity` mở trang đăng nhập Google, `Now Playing` (`Nhạc` + `Lời`), `Settings` 4 card, và phát trực tiếp `Kẻ Say Tình 3` / `Cứ Đi Rồi Sẽ Đến` liên tục **>35 giây** (`NuPlayer state(5)`, `AudioTrack 44100 Hz`), 0 crash `AndroidRuntime:E` / `IllegalStateException`.
+  - Build & ký thành công bản **ARM64** cho điện thoại thật (`mobile/app/target/deliverables/Sora-Android-ARM64.apk`, `13,705,860` bytes), kiểm chứng `aapt2 dump badging` (`arm64-v8a`, `minSdkVersion: 26`, `targetSdkVersion: 35`, `WAKE_LOCK`), `llvm-nm -u` (không thiếu `__hash_memory`), `apksigner verify` hợp lệ.
+
 ### Nâng cấp Sora Mobile độc lập, Audio Pro DSP, Stream Proxy, UI/Animations & Self-Updater (`2026-12-13 16:36 (+07:00)`)
 
 - **Hoạt động độc lập đầy đủ không cần Sora PC (PC Parity)**:
