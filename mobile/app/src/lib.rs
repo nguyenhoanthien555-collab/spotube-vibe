@@ -6,6 +6,7 @@ mod google_account;
 mod google_oauth;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod import_audio;
+mod jam_client;
 mod lyrics;
 mod player;
 mod sora_cloud;
@@ -26,9 +27,11 @@ use player::{Command, DspConfig, Media, RemoteCommand, Update};
 use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 use sora_mobile_core::{
     downloads::{AudioFormat, DownloadedTrack, Downloads, PlaybackSource},
+    jam,
     library::{OnDeviceLibrary, SavedCollection},
     listening::{History, Summary as ListeningSummary},
     lyrics::{Lyrics, TRANSLATION_LINE_LIMIT, TranslationMode},
+    mood_flow,
     queue::{Next, Previous, Queue, QueueWriter, Repeat, Track},
     settings::{Settings, preset_bands},
     sleep::SleepDeadline,
@@ -162,7 +165,7 @@ struct State {
     pending_seek_ms: u32,
     mid_song_retries: u8,
     opening_since: Option<Instant>,
-    viz_phase: f32,
+    stream_freshness: player::Player,
     playback_generation: u64,
     sleep_deadline: Option<SleepDeadline>,
     sleep_at_end: bool,
@@ -200,6 +203,72 @@ struct State {
     update_info: Option<UpdateCheckResult>,
     downloaded_apk: Option<PathBuf>,
     anime_previews_loaded: bool,
+    // Sora Jam runtime state
+    jam_tx: Option<mpsc::Sender<JamCmd>>,
+    jam_room: Option<jam::JamRoom>,
+    jam_self_uid: String,
+    jam_identity_label: String,
+    jam_clock_offset_ms: i64,
+    jam_rtt_ms: u64,
+    jam_applied_track_id: String,
+    jam_applied_is_playing: bool,
+    jam_last_drift_seek_at: Option<Instant>,
+    jam_last_speed_factor: f32,
+    jam_lyric_offset_ms: i32,
+    jam_prebuffered_id: String,
+    jam_prebuffered_lyrics: HashMap<String, Lyrics>,
+    jam_suppress_broadcast: bool,
+    jam_reactions_model: Rc<VecModel<FloatingReactionItem>>,
+    jam_active_reactions: Vec<ActiveFloatingReaction>,
+    // Mood Flow & Taste Picker draft state
+    mood_loading_id: String,
+    taste_draft_genres: [bool; 9],
+    taste_draft_explore: u8,
+}
+
+#[derive(Clone)]
+struct ActiveFloatingReaction {
+    emoji: String,
+    sender_name: String,
+    role_color: slint::Color,
+    x_frac: f32,
+    started: Instant,
+    duration_ms: f32,
+}
+
+enum JamCmd {
+    CreateRoom {
+        identity: Option<jam_client::JamIdentity>,
+        refresh_sora: Option<(sora_cloud::SoraCloudConfig, sora_cloud::SoraAccountSession)>,
+        room_name: String,
+        nickname: String,
+    },
+    JoinRoom {
+        identity: Option<jam_client::JamIdentity>,
+        refresh_sora: Option<(sora_cloud::SoraCloudConfig, sora_cloud::SoraAccountSession)>,
+        room_code: String,
+        nickname: String,
+    },
+    LeaveRoom,
+    SendReaction(String),
+    AdjustLyricOffset(i32),
+    AddCurrentTrack(Track),
+    PlayQueueItem(String),
+    RemoveQueueItem(String),
+    CycleMemberRole(String),
+    KickMember(String),
+    SaveRole {
+        role_id: String,
+        name: String,
+        color: String,
+        perms: jam::JamPermissions,
+    },
+    DeleteRole(String),
+    UpdatePlayback {
+        track: Option<Track>,
+        is_playing: bool,
+        position_ms: u64,
+    },
 }
 
 impl State {
@@ -485,6 +554,26 @@ enum Event {
     UpdateChecked(Result<UpdateCheckResult, String>),
     UpdateProgress(u8),
     UpdateDownloaded(Result<PathBuf, String>),
+    JamBusy(bool),
+    JamNotice(String),
+    JamRoomUpdated {
+        room: jam::JamRoom,
+        self_uid: String,
+        clock_offset_ms: i64,
+        rtt_ms: u64,
+        new_reactions: Vec<jam::JamReaction>,
+        identity_label: String,
+    },
+    JamKicked(String),
+    JamLeft,
+    JamNextLyricsReady(String, Lyrics),
+    JamSoraRefreshed(sora_cloud::SoraAccountSession),
+    MoodFlowReady {
+        mood_id: String,
+        mood_label: String,
+        tracks: Vec<Track>,
+        auto_sleep_minutes: Option<u32>,
+    },
     #[cfg(any(target_os = "android", target_os = "ios"))]
     ImportFinished { saved: usize, existing: usize, unreadable: usize },
 }
@@ -782,6 +871,9 @@ fn apply_remote_sync(
 
     state.settings.search_history = result.settings.search_history;
     sync_search_history_ui(ui, &state.settings);
+    state.settings.taste_genres = mood_flow::sanitize_genre_ids(&result.settings.taste_genres);
+    state.settings.taste_explore = result.settings.taste_explore.min(100);
+    sync_taste_ui(ui, state);
     save_settings(ui, state);
     state.sora_suppress_dirty = false;
 
@@ -791,6 +883,1157 @@ fn apply_remote_sync(
         fetch_library(ui, state, events);
     }
     sync_sora_account_ui(ui, state);
+}
+
+fn compute_active_lyric_idx(state: &State, elapsed_ms: u32) -> i32 {
+    let room_offset_secs = if state.jam_room.is_some() {
+        f64::from(state.jam_lyric_offset_ms) / 1000.0
+    } else {
+        0.0
+    };
+    state
+        .queue
+        .current()
+        .and_then(|track| track.lyrics.as_ref())
+        .filter(|l| !l.synced.is_empty())
+        .map_or(-1, |lyrics| {
+            lyrics
+                .active_line(f64::from(elapsed_ms) / 1000.0 + room_offset_secs)
+                .unwrap_or(0) as i32
+        })
+}
+
+fn fmt_mb(bytes: u64) -> String {
+    format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+}
+
+fn refresh_storage_ui(ui: &SoraWindow, state: &State) {
+    let stats = cover_cache::storage_breakdown(&state.data_dir);
+    let total = stats
+        .covers_bytes
+        .saturating_add(stats.audio_cache_bytes)
+        .saturating_add(stats.downloads_bytes)
+        .max(1) as f32;
+    ui.set_storage_covers_label(fmt_mb(stats.covers_bytes).into());
+    ui.set_storage_audio_label(fmt_mb(stats.audio_cache_bytes).into());
+    ui.set_storage_downloads_label(fmt_mb(stats.downloads_bytes).into());
+    ui.set_storage_ceiling_label(format!("{} MB", stats.ceiling_bytes / (1024 * 1024)).into());
+    ui.set_storage_covers_ratio(stats.covers_bytes as f32 / total);
+    ui.set_storage_audio_ratio(stats.audio_cache_bytes as f32 / total);
+    ui.set_storage_downloads_ratio(stats.downloads_bytes as f32 / total);
+    ui.set_storage_has_trim(stats.covers_bytes > 0 || stats.audio_cache_bytes > 0);
+}
+
+fn taste_summary_text(settings: &Settings) -> String {
+    let cleaned = mood_flow::sanitize_genre_ids(&settings.taste_genres);
+    let explore = settings.taste_explore.min(100);
+    if cleaned.is_empty() {
+        format!("Chưa chọn thể loại · Khám phá {explore}%")
+    } else {
+        let names: Vec<&'static str> = cleaned
+            .iter()
+            .filter_map(|id| mood_flow::GenreId::parse(id).map(mood_flow::GenreId::label))
+            .collect();
+        let preview = if names.len() > 3 {
+            format!("{} +{}", names[..3].join(", "), names.len() - 3)
+        } else {
+            names.join(", ")
+        };
+        format!("{preview} · Khám phá {explore}%")
+    }
+}
+
+fn sync_taste_ui(ui: &SoraWindow, state: &mut State) {
+    let cleaned = mood_flow::sanitize_genre_ids(&state.settings.taste_genres);
+    let mut flags = [false; 9];
+    for (idx, genre) in mood_flow::ALL_GENRES.iter().enumerate() {
+        if idx < 9 {
+            flags[idx] = cleaned.iter().any(|g| g == genre.as_str());
+        }
+    }
+    state.taste_draft_genres = flags;
+    state.taste_draft_explore = state.settings.taste_explore.min(100);
+    ui.set_taste_genres(ModelRc::new(VecModel::from(flags.to_vec())));
+    ui.set_taste_explore(f32::from(state.taste_draft_explore));
+    ui.set_taste_summary(taste_summary_text(&state.settings).into());
+}
+
+fn format_signed_offset_ms(ms: i32) -> String {
+    let secs = f64::from(ms) / 1000.0;
+    if secs >= 0.0 {
+        format!("+{secs:.1}s")
+    } else {
+        format!("{secs:.1}s")
+    }
+}
+
+fn jam_identity_inputs(
+    state: &State,
+) -> (
+    Option<jam_client::JamIdentity>,
+    Option<(sora_cloud::SoraCloudConfig, sora_cloud::SoraAccountSession)>,
+) {
+    if let Some(session) = state.sora_session.clone() {
+        let name = if session.display_name.trim().is_empty() {
+            "Sora User".to_owned()
+        } else {
+            session.display_name.clone()
+        };
+        let ident = jam_client::JamIdentity {
+            uid: session.uid.clone(),
+            id_token: session.id_token.clone(),
+            display_name: name,
+        };
+        let refresh = session
+            .is_expired()
+            .then(|| (state.sora_config.clone(), session));
+        (Some(ident), refresh)
+    } else {
+        (None, None)
+    }
+}
+
+fn preview_jam_identity_label(state: &State) -> String {
+    if let Some(session) = &state.sora_session {
+        if !session.display_name.trim().is_empty() {
+            return session.display_name.clone();
+        }
+        return "Tài khoản Sora".to_owned();
+    }
+    if let Ok(Some(guest)) = jam::GuestSession::read(&state.data_dir.join("jam_guest.json"))
+        && !guest.guest_name.trim().is_empty()
+    {
+        return guest.guest_name;
+    }
+    "Khách (tự cấp User-0000X)".to_owned()
+}
+
+fn ensure_jam_worker(state: &mut State, events: &mpsc::Sender<Event>) -> mpsc::Sender<JamCmd> {
+    if let Some(tx) = &state.jam_tx {
+        return tx.clone();
+    }
+    let tx = spawn_jam_worker(state.data_dir.clone(), events.clone());
+    state.jam_tx = Some(tx.clone());
+    tx
+}
+
+fn current_jam_permissions(state: &State) -> jam::JamPermissions {
+    let Some(room) = &state.jam_room else {
+        return jam::JamPermissions::default();
+    };
+    if room.host_uid == state.jam_self_uid {
+        return jam::JamPermissions::host();
+    }
+    room.members
+        .iter()
+        .find(|m| m.uid == state.jam_self_uid)
+        .map_or_else(jam::JamPermissions::member, |m| {
+            room.state.permissions_for_member(m)
+        })
+}
+
+fn maybe_broadcast_jam_playback(state: &State, is_playing: bool, position_ms: u64) {
+    if state.jam_suppress_broadcast || state.jam_room.is_none() {
+        return;
+    }
+    if !current_jam_permissions(state).can_control_playback {
+        return;
+    }
+    if let Some(tx) = &state.jam_tx {
+        let _ = tx.send(JamCmd::UpdatePlayback {
+            track: state.queue.current().cloned(),
+            is_playing,
+            position_ms,
+        });
+    }
+}
+
+fn render_jam_ui(ui: &SoraWindow, state: &State) {
+    ui.set_jam_identity_label(if !state.jam_identity_label.is_empty() {
+        state.jam_identity_label.as_str().into()
+    } else {
+        preview_jam_identity_label(state).into()
+    });
+    let Some(room) = &state.jam_room else {
+        ui.set_jam_in_room(false);
+        ui.set_jam_room_code("".into());
+        ui.set_jam_room_name("".into());
+        ui.set_jam_member_count(0);
+        ui.set_jam_latency_ms(0);
+        ui.set_jam_sync_label("".into());
+        ui.set_jam_lyric_offset_label("+0.0s".into());
+        ui.set_jam_can_control_playback(false);
+        ui.set_jam_can_add_queue(false);
+        ui.set_jam_can_edit_queue(false);
+        ui.set_jam_can_manage_members(false);
+        ui.set_jam_queue(ModelRc::new(VecModel::default()));
+        ui.set_jam_members(ModelRc::new(VecModel::default()));
+        ui.set_jam_roles(ModelRc::new(VecModel::default()));
+        return;
+    };
+
+    ui.set_jam_in_room(true);
+    ui.set_jam_room_code(room.room_code.as_str().into());
+    ui.set_jam_room_name(room.name.as_str().into());
+    ui.set_jam_member_count(room.members.len() as i32);
+    let rtt_i32 = state.jam_rtt_ms.min(9999) as i32;
+    ui.set_jam_latency_ms(rtt_i32);
+    let sync_lbl = if state.jam_rtt_ms == 0 {
+        "Đang đồng bộ".to_owned()
+    } else if state.jam_rtt_ms < 300 {
+        format!("{}ms", state.jam_rtt_ms)
+    } else {
+        format!("{}ms", state.jam_rtt_ms)
+    };
+    ui.set_jam_sync_label(sync_lbl.into());
+    ui.set_jam_lyric_offset_label(format_signed_offset_ms(room.state.playback.lyric_offset_ms).into());
+
+    let self_role = room
+        .members
+        .iter()
+        .find(|m| m.uid == state.jam_self_uid)
+        .map(|m| room.state.role_for_member(m))
+        .unwrap_or_else(|| jam::default_roles().into_iter().nth(1).expect("member role"));
+    let perms = if room.host_uid == state.jam_self_uid {
+        jam::JamPermissions::host()
+    } else {
+        self_role.permissions
+    };
+    ui.set_jam_self_role_name(self_role.name.as_str().into());
+    ui.set_jam_self_role_color(parse_hex_color(&self_role.color));
+    ui.set_jam_can_control_playback(perms.can_control_playback);
+    ui.set_jam_can_add_queue(perms.can_add_queue);
+    ui.set_jam_can_edit_queue(perms.can_edit_queue);
+    ui.set_jam_can_manage_members(perms.can_manage_members);
+
+    let playing_id = room
+        .state
+        .playback
+        .track
+        .as_ref()
+        .map_or("", |t| t.id.as_str());
+    let q_rows: Vec<JamQueueRow> = room
+        .state
+        .queue
+        .iter()
+        .map(|item| JamQueueRow {
+            queue_id: item.queue_id.as_str().into(),
+            track_id: item.track.id.as_str().into(),
+            title: item.track.title.as_str().into(),
+            artist: item.track.artist.as_str().into(),
+            added_by_name: item.added_by_name.as_str().into(),
+            role_name: item.added_by_role_name.as_str().into(),
+            role_color: parse_hex_color(&item.added_by_role_color),
+            is_current: !playing_id.is_empty() && item.track.id == playing_id,
+        })
+        .collect();
+    ui.set_jam_queue(ModelRc::new(VecModel::from(q_rows)));
+
+    let m_rows: Vec<JamMemberRow> = room
+        .members
+        .iter()
+        .map(|m| {
+            let role = room.state.role_for_member(m);
+            let initial = m
+                .display_name
+                .chars()
+                .next()
+                .map(|c| c.to_uppercase().to_string())
+                .unwrap_or_else(|| "U".to_owned());
+            JamMemberRow {
+                uid: m.uid.as_str().into(),
+                initial: initial.into(),
+                display_name: m.display_name.as_str().into(),
+                role_id: m.role_id.as_str().into(),
+                role_name: role.name.as_str().into(),
+                role_color: parse_hex_color(&role.color),
+                platform: m.platform.as_str().into(),
+                is_host: m.uid == room.host_uid,
+                is_self: m.uid == state.jam_self_uid,
+            }
+        })
+        .collect();
+    ui.set_jam_members(ModelRc::new(VecModel::from(m_rows)));
+
+    let r_rows: Vec<JamRoleRow> = room
+        .state
+        .roles
+        .iter()
+        .map(|r| JamRoleRow {
+            id: r.id.as_str().into(),
+            name: r.name.as_str().into(),
+            role_color: parse_hex_color(&r.color),
+            color_hex: r.color.as_str().into(),
+            is_system: r.is_system,
+            can_control_playback: r.permissions.can_control_playback,
+            can_add_queue: r.permissions.can_add_queue,
+            can_edit_queue: r.permissions.can_edit_queue,
+            can_manage_members: r.permissions.can_manage_members,
+        })
+        .collect();
+    ui.set_jam_roles(ModelRc::new(VecModel::from(r_rows)));
+}
+
+fn push_floating_reactions(
+    state: &mut State,
+    reactions: Vec<jam::JamReaction>,
+    rx_timer: &Rc<Timer>,
+    timer_state: Rc<RefCell<State>>,
+) {
+    if reactions.is_empty() {
+        return;
+    }
+    let now = Instant::now();
+    for r in reactions {
+        while state.jam_active_reactions.len() >= 8 {
+            state.jam_active_reactions.remove(0);
+        }
+        let x_frac = 0.08 + fastrand::f32() * 0.78;
+        state.jam_active_reactions.push(ActiveFloatingReaction {
+            emoji: r.emoji,
+            sender_name: r.sender_name,
+            role_color: parse_hex_color(&r.role_color),
+            x_frac,
+            started: now,
+            duration_ms: 2600.0,
+        });
+    }
+    let items: Vec<FloatingReactionItem> = state
+        .jam_active_reactions
+        .iter()
+        .map(|r| FloatingReactionItem {
+            emoji: r.emoji.as_str().into(),
+            sender_name: r.sender_name.as_str().into(),
+            role_color: r.role_color,
+            x_frac: r.x_frac,
+            progress: (r.started.elapsed().as_secs_f32() * 1000.0 / r.duration_ms).clamp(0.0, 1.0),
+        })
+        .collect();
+    state.jam_reactions_model.set_vec(items);
+    if !rx_timer.running() {
+        let model = state.jam_reactions_model.clone();
+        let state_ref = timer_state;
+        let timer_self = Rc::downgrade(rx_timer);
+        rx_timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
+            let Ok(mut st) = state_ref.try_borrow_mut() else {
+                return;
+            };
+            st.jam_active_reactions
+                .retain(|r| r.started.elapsed().as_secs_f32() * 1000.0 < r.duration_ms);
+            if st.jam_active_reactions.is_empty() {
+                model.set_vec(Vec::new());
+                if let Some(t) = timer_self.upgrade() {
+                    t.stop();
+                }
+                return;
+            }
+            let next: Vec<FloatingReactionItem> = st
+                .jam_active_reactions
+                .iter()
+                .map(|r| FloatingReactionItem {
+                    emoji: r.emoji.as_str().into(),
+                    sender_name: r.sender_name.as_str().into(),
+                    role_color: r.role_color,
+                    x_frac: r.x_frac,
+                    progress: (r.started.elapsed().as_secs_f32() * 1000.0 / r.duration_ms)
+                        .clamp(0.0, 1.0),
+                })
+                .collect();
+            model.set_vec(next);
+        });
+    }
+}
+
+fn jam_resolve_identity(
+    cfg: &jam_client::JamConfig,
+    data_dir: &Path,
+    opt_identity: Option<jam_client::JamIdentity>,
+    refresh_sora: Option<(sora_cloud::SoraCloudConfig, sora_cloud::SoraAccountSession)>,
+    nickname: &str,
+    events: &mpsc::Sender<Event>,
+) -> Result<jam_client::JamIdentity, String> {
+    let mut ident = if let Some((cloud_cfg, sora_sess)) = refresh_sora {
+        match sora_cloud::refresh_session(&cloud_cfg, &sora_sess) {
+            Ok(refreshed) => {
+                let name = if refreshed.display_name.trim().is_empty() {
+                    "Sora User".to_owned()
+                } else {
+                    refreshed.display_name.clone()
+                };
+                let _ = events.send(Event::JamSoraRefreshed(refreshed.clone()));
+                jam_client::JamIdentity {
+                    uid: refreshed.uid,
+                    id_token: refreshed.id_token,
+                    display_name: name,
+                }
+            }
+            Err(_) => {
+                let guest = jam_client::ensure_guest_session(cfg, data_dir)?;
+                jam_client::JamIdentity {
+                    uid: guest.uid,
+                    id_token: guest.id_token,
+                    display_name: guest.guest_name,
+                }
+            }
+        }
+    } else if let Some(existing) = opt_identity {
+        existing
+    } else {
+        let guest = jam_client::ensure_guest_session(cfg, data_dir)?;
+        jam_client::JamIdentity {
+            uid: guest.uid,
+            id_token: guest.id_token,
+            display_name: guest.guest_name,
+        }
+    };
+    let nick = nickname.trim();
+    if !nick.is_empty() {
+        ident.display_name = jam::clamp_display_name(nick, &ident.display_name);
+    }
+    Ok(ident)
+}
+
+fn spawn_jam_worker(data_dir: PathBuf, events: mpsc::Sender<Event>) -> mpsc::Sender<JamCmd> {
+    let (tx, rx) = mpsc::channel::<JamCmd>();
+    let _ = std::thread::Builder::new()
+        .name("sora-jam-worker".into())
+        .spawn(move || {
+            let cfg = jam_client::JamConfig::default();
+            let mut clock = jam::ClockSync::default();
+            let mut identity: Option<jam_client::JamIdentity> = None;
+            let mut room_code: Option<String> = None;
+            let mut is_playing = false;
+            let mut last_heartbeat = Instant::now();
+            let mut seen_reactions: HashSet<String> = HashSet::new();
+            let mut first_room_snapshot = true;
+
+            let emit_room = |room: &jam::JamRoom,
+                             ident: &jam_client::JamIdentity,
+                             clock: &jam::ClockSync,
+                             seen: &mut HashSet<String>,
+                             first_snap: &mut bool,
+                             events: &mpsc::Sender<Event>| {
+                let now_srv = clock.server_now_ms(jam_client::local_now_ms());
+                let mut fresh = Vec::new();
+                for r in &room.state.reactions {
+                    if seen.insert(r.id.clone()) && !*first_snap {
+                        if now_srv.saturating_sub(r.sent_at_ms) <= 12_000 {
+                            fresh.push(r.clone());
+                        }
+                    }
+                }
+                if seen.len() > 128 {
+                    seen.clear();
+                    for r in &room.state.reactions {
+                        seen.insert(r.id.clone());
+                    }
+                }
+                *first_snap = false;
+                let _ = events.send(Event::JamRoomUpdated {
+                    room: room.clone(),
+                    self_uid: ident.uid.clone(),
+                    clock_offset_ms: clock.offset_ms,
+                    rtt_ms: clock.rtt_ms,
+                    new_reactions: fresh,
+                    identity_label: ident.display_name.clone(),
+                });
+            };
+
+            let leave_local = |room_code: &mut Option<String>,
+                               is_playing: &mut bool,
+                               seen: &mut HashSet<String>,
+                               first_snap: &mut bool| {
+                *room_code = None;
+                *is_playing = false;
+                seen.clear();
+                *first_snap = true;
+            };
+
+            loop {
+                let next_cmd = if room_code.is_some() {
+                    let wait = if is_playing {
+                        Duration::from_millis(1500)
+                    } else {
+                        Duration::from_millis(4000)
+                    };
+                    match rx.recv_timeout(wait) {
+                        Ok(cmd) => Some(cmd),
+                        Err(mpsc::RecvTimeoutError::Timeout) => None,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                } else {
+                    match rx.recv() {
+                        Ok(cmd) => Some(cmd),
+                        Err(_) => break,
+                    }
+                };
+
+                if let Some(cmd) = next_cmd {
+                    match cmd {
+                        JamCmd::CreateRoom {
+                            identity: opt_id,
+                            refresh_sora,
+                            room_name,
+                            nickname,
+                        } => {
+                            let _ = events.send(Event::JamBusy(true));
+                            match jam_resolve_identity(
+                                &cfg,
+                                &data_dir,
+                                opt_id,
+                                refresh_sora,
+                                &nickname,
+                                &events,
+                            ) {
+                                Ok(ident) => {
+                                    let _ = jam_client::calibrate_clock(&mut clock);
+                                    match jam_client::create_room(&cfg, &ident, &room_name, &mut clock) {
+                                        Ok(room) => {
+                                            room_code = Some(room.room_code.clone());
+                                            is_playing = room.state.playback.is_playing;
+                                            last_heartbeat = Instant::now();
+                                            seen_reactions.clear();
+                                            first_room_snapshot = true;
+                                            emit_room(
+                                                &room,
+                                                &ident,
+                                                &clock,
+                                                &mut seen_reactions,
+                                                &mut first_room_snapshot,
+                                                &events,
+                                            );
+                                            identity = Some(ident);
+                                        }
+                                        Err(e) => {
+                                            let _ = events.send(Event::JamNotice(e));
+                                        }
+                                    }
+                                }
+                                Err(e) => {
+                                    let _ = events.send(Event::JamNotice(e));
+                                }
+                            }
+                            let _ = events.send(Event::JamBusy(false));
+                        }
+                        JamCmd::JoinRoom {
+                            identity: opt_id,
+                            refresh_sora,
+                            room_code: code,
+                            nickname,
+                        } => {
+                            let _ = events.send(Event::JamBusy(true));
+                            match jam_resolve_identity(
+                                &cfg,
+                                &data_dir,
+                                opt_id,
+                                refresh_sora,
+                                &nickname,
+                                &events,
+                            ) {
+                                Ok(ident) => {
+                                    let _ = jam_client::calibrate_clock(&mut clock);
+                                    match jam_client::join_room(&cfg, &ident, &code, &mut clock) {
+                                        Ok(room) => {
+                                            room_code = Some(room.room_code.clone());
+                                            is_playing = room.state.playback.is_playing;
+                                            last_heartbeat = Instant::now();
+                                            seen_reactions.clear();
+                                            first_room_snapshot = true;
+                                            emit_room(
+                                                &room,
+                                                &ident,
+                                                &clock,
+                                                &mut seen_reactions,
+                                                &mut first_room_snapshot,
+                                                &events,
+                                            );
+                                            identity = Some(ident);
+                                        }
+                                        Err(e) => {
+                                            let _ = events.send(Event::JamNotice(e));
+                                        }
+                                    }
+                                }
+                                Err(e) => {
+                                    let _ = events.send(Event::JamNotice(e));
+                                }
+                            }
+                            let _ = events.send(Event::JamBusy(false));
+                        }
+                        JamCmd::LeaveRoom => {
+                            if let (Some(ident), Some(code)) = (identity.as_ref(), room_code.as_deref()) {
+                                let _ = jam_client::leave_room(&cfg, ident, code);
+                            }
+                            leave_local(&mut room_code, &mut is_playing, &mut seen_reactions, &mut first_room_snapshot);
+                            let _ = events.send(Event::JamLeft);
+                        }
+                        JamCmd::SendReaction(emoji) => {
+                            if let (Some(ident), Some(code)) = (identity.as_ref(), room_code.as_deref()) {
+                                match jam_client::send_reaction(&cfg, ident, code, &emoji, &mut clock) {
+                                    Ok(room) => emit_room(
+                                        &room,
+                                        ident,
+                                        &clock,
+                                        &mut seen_reactions,
+                                        &mut first_room_snapshot,
+                                        &events,
+                                    ),
+                                    Err(e) => {
+                                        let _ = events.send(Event::JamNotice(e));
+                                    }
+                                }
+                            }
+                        }
+                        JamCmd::AdjustLyricOffset(delta_ms) => {
+                            if let (Some(ident), Some(code)) = (identity.as_ref(), room_code.as_deref())
+                                && let Ok(mut room) =
+                                    jam_client::fetch_room_state(&cfg, &ident.id_token, code, &mut clock)
+                            {
+                                let allowed = room.host_uid == ident.uid
+                                    || room
+                                        .members
+                                        .iter()
+                                        .find(|m| m.uid == ident.uid)
+                                        .is_some_and(|m| {
+                                            room.state.permissions_for_member(m).can_control_playback
+                                        });
+                                if allowed {
+                                    room.state.playback.lyric_offset_ms = room
+                                        .state
+                                        .playback
+                                        .lyric_offset_ms
+                                        .saturating_add(delta_ms)
+                                        .clamp(-2000, 2000);
+                                    let now_srv = clock.server_now_ms(jam_client::local_now_ms()).max(0);
+                                    if let Ok(rev) = jam_client::update_room_state(
+                                        &cfg,
+                                        &ident.id_token,
+                                        code,
+                                        room.revision,
+                                        now_srv,
+                                        &room.state,
+                                    ) {
+                                        room.revision = rev;
+                                        emit_room(
+                                            &room,
+                                            ident,
+                                            &clock,
+                                            &mut seen_reactions,
+                                            &mut first_room_snapshot,
+                                            &events,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        JamCmd::AddCurrentTrack(track) => {
+                            if let (Some(ident), Some(code)) = (identity.as_ref(), room_code.as_deref()) {
+                                let _ = events.send(Event::JamBusy(true));
+                                match jam_client::fetch_room_state(&cfg, &ident.id_token, code, &mut clock) {
+                                    Ok(mut room) => {
+                                        let Some(member) = room.members.iter().find(|m| m.uid == ident.uid) else {
+                                            let _ = events.send(Event::JamNotice("Bạn chưa tham gia phòng.".into()));
+                                            let _ = events.send(Event::JamBusy(false));
+                                            continue;
+                                        };
+                                        let role = room.state.role_for_member(member);
+                                        if room.host_uid != ident.uid && !role.permissions.can_add_queue {
+                                            let _ = events.send(Event::JamNotice("Bạn không có quyền thêm bài vào hàng đợi.".into()));
+                                        } else {
+                                            let now_srv = clock.server_now_ms(jam_client::local_now_ms()).max(0);
+                                            let item = jam::JamQueueItem {
+                                                queue_id: jam::make_queue_id(&track.id),
+                                                track: jam::JamTrack::from(&track),
+                                                added_by_uid: ident.uid.clone(),
+                                                added_by_name: ident.display_name.clone(),
+                                                added_by_role_name: role.name,
+                                                added_by_role_color: role.color,
+                                                added_at_ms: now_srv,
+                                            };
+                                            match room.state.push_queue_item(item).and_then(|()| {
+                                                jam_client::update_room_state(
+                                                    &cfg,
+                                                    &ident.id_token,
+                                                    code,
+                                                    room.revision,
+                                                    now_srv,
+                                                    &room.state,
+                                                )
+                                            }) {
+                                                Ok(rev) => {
+                                                    room.revision = rev;
+                                                    emit_room(
+                                                        &room,
+                                                        ident,
+                                                        &clock,
+                                                        &mut seen_reactions,
+                                                        &mut first_room_snapshot,
+                                                        &events,
+                                                    );
+                                                }
+                                                Err(e) => {
+                                                    let _ = events.send(Event::JamNotice(e));
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Err(e) => {
+                                        let _ = events.send(Event::JamNotice(e));
+                                    }
+                                }
+                                let _ = events.send(Event::JamBusy(false));
+                            }
+                        }
+                        JamCmd::PlayQueueItem(queue_id) => {
+                            if let (Some(ident), Some(code)) = (identity.as_ref(), room_code.as_deref()) {
+                                let _ = events.send(Event::JamBusy(true));
+                                if let Ok(mut room) =
+                                    jam_client::fetch_room_state(&cfg, &ident.id_token, code, &mut clock)
+                                {
+                                    let allowed = room.host_uid == ident.uid
+                                        || room
+                                            .members
+                                            .iter()
+                                            .find(|m| m.uid == ident.uid)
+                                            .is_some_and(|m| {
+                                                room.state.permissions_for_member(m).can_control_playback
+                                            });
+                                    if !allowed {
+                                        let _ = events.send(Event::JamNotice("Bạn không có quyền điều khiển phát nhạc.".into()));
+                                    } else if let Some(pos) =
+                                        room.state.queue.iter().position(|q| q.queue_id == queue_id)
+                                    {
+                                        let item = room.state.queue.remove(pos);
+                                        let now_srv = clock.server_now_ms(jam_client::local_now_ms()).max(0);
+                                        room.state.playback.track = Some(item.track);
+                                        room.state.playback.is_playing = true;
+                                        room.state.playback.anchor_position_ms = 0;
+                                        room.state.playback.anchor_server_ms = now_srv;
+                                        room.state.playback.playback_rate = 1.0;
+                                        if let Ok(rev) = jam_client::update_room_state(
+                                            &cfg,
+                                            &ident.id_token,
+                                            code,
+                                            room.revision,
+                                            now_srv,
+                                            &room.state,
+                                        ) {
+                                            room.revision = rev;
+                                            is_playing = true;
+                                            emit_room(
+                                                &room,
+                                                ident,
+                                                &clock,
+                                                &mut seen_reactions,
+                                                &mut first_room_snapshot,
+                                                &events,
+                                            );
+                                        }
+                                    }
+                                }
+                                let _ = events.send(Event::JamBusy(false));
+                            }
+                        }
+                        JamCmd::RemoveQueueItem(queue_id) => {
+                            if let (Some(ident), Some(code)) = (identity.as_ref(), room_code.as_deref())
+                                && let Ok(mut room) =
+                                    jam_client::fetch_room_state(&cfg, &ident.id_token, code, &mut clock)
+                            {
+                                let allowed = room.host_uid == ident.uid
+                                    || room
+                                        .members
+                                        .iter()
+                                        .find(|m| m.uid == ident.uid)
+                                        .is_some_and(|m| {
+                                            room.state.permissions_for_member(m).can_edit_queue
+                                        });
+                                if allowed && room.state.remove_queue_item(&queue_id) {
+                                    let now_srv = clock.server_now_ms(jam_client::local_now_ms()).max(0);
+                                    if let Ok(rev) = jam_client::update_room_state(
+                                        &cfg,
+                                        &ident.id_token,
+                                        code,
+                                        room.revision,
+                                        now_srv,
+                                        &room.state,
+                                    ) {
+                                        room.revision = rev;
+                                        emit_room(
+                                            &room,
+                                            ident,
+                                            &clock,
+                                            &mut seen_reactions,
+                                            &mut first_room_snapshot,
+                                            &events,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        JamCmd::CycleMemberRole(target_uid) => {
+                            if let (Some(ident), Some(code)) = (identity.as_ref(), room_code.as_deref()) {
+                                let _ = events.send(Event::JamBusy(true));
+                                match jam_client::fetch_room_state(&cfg, &ident.id_token, code, &mut clock) {
+                                    Ok(room) => {
+                                        let assignable: Vec<String> = room
+                                            .state
+                                            .roles
+                                            .iter()
+                                            .filter(|r| r.id != "host")
+                                            .map(|r| r.id.clone())
+                                            .collect();
+                                        if assignable.len() < 2 {
+                                            let _ = events.send(Event::JamNotice(
+                                                "Hãy tạo thêm role trong tab Role trước khi gán!".into(),
+                                            ));
+                                        } else if let Some(mem) =
+                                            room.members.iter().find(|m| m.uid == target_uid)
+                                        {
+                                            let cur_idx = assignable
+                                                .iter()
+                                                .position(|id| id == &mem.role_id)
+                                                .unwrap_or(0);
+                                            let next_role_id = &assignable[(cur_idx + 1) % assignable.len()];
+                                            match jam_client::assign_member_role(
+                                                &cfg,
+                                                ident,
+                                                code,
+                                                &target_uid,
+                                                next_role_id,
+                                                &mut clock,
+                                            ) {
+                                                Ok(updated) => emit_room(
+                                                    &updated,
+                                                    ident,
+                                                    &clock,
+                                                    &mut seen_reactions,
+                                                    &mut first_room_snapshot,
+                                                    &events,
+                                                ),
+                                                Err(e) => {
+                                                    let _ = events.send(Event::JamNotice(e));
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Err(e) => {
+                                        let _ = events.send(Event::JamNotice(e));
+                                    }
+                                }
+                                let _ = events.send(Event::JamBusy(false));
+                            }
+                        }
+                        JamCmd::KickMember(target_uid) => {
+                            if let (Some(ident), Some(code)) = (identity.as_ref(), room_code.as_deref()) {
+                                let _ = events.send(Event::JamBusy(true));
+                                match jam_client::kick_member(
+                                    &cfg,
+                                    ident,
+                                    code,
+                                    &target_uid,
+                                    &mut clock,
+                                ) {
+                                    Ok(room) => emit_room(
+                                        &room,
+                                        ident,
+                                        &clock,
+                                        &mut seen_reactions,
+                                        &mut first_room_snapshot,
+                                        &events,
+                                    ),
+                                    Err(e) => {
+                                        let _ = events.send(Event::JamNotice(e));
+                                    }
+                                }
+                                let _ = events.send(Event::JamBusy(false));
+                            }
+                        }
+                        JamCmd::SaveRole {
+                            role_id,
+                            name,
+                            color,
+                            perms,
+                        } => {
+                            if let (Some(ident), Some(code)) = (identity.as_ref(), room_code.as_deref()) {
+                                let _ = events.send(Event::JamBusy(true));
+                                let res = if role_id.trim().is_empty() {
+                                    jam_client::create_role(
+                                        &cfg,
+                                        ident,
+                                        code,
+                                        &name,
+                                        &color,
+                                        perms,
+                                        &mut clock,
+                                    )
+                                } else {
+                                    jam_client::update_role(
+                                        &cfg,
+                                        ident,
+                                        code,
+                                        &role_id,
+                                        Some(&name),
+                                        Some(&color),
+                                        Some(perms),
+                                        &mut clock,
+                                    )
+                                };
+                                match res {
+                                    Ok((room, _)) => emit_room(
+                                        &room,
+                                        ident,
+                                        &clock,
+                                        &mut seen_reactions,
+                                        &mut first_room_snapshot,
+                                        &events,
+                                    ),
+                                    Err(e) => {
+                                        let _ = events.send(Event::JamNotice(e));
+                                    }
+                                }
+                                let _ = events.send(Event::JamBusy(false));
+                            }
+                        }
+                        JamCmd::DeleteRole(role_id) => {
+                            if let (Some(ident), Some(code)) = (identity.as_ref(), room_code.as_deref()) {
+                                let _ = events.send(Event::JamBusy(true));
+                                match jam_client::delete_role(&cfg, ident, code, &role_id, &mut clock) {
+                                    Ok(room) => emit_room(
+                                        &room,
+                                        ident,
+                                        &clock,
+                                        &mut seen_reactions,
+                                        &mut first_room_snapshot,
+                                        &events,
+                                    ),
+                                    Err(e) => {
+                                        let _ = events.send(Event::JamNotice(e));
+                                    }
+                                }
+                                let _ = events.send(Event::JamBusy(false));
+                            }
+                        }
+                        JamCmd::UpdatePlayback {
+                            track,
+                            is_playing: next_playing,
+                            position_ms,
+                        } => {
+                            if let (Some(ident), Some(code)) = (identity.as_ref(), room_code.as_deref())
+                                && let Ok(mut room) =
+                                    jam_client::fetch_room_state(&cfg, &ident.id_token, code, &mut clock)
+                            {
+                                let allowed = room.host_uid == ident.uid
+                                    || room
+                                        .members
+                                        .iter()
+                                        .find(|m| m.uid == ident.uid)
+                                        .is_some_and(|m| {
+                                            room.state.permissions_for_member(m).can_control_playback
+                                        });
+                                if allowed {
+                                    let now_srv = clock.server_now_ms(jam_client::local_now_ms()).max(0);
+                                    if let Some(t) = track {
+                                        room.state.playback.track = Some(jam::JamTrack::from(&t));
+                                    }
+                                    room.state.playback.is_playing = next_playing;
+                                    room.state.playback.anchor_position_ms = position_ms;
+                                    room.state.playback.anchor_server_ms = now_srv;
+                                    room.state.playback.playback_rate = 1.0;
+                                    if let Ok(rev) = jam_client::update_room_state(
+                                        &cfg,
+                                        &ident.id_token,
+                                        code,
+                                        room.revision,
+                                        now_srv,
+                                        &room.state,
+                                    ) {
+                                        room.revision = rev;
+                                        is_playing = next_playing;
+                                        emit_room(
+                                            &room,
+                                            ident,
+                                            &clock,
+                                            &mut seen_reactions,
+                                            &mut first_room_snapshot,
+                                            &events,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
+
+                // Periodic adaptive poll when inside an active room
+                if let (Some(ident), Some(code)) = (identity.as_ref(), room_code.clone()) {
+                    if clock.needs_resync(jam_client::local_now_ms()) {
+                        let _ = jam_client::calibrate_clock(&mut clock);
+                    }
+                    if last_heartbeat.elapsed() >= Duration::from_secs(20) {
+                        let now_srv = clock.server_now_ms(jam_client::local_now_ms()).max(0);
+                        let _ = jam_client::heartbeat_member(&cfg, ident, &code, now_srv);
+                        last_heartbeat = Instant::now();
+                    }
+                    match jam_client::fetch_room_state(&cfg, &ident.id_token, &code, &mut clock) {
+                        Ok(room) => {
+                            if room.state.is_kicked(&ident.uid) {
+                                leave_local(
+                                    &mut room_code,
+                                    &mut is_playing,
+                                    &mut seen_reactions,
+                                    &mut first_room_snapshot,
+                                );
+                                let _ = events.send(Event::JamKicked(
+                                    "Bạn đã bị mời khỏi phòng Sora Jam.".into(),
+                                ));
+                            } else {
+                                is_playing = room.state.playback.is_playing;
+                                emit_room(
+                                    &room,
+                                    ident,
+                                    &clock,
+                                    &mut seen_reactions,
+                                    &mut first_room_snapshot,
+                                    &events,
+                                );
+                            }
+                        }
+                        Err(err) => {
+                            if err.contains("đã đóng") || err.contains("không tồn tại") {
+                                leave_local(
+                                    &mut room_code,
+                                    &mut is_playing,
+                                    &mut seen_reactions,
+                                    &mut first_room_snapshot,
+                                );
+                                let _ = events.send(Event::JamKicked(err));
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    tx
+}
+
+fn apply_jam_room_sync(
+    ui: &SoraWindow,
+    state: &mut State,
+    downloads: &Downloads,
+    controls: &mpsc::Sender<Command>,
+    events: &mpsc::Sender<Event>,
+) {
+    let Some(room) = state.jam_room.clone() else {
+        return;
+    };
+    let pb = &room.state.playback;
+    let prev_offset = state.jam_lyric_offset_ms;
+    state.jam_lyric_offset_ms = pb.lyric_offset_ms;
+    if prev_offset != pb.lyric_offset_ms {
+        let idx = compute_active_lyric_idx(state, state.last_elapsed_ms);
+        if ui.get_active_lyric() != idx {
+            ui.set_active_lyric(idx);
+        }
+    }
+
+    let Some(jam_track) = &pb.track else {
+        return;
+    };
+    if jam_track.id.trim().is_empty() {
+        return;
+    }
+
+    let target_ms = jam::compute_target_ms(pb, jam_client::local_now_ms(), state.jam_clock_offset_ms);
+    let track_changed = state.jam_applied_track_id != jam_track.id;
+
+    state.jam_suppress_broadcast = true;
+    if track_changed {
+        let mut track = Track::from(jam_track);
+        if let Some(cached_lyrics) = state.jam_prebuffered_lyrics.remove(&track.id) {
+            track.lyrics = Some(cached_lyrics);
+        }
+        state.jam_applied_track_id = track.id.clone();
+        state.jam_applied_is_playing = pb.is_playing;
+        state.jam_last_drift_seek_at = Some(Instant::now());
+        state.jam_last_speed_factor = 1.0;
+        state.queue.replace(vec![track], 0);
+        if pb.is_playing {
+            play_from(
+                ui,
+                state,
+                downloads,
+                controls,
+                events,
+                target_ms.min(u32::MAX as u64) as u32,
+                false,
+                false,
+            );
+        } else {
+            render_track(ui, state);
+            ui.set_elapsed(target_ms as f32);
+            let _ = controls.send(Command::Pause);
+        }
+        state.jam_suppress_broadcast = false;
+        return;
+    }
+
+    if state.jam_applied_is_playing != pb.is_playing {
+        state.jam_applied_is_playing = pb.is_playing;
+        if pb.is_playing {
+            if !state.loaded {
+                play_from(
+                    ui,
+                    state,
+                    downloads,
+                    controls,
+                    events,
+                    target_ms.min(u32::MAX as u64) as u32,
+                    false,
+                    false,
+                );
+            } else if !state.playing_active {
+                let _ = controls.send(Command::Toggle);
+            }
+        } else if state.loaded && state.playing_active {
+            let _ = controls.send(Command::Pause);
+        }
+        state.jam_suppress_broadcast = false;
+        return;
+    }
+
+    // 3-tier drift correction while both sides are playing
+    let settle_ok = state
+        .jam_last_drift_seek_at
+        .is_none_or(|t| t.elapsed() >= Duration::from_secs(2));
+    if pb.is_playing && state.loaded && !state.opening && state.playing_active && settle_ok {
+        let base_speed = f32::from(state.settings.speed) / 100.0;
+        match jam::compute_drift_action(target_ms, u64::from(state.last_elapsed_ms)) {
+            jam::DriftAction::None => {
+                if (state.jam_last_speed_factor - 1.0).abs() > 0.001 {
+                    state.jam_last_speed_factor = 1.0;
+                    let _ = controls.send(Command::SetSpeed(base_speed));
+                }
+            }
+            jam::DriftAction::NudgeSpeed(factor) => {
+                let factor_f32 = factor as f32;
+                if (state.jam_last_speed_factor - factor_f32).abs() > 0.001 {
+                    state.jam_last_speed_factor = factor_f32;
+                    let _ = controls.send(Command::SetSpeed((base_speed * factor_f32).clamp(0.5, 2.0)));
+                }
+            }
+            jam::DriftAction::Seek(seek_ms) => {
+                let seek_u32 = seek_ms.min(u32::MAX as u64) as u32;
+                state.last_elapsed_ms = seek_u32;
+                state.pending_seek_ms = seek_u32;
+                state.jam_last_drift_seek_at = Some(Instant::now());
+                state.jam_last_speed_factor = 1.0;
+                let _ = controls.send(Command::SetSpeed(base_speed));
+                let _ = controls.send(Command::Seek(seek_u32));
+            }
+        }
+    }
+    state.jam_suppress_broadcast = false;
 }
 
 fn save_library(ui: &SoraWindow, state: &mut State) {
@@ -1785,6 +3028,12 @@ fn render_track(ui: &SoraWindow, state: &State) {
     ui.set_playing_playlist_eligible(track.is_some());
     ui.set_playing_liked(track.is_some_and(|t| state.library.is_liked(&t.id)));
     render_lyrics(ui, track.and_then(|track| track.lyrics.as_ref()));
+    if state.jam_room.is_some() {
+        let idx = compute_active_lyric_idx(state, ui.get_elapsed().max(0.0) as u32);
+        if ui.get_active_lyric() != idx {
+            ui.set_active_lyric(idx);
+        }
+    }
     render_translation(ui, state);
     render_current_download(ui, state);
 }
@@ -2058,6 +3307,8 @@ fn play_from(
     state.opening_since = Some(Instant::now());
     state.playback_generation += 1;
     state.search_radio_generation = None;
+    state.stream_freshness.mark_stream_resolved();
+    state.stream_freshness.record_pause_state(false);
     ui.set_elapsed(resume_ms as f32);
     if resume_ms == 0 {
         ui.set_duration(0.0);
@@ -2383,6 +3634,8 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let home_cache_path = data_directory.join("home_cache.json");
     let cached_home = load_home_cache(&home_cache_path);
     let lyric_search_rows = Rc::new(VecModel::default());
+    let jam_reactions_model = Rc::new(VecModel::default());
+    let jam_reaction_timer = Rc::new(Timer::default());
 
     let anime_items: Vec<AnimeThemeItem> = ANIME_PRESETS
         .iter()
@@ -2427,6 +3680,9 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         home_cache_path,
         anime_rows,
         last_synced_page: -1,
+        jam_reactions_model: jam_reactions_model.clone(),
+        jam_last_speed_factor: 1.0,
+        taste_draft_explore: 35,
         ..State::default()
     };
     if let Some((cached_songs, cached_featured)) = cached_home {
@@ -2463,16 +3719,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         ui.on_sync_active_lyric(move || {
             let Some(ui) = weak.upgrade() else { return };
             let state = state.borrow();
-            let idx = state
-                .queue
-                .current()
-                .and_then(|track| track.lyrics.as_ref())
-                .filter(|l| !l.synced.is_empty())
-                .map_or(-1, |lyrics| {
-                    lyrics
-                        .active_line(f64::from(state.last_elapsed_ms) / 1000.0)
-                        .unwrap_or(0) as i32
-                });
+            let idx = compute_active_lyric_idx(&state, state.last_elapsed_ms);
             if ui.get_active_lyric() != idx {
                 ui.set_active_lyric(idx);
             }
@@ -2489,6 +3736,9 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         ui.set_import_available(cfg!(any(target_os = "android", target_os = "ios")));
         ui.set_queue_rows(ModelRc::from(state.queue_rows.clone()));
         ui.set_lyric_search_results(ModelRc::from(lyric_search_rows.clone()));
+        ui.set_jam_floating_reactions(ModelRc::from(jam_reactions_model.clone()));
+        sync_taste_ui(&ui, &mut state);
+        render_jam_ui(&ui, &state);
         update_audio_cache_ui(&ui);
         ui.set_library_tracks(ModelRc::from(state.library_rows.clone()));
         ui.set_library_collections(ModelRc::from(state.collection_rows.clone()));
@@ -2504,11 +3754,11 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             apply_anime_wallpaper(&ui, &mut state, &saved_anime);
             state.sora_suppress_dirty = false;
         }
-        // Preload initial artwork covers (including restored queue track for instant Mini-Player art)
+        // Fast cold-start: preload only top 6 Quick-Pick covers + active track art for Mini-Player
         let mut urls: Vec<_> = state
             .home()
             .iter()
-            .take(8)
+            .take(6)
             .map(|s| s.track.thumbnail.clone())
             .collect();
         if let Some(current_thumb) = state
@@ -2892,20 +4142,402 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             ui.set_artwork(slint::Image::default());
             apply_now_backdrop(&ui, &state);
             ui.set_cover_count(0);
+            refresh_storage_ui(&ui, &state);
             render_downloads(&ui, &mut state);
             refresh_catalog(&ui, &state);
             ui.set_status("Đã xóa cache ảnh bìa".into());
         });
     }
     {
-        let weak = ui.as_weak();
+        let (state, weak) = (state.clone(), ui.as_weak());
         ui.on_clear_audio_cache(move || {
             stream_proxy::clear_audio_cache();
             player::clear_standby_stream();
             if let Some(ui) = weak.upgrade() {
                 update_audio_cache_ui(&ui);
+                refresh_storage_ui(&ui, &state.borrow());
                 ui.set_status("Đã xóa cache âm thanh offline".into());
             }
+        });
+    }
+    {
+        let (state, weak) = (state.clone(), ui.as_weak());
+        ui.on_refresh_storage(move || {
+            if let Some(ui) = weak.upgrade() {
+                refresh_storage_ui(&ui, &state.borrow());
+            }
+        });
+    }
+    {
+        let (state, weak) = (state.clone(), ui.as_weak());
+        ui.on_trim_cache(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let st = state.borrow();
+            let before = cover_cache::storage_breakdown(&st.data_dir);
+            let freed_covers = cover_cache::trim_cover_cache_to_ceiling(&st.data_dir, before.ceiling_bytes);
+            stream_proxy::clear_audio_cache();
+            player::clear_standby_stream();
+            let after = cover_cache::storage_breakdown(&st.data_dir);
+            let freed_total = freed_covers.saturating_add(before.audio_cache_bytes.saturating_sub(after.audio_cache_bytes));
+            update_audio_cache_ui(&ui);
+            refresh_storage_ui(&ui, &st);
+            ui.set_status(
+                format!(
+                    "Đã dọn {} MB cache (giữ nguyên bài đã tải offline)",
+                    fmt_mb(freed_total).trim_end_matches(" MB")
+                )
+                .into(),
+            );
+        });
+    }
+    // Sora Jam callbacks
+    {
+        let (state, weak) = (state.clone(), ui.as_weak());
+        ui.on_jam_open(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            render_jam_ui(&ui, &state.borrow());
+        });
+    }
+    {
+        let (state, events, weak) = (state.clone(), events.clone(), ui.as_weak());
+        ui.on_jam_create_room(move |room_name, nick| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut st = state.borrow_mut();
+            if st.settings.offline {
+                ui.set_jam_notice("Đang bật Offline — hãy tắt Offline để tạo phòng Jam.".into());
+                return;
+            }
+            ui.set_jam_notice("".into());
+            let (identity, refresh_sora) = jam_identity_inputs(&st);
+            let tx = ensure_jam_worker(&mut st, &events);
+            let _ = tx.send(JamCmd::CreateRoom {
+                identity,
+                refresh_sora,
+                room_name: room_name.trim().to_owned(),
+                nickname: nick.trim().to_owned(),
+            });
+        });
+    }
+    {
+        let (state, events, weak) = (state.clone(), events.clone(), ui.as_weak());
+        ui.on_jam_join_room(move |code, nick| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut st = state.borrow_mut();
+            if st.settings.offline {
+                ui.set_jam_notice("Đang bật Offline — hãy tắt Offline để vào phòng Jam.".into());
+                return;
+            }
+            ui.set_jam_notice("".into());
+            let normalized = jam::normalize_room_code(code.as_str());
+            if !jam::is_valid_room_code(&normalized) {
+                ui.set_jam_notice("Mã phòng phải gồm 6 ký tự (không chứa 0/O/1/I).".into());
+                return;
+            }
+            let (identity, refresh_sora) = jam_identity_inputs(&st);
+            let tx = ensure_jam_worker(&mut st, &events);
+            let _ = tx.send(JamCmd::JoinRoom {
+                identity,
+                refresh_sora,
+                room_code: normalized,
+                nickname: nick.trim().to_owned(),
+            });
+        });
+    }
+    {
+        let state = state.clone();
+        ui.on_jam_leave_room(move || {
+            let st = state.borrow();
+            if let Some(tx) = &st.jam_tx {
+                let _ = tx.send(JamCmd::LeaveRoom);
+            }
+        });
+    }
+    {
+        let (state, weak) = (state.clone(), ui.as_weak());
+        ui.on_jam_copy_code(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if let Some(room) = &state.borrow().jam_room {
+                let code = room.room_code.clone();
+                ui.set_status(format!("Mã phòng Jam: {code} — chia sẻ để nghe chung!").into());
+            }
+        });
+    }
+    {
+        let (state, rx_timer, weak) = (state.clone(), jam_reaction_timer.clone(), ui.as_weak());
+        ui.on_jam_send_reaction(move |emoji| {
+            let emoji_str = emoji.to_string();
+            let (tx, preview) = {
+                let st = state.borrow();
+                let color = st
+                    .jam_room
+                    .as_ref()
+                    .and_then(|r| {
+                        r.members
+                            .iter()
+                            .find(|m| m.uid == st.jam_self_uid)
+                            .map(|m| r.state.role_for_member(m).color)
+                    })
+                    .unwrap_or_else(|| "#38BDF8".into());
+                let name = if st.jam_identity_label.is_empty() {
+                    "Bạn".to_owned()
+                } else {
+                    st.jam_identity_label.clone()
+                };
+                (
+                    st.jam_tx.clone(),
+                    jam::JamReaction {
+                        id: jam::make_reaction_id(&st.jam_self_uid),
+                        emoji: emoji_str.clone(),
+                        sender_uid: st.jam_self_uid.clone(),
+                        sender_name: name,
+                        role_color: color,
+                        sent_at_ms: jam_client::local_now_ms(),
+                    },
+                )
+            };
+            push_floating_reactions(
+                &mut state.borrow_mut(),
+                vec![preview],
+                &rx_timer,
+                state.clone(),
+            );
+            if let Some(tx) = tx {
+                let _ = tx.send(JamCmd::SendReaction(emoji_str));
+            }
+            let _ = weak;
+        });
+    }
+    {
+        let state = state.clone();
+        ui.on_jam_adjust_lyric_offset(move |delta| {
+            let st = state.borrow();
+            if let Some(tx) = &st.jam_tx {
+                let _ = tx.send(JamCmd::AdjustLyricOffset(delta));
+            }
+        });
+    }
+    {
+        let (state, weak) = (state.clone(), ui.as_weak());
+        ui.on_jam_add_current(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let st = state.borrow();
+            let Some(track) = st.queue.current().cloned() else {
+                ui.set_jam_notice("Chưa có bài hát nào đang phát.".into());
+                return;
+            };
+            if let Some(tx) = &st.jam_tx {
+                let _ = tx.send(JamCmd::AddCurrentTrack(track));
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        ui.on_jam_play_queue(move |qid| {
+            let st = state.borrow();
+            if let Some(tx) = &st.jam_tx {
+                let _ = tx.send(JamCmd::PlayQueueItem(qid.into()));
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        ui.on_jam_remove_queue(move |qid| {
+            let st = state.borrow();
+            if let Some(tx) = &st.jam_tx {
+                let _ = tx.send(JamCmd::RemoveQueueItem(qid.into()));
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        ui.on_jam_cycle_member_role(move |uid| {
+            let st = state.borrow();
+            if let Some(tx) = &st.jam_tx {
+                let _ = tx.send(JamCmd::CycleMemberRole(uid.into()));
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        ui.on_jam_kick_member(move |uid| {
+            let st = state.borrow();
+            if let Some(tx) = &st.jam_tx {
+                let _ = tx.send(JamCmd::KickMember(uid.into()));
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        ui.on_jam_save_role(move |rid, name, color, p_play, p_add, p_edit, p_manage| {
+            let st = state.borrow();
+            if let Some(tx) = &st.jam_tx {
+                let _ = tx.send(JamCmd::SaveRole {
+                    role_id: rid.into(),
+                    name: name.into(),
+                    color: color.into(),
+                    perms: jam::JamPermissions {
+                        can_control_playback: p_play,
+                        can_add_queue: p_add,
+                        can_edit_queue: p_edit,
+                        can_manage_members: p_manage,
+                    },
+                });
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        ui.on_jam_delete_role(move |rid| {
+            let st = state.borrow();
+            if let Some(tx) = &st.jam_tx {
+                let _ = tx.send(JamCmd::DeleteRole(rid.into()));
+            }
+        });
+    }
+    // Mood Flow & Taste Picker callbacks
+    {
+        let (state, weak) = (state.clone(), ui.as_weak());
+        ui.on_open_taste_picker(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            sync_taste_ui(&ui, &mut state.borrow_mut());
+            ui.set_taste_picker_open(true);
+        });
+    }
+    {
+        let (state, weak) = (state.clone(), ui.as_weak());
+        ui.on_toggle_taste_genre(move |idx| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut st = state.borrow_mut();
+            let i = idx as usize;
+            if i < 9 {
+                st.taste_draft_genres[i] = !st.taste_draft_genres[i];
+                ui.set_taste_genres(ModelRc::new(VecModel::from(st.taste_draft_genres.to_vec())));
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        ui.on_set_taste_explore(move |val| {
+            state.borrow_mut().taste_draft_explore = val.round().clamp(0.0, 100.0) as u8;
+        });
+    }
+    {
+        let (state, weak) = (state.clone(), ui.as_weak());
+        ui.on_save_taste_profile(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut st = state.borrow_mut();
+            let selected: Vec<String> = mood_flow::ALL_GENRES
+                .iter()
+                .enumerate()
+                .filter(|(idx, _)| *idx < 9 && st.taste_draft_genres[*idx])
+                .map(|(_, g)| g.as_str().to_owned())
+                .collect();
+            st.settings.taste_genres = mood_flow::sanitize_genre_ids(&selected);
+            st.settings.taste_explore = st.taste_draft_explore.min(100);
+            sync_taste_ui(&ui, &mut st);
+            save_settings(&ui, &mut st);
+            ui.set_status("Đã lưu gu nhạc cá nhân · Đồng bộ khi có mạng".into());
+        });
+    }
+    {
+        let (state, controls, events, weak) = (state.clone(), controls.clone(), events.clone(), ui.as_weak());
+        ui.on_start_mood_flow(move |mood_raw| {
+            let Some(ui) = weak.upgrade() else { return };
+            let Some(mood) = mood_flow::MoodId::parse(mood_raw.as_str()) else {
+                return;
+            };
+            let mut st = state.borrow_mut();
+            if !st.mood_loading_id.is_empty() {
+                return;
+            }
+            st.mood_loading_id = mood.as_str().to_owned();
+            ui.set_mood_loading_id(mood.as_str().into());
+            ui.set_status(format!("Đang trộn Mood Flow · {}…", mood.label()).into());
+
+            let auto_sleep = mood.auto_sleep_minutes();
+            if let Some(mins) = auto_sleep
+                && let Some(deadline) = SleepDeadline::from_minutes(mins, Instant::now())
+            {
+                st.sleep_request += 1;
+                st.sleep_at_end = false;
+                st.sleep_deadline = Some(deadline);
+                let _ = controls.send(Command::SetSleep(Some((st.sleep_request, deadline))));
+                render_sleep_timer(&ui, &st);
+            }
+
+            let profile = mood_flow::TasteProfile::from_settings(&st.settings);
+            let offline = st.settings.offline;
+            let liked = st.library.liked.clone();
+            let recent = st.queue.recent().to_vec();
+            let saved_artists = st.library.saved_artists.clone();
+            let sessions = st
+                .recorder
+                .as_ref()
+                .map(|r| r.snapshot_sessions())
+                .unwrap_or_default();
+            let mut fallback_tracks: Vec<Track> = st
+                .downloaded
+                .iter()
+                .map(|d| d.track.clone())
+                .collect();
+            if !offline {
+                for s in st.home() {
+                    fallback_tracks.push(s.track.clone());
+                }
+            }
+            let ev = events.clone();
+            std::thread::Builder::new()
+                .name("sora-mood-flow".into())
+                .spawn(move || {
+                    let mut history = History::default();
+                    history.replace_sessions(sessions);
+                    let mut combined_liked = liked;
+                    if combined_liked.is_empty() {
+                        combined_liked = fallback_tracks;
+                    }
+                    let plan = mood_flow::build_mood_plan(
+                        mood,
+                        &profile,
+                        &history,
+                        &combined_liked,
+                        &recent,
+                        &saved_artists,
+                        sora_mobile_core::listening::now(),
+                        mood_flow::DEFAULT_TARGET_SIZE,
+                    );
+                    let mut radio_tracks = Vec::new();
+                    let mut discovery_tracks = Vec::new();
+                    if !offline {
+                        for seed in plan.seeds.iter().take(2) {
+                            if youtube::valid_id(&seed.id)
+                                && let Ok(up_next) = youtube::radio_next(&seed.id, 12)
+                            {
+                                radio_tracks.extend(up_next);
+                            }
+                        }
+                        for q in plan.discovery_queries.iter().take(2) {
+                            if let Ok(found) =
+                                youtube::search(q, SearchScope::Music, &|| false, |_| {})
+                            {
+                                discovery_tracks.extend(found.into_iter().take(10).map(|s| s.track));
+                            }
+                        }
+                    }
+                    let tracks = mood_flow::interleave_mood_queue(
+                        &plan.familiar_ranked,
+                        &radio_tracks,
+                        &discovery_tracks,
+                        profile.explore_ratio,
+                        plan.target_size,
+                    );
+                    let _ = ev.send(Event::MoodFlowReady {
+                        mood_id: mood.as_str().to_owned(),
+                        mood_label: mood.label().to_owned(),
+                        tracks,
+                        auto_sleep_minutes: auto_sleep,
+                    });
+                })
+                .ok();
         });
     }
     {
@@ -4351,6 +5983,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             state.last_elapsed_ms = ms;
             state.pending_seek_ms = ms;
             let _ = controls.send(Command::Seek(ms));
+            maybe_broadcast_jam_playback(&state, state.playing_active, u64::from(ms));
         });
     }
 
@@ -4483,6 +6116,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let weak = ui.as_weak();
     let event_state = state.clone();
     let bg_events = events.clone();
+    let jam_rx_timer_loop = jam_reaction_timer.clone();
     timer.start(TimerMode::Repeated, Duration::from_millis(180), move || {
         let Some(ui) = weak.upgrade() else { return };
         if let Some(login) = ytm_auth::take_login_return() {
@@ -5039,6 +6673,12 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                                         &ui,
                                         state.queue.current().and_then(|t| t.lyrics.as_ref()),
                                     );
+                                    if state.jam_room.is_some() {
+                                        let idx = compute_active_lyric_idx(&state, ui.get_elapsed().max(0.0) as u32);
+                                        if ui.get_active_lyric() != idx {
+                                            ui.set_active_lyric(idx);
+                                        }
+                                    }
                                     state.translation_attempt = None;
                                     render_translation(&ui, &state);
                                     request_translation(&ui, &mut state, &bg_events);
@@ -5293,6 +6933,93 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
                 }
+                Event::JamBusy(busy) => {
+                    ui.set_jam_busy(busy);
+                }
+                Event::JamNotice(msg) => {
+                    ui.set_jam_notice(msg.into());
+                }
+                Event::JamSoraRefreshed(refreshed) => {
+                    store_sora_session(&ui, &mut state, Some(refreshed));
+                }
+                Event::JamRoomUpdated {
+                    room,
+                    self_uid,
+                    clock_offset_ms,
+                    rtt_ms,
+                    new_reactions,
+                    identity_label,
+                } => {
+                    state.jam_room = Some(room);
+                    state.jam_self_uid = self_uid;
+                    state.jam_clock_offset_ms = clock_offset_ms;
+                    state.jam_rtt_ms = rtt_ms;
+                    state.jam_identity_label = identity_label;
+                    render_jam_ui(&ui, &state);
+                    apply_jam_room_sync(&ui, &mut state, &downloads, &controls, &bg_events);
+                    if !new_reactions.is_empty() {
+                        push_floating_reactions(
+                            &mut state,
+                            new_reactions,
+                            &jam_rx_timer_loop,
+                            event_state.clone(),
+                        );
+                    }
+                }
+                Event::JamKicked(msg) => {
+                    state.jam_room = None;
+                    state.jam_applied_track_id.clear();
+                    state.jam_applied_is_playing = false;
+                    state.jam_lyric_offset_ms = 0;
+                    state.jam_prebuffered_id.clear();
+                    state.jam_last_speed_factor = 1.0;
+                    let _ = controls.send(Command::SetSpeed(f32::from(state.settings.speed) / 100.0));
+                    render_jam_ui(&ui, &state);
+                    ui.set_jam_notice(msg.clone().into());
+                    ui.set_status(msg.into());
+                }
+                Event::JamLeft => {
+                    state.jam_room = None;
+                    state.jam_applied_track_id.clear();
+                    state.jam_applied_is_playing = false;
+                    state.jam_lyric_offset_ms = 0;
+                    state.jam_prebuffered_id.clear();
+                    state.jam_last_speed_factor = 1.0;
+                    let _ = controls.send(Command::SetSpeed(f32::from(state.settings.speed) / 100.0));
+                    render_jam_ui(&ui, &state);
+                    ui.set_status("Đã rời phòng Sora Jam".into());
+                }
+                Event::JamNextLyricsReady(track_id, lyr) => {
+                    if state.jam_prebuffered_lyrics.len() >= 4 {
+                        state.jam_prebuffered_lyrics.clear();
+                    }
+                    state.jam_prebuffered_lyrics.insert(track_id, lyr);
+                }
+                Event::MoodFlowReady {
+                    mood_id,
+                    mood_label,
+                    tracks,
+                    auto_sleep_minutes,
+                } => {
+                    if state.mood_loading_id == mood_id {
+                        state.mood_loading_id.clear();
+                        ui.set_mood_loading_id("".into());
+                    }
+                    if tracks.is_empty() {
+                        ui.set_status("Chưa đủ bài phù hợp để tạo Mood Flow này.".into());
+                    } else {
+                        let count = tracks.len();
+                        state.queue.replace(tracks, 0);
+                        render_queue(&ui, &state);
+                        play(&ui, &mut state, &downloads, &controls, &bg_events);
+                        let notice = if let Some(mins) = auto_sleep_minutes {
+                            format!("Mood Flow · {mood_label} ({count} bài) · Hẹn giờ tắt {mins}p")
+                        } else {
+                            format!("Mood Flow · {mood_label} ({count} bài)")
+                        };
+                        ui.set_status(notice.into());
+                    }
+                }
                 Event::SoraAuthDone(generation, result, kind)
                     if generation == state.sora_generation =>
                 {
@@ -5471,11 +7198,9 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
-    // Standalone Account Check + Sora Cloud Boot Sync + Home Feed + Background Self-Update Check on boot
+    // Fast cold-start: defer initial Sora Cloud sync & update check by 2.5s so frame 1 is instant
+    let boot_defer_timer = Timer::default();
     if !state.borrow().settings.offline {
-        if state.borrow().sora_session.is_some() {
-            trigger_sora_sync(&ui, &mut state.borrow_mut(), &events);
-        }
         let is_ytm = ytm_auth::is_authenticated();
         let is_sora = state.borrow().sora_session.is_some();
         if is_ytm {
@@ -5515,21 +7240,36 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 })?;
         }
 
-        if state.borrow().settings.auto_check_updates {
-            let upd_ev = events.clone();
-            std::thread::Builder::new()
-                .name("sora-boot-update".into())
-                .spawn(move || {
-                    if let Ok(info) = app_updater::check_for_updates()
-                        && info.has_update
-                    {
-                        let _ = upd_ev.send(Event::UpdateChecked(Ok(info)));
-                    }
-                })?;
-        }
+        let weak_boot = ui.as_weak();
+        let state_boot = state.clone();
+        let events_boot = events.clone();
+        boot_defer_timer.start(TimerMode::SingleShot, Duration::from_millis(2500), move || {
+            let Some(ui) = weak_boot.upgrade() else { return };
+            let mut st = state_boot.borrow_mut();
+            if st.settings.offline {
+                return;
+            }
+            if st.sora_session.is_some() {
+                trigger_sora_sync(&ui, &mut st, &events_boot);
+            }
+            if st.settings.auto_check_updates {
+                let upd_ev = events_boot.clone();
+                let _ = std::thread::Builder::new()
+                    .name("sora-boot-update".into())
+                    .spawn(move || {
+                        if let Ok(info) = app_updater::check_for_updates()
+                            && info.has_update
+                        {
+                            let _ = upd_ev.send(Event::UpdateChecked(Ok(info)));
+                        }
+                    });
+            }
+        });
     }
 
     let result = ui.run();
+    drop(boot_defer_timer);
+    jam_reaction_timer.stop();
     UI_PLAYBACK_WAKE.with(|slot| {
         slot.borrow_mut().take();
     });
@@ -5559,6 +7299,14 @@ fn toggle_or_reopen(
         let resume = state.last_elapsed_ms;
         state.mid_song_retries = 0;
         play_from(ui, state, downloads, controls, events, resume, false, false);
+    } else if state.streaming
+        && !state.playing_active
+        && state.stream_freshness.needs_stream_refresh_on_resume(Instant::now())
+    {
+        let resume = state.last_elapsed_ms;
+        state.mid_song_retries = 0;
+        ui.set_status("Đang làm mới luồng phát…".into());
+        play_from(ui, state, downloads, controls, events, resume, true, false);
     } else {
         let _ = controls.send(Command::Toggle);
     }
@@ -5671,6 +7419,8 @@ fn drain_playback_state(
                 state.opening = false;
                 state.opening_since = None;
                 state.playing_active = playing;
+                state.stream_freshness.record_pause_state(!playing);
+                maybe_broadcast_jam_playback(state, playing, u64::from(state.last_elapsed_ms));
                 if just_opened {
                     mark_playback_started(ui, state);
                 } else {
@@ -5726,16 +7476,39 @@ fn drain_playback_state(
                     state.last_service_progress_ms = elapsed;
                     player::update_service_progress(elapsed.min(duration), duration);
                 }
-                let idx = state
-                    .queue
-                    .current()
-                    .and_then(|track| track.lyrics.as_ref())
-                    .filter(|l| !l.synced.is_empty())
-                    .map_or(-1, |lyrics| {
-                        lyrics
-                            .active_line(f64::from(elapsed) / 1000.0)
-                            .unwrap_or(0) as i32
-                    });
+                // Pre-buffer Jam queue[0] stream + lyrics 15s before current track ends
+                if let Some(room) = &state.jam_room
+                    && duration > 15_000
+                    && elapsed.saturating_add(15_000) >= duration
+                    && let Some(next_item) = room.state.queue.first()
+                    && !next_item.track.id.is_empty()
+                    && state.jam_prebuffered_id != next_item.track.id
+                {
+                    let next_track = Track::from(&next_item.track);
+                    let next_id = next_track.id.clone();
+                    state.jam_prebuffered_id = next_id.clone();
+                    if !state.settings.offline
+                        && downloads.audio_path(&next_id).is_none()
+                        && stream_resolver::valid_video_id(&next_id)
+                    {
+                        let ev_stream = events.clone();
+                        let next_id_ev = next_id.clone();
+                        stream_proxy::prefetch_next_track(next_id.clone(), move |proxy_url| {
+                            let _ = ev_stream.send(Event::NextStreamReady(next_id_ev, proxy_url, None));
+                        });
+                        let ev_lyr = events.clone();
+                        let _ = std::thread::Builder::new()
+                            .name("sora-jam-next-lyrics".into())
+                            .spawn(move || {
+                                if let Ok(lyr) = lyrics::lookup(None, &next_track)
+                                    && !lyr.is_empty()
+                                {
+                                    let _ = ev_lyr.send(Event::JamNextLyricsReady(next_id, lyr));
+                                }
+                            });
+                    }
+                }
+                let idx = compute_active_lyric_idx(state, elapsed);
                 if ui.get_active_lyric() != idx {
                     ui.set_active_lyric(idx);
                 }
@@ -5753,6 +7526,10 @@ fn drain_playback_state(
             Ok(Update::NeedsReopen { resume_ms }) => {
                 let resume = resume_ms.max(state.last_elapsed_ms);
                 state.mid_song_retries = 0;
+                state.stream_freshness.record_pause_state(false);
+                if state.streaming {
+                    ui.set_status("Đang làm mới luồng phát…".into());
+                }
                 play_from(ui, state, downloads, controls, events, resume, state.streaming, false);
             }
             Ok(Update::SleepElapsed { request, reopen })
@@ -5779,6 +7556,8 @@ fn drain_playback_state(
                 state.opening = false;
                 state.opening_since = None;
                 state.playing_active = false;
+                state.stream_freshness.record_pause_state(true);
+                maybe_broadcast_jam_playback(state, false, u64::from(state.last_elapsed_ms));
                 ui.set_playing(false);
                 ui.set_engine_state(0);
                 if let Some(recorder) = &mut state.recorder {
@@ -5821,7 +7600,7 @@ fn drain_playback_state(
                 if !state.loaded {
                     toggle_or_reopen(ui, state, downloads, controls, events);
                 } else if !state.playing_active && !state.opening {
-                    let _ = controls.send(Command::Toggle);
+                    toggle_or_reopen(ui, state, downloads, controls, events);
                 }
             }
             RemoteCommand::Pause => {

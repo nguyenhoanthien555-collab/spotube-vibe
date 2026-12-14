@@ -134,6 +134,17 @@ export component SettingsPage inherits VerticalLayout {
     in property <string> saved-storage;
     in property <string> version;
 
+    // Smart Cache Breakdown properties
+    in property <string> storage-covers-label: "0.0 MB";
+    in property <string> storage-audio-label: "0.0 MB";
+    in property <string> storage-downloads-label: "0.0 MB";
+    in property <string> storage-ceiling-label: "64 MB";
+    in property <float> storage-covers-ratio: 0.0;
+    in property <float> storage-audio-ratio: 0.0;
+    in property <float> storage-downloads-ratio: 0.0;
+    in property <bool> storage-has-trim: false;
+    in property <string> taste-summary: "Chưa chọn thể loại · Khám phá 35%";
+
     // Audio Pro DSP properties
     in property <string> eq-preset: "flat";
     in property <[int]> eq-bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
@@ -177,6 +188,8 @@ export component SettingsPage inherits VerticalLayout {
     callback random-theme();
     callback clear-covers();
     callback clear-audio-cache();
+    callback trim-cache();
+    callback open-taste-picker();
 
     callback select-eq-preset(string);
     callback adjust-eq-band(int, int);
@@ -542,6 +555,45 @@ export component SettingsPage inherits VerticalLayout {
                     toggled => { root.toggle-offline(); }
                 }
 
+                Rectangle {
+                    height: 52px;
+                    border-radius: 12px;
+                    border-width: 1px;
+                    border-color: Theme.current.border;
+                    background: taste-tap.pressed ? Theme.current.active : Theme.current.canvas;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 10px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 2px;
+                            Text {
+                                text: "Gu nhạc cá nhân (Mood Flow)";
+                                color: Theme.current.text;
+                                font-size: 13px;
+                                font-weight: 650;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: root.taste-summary;
+                                color: Theme.current.secondary;
+                                font-size: 11px;
+                                overflow: elide;
+                            }
+                        }
+                        Text {
+                            text: "Chỉnh";
+                            color: Theme.current.accent;
+                            font-size: 12px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+                    taste-tap := TouchArea { clicked => { root.open-taste-picker(); } }
+                }
+
                 SettingDescription { text: "Tốc độ phát"; }
                 HorizontalLayout {
                     spacing: 5px;
@@ -794,17 +846,95 @@ export component SettingsPage inherits VerticalLayout {
                     selected => { root.install-update(); }
                 }
 
-                HorizontalLayout {
+                // Smart Storage Breakdown
+                VerticalLayout {
                     spacing: 8px;
-                    SettingDescription {
-                        text: root.saved-storage + " · " + root.cover-count + " ảnh" + (root.audio-cache-status != "" ? " · " + root.audio-cache-status : "");
-                        vertical-alignment: center;
-                        horizontal-stretch: 1;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: "Dung lượng bộ nhớ Sora";
+                            color: Theme.current.text;
+                            font-size: 13px;
+                            font-weight: 700;
+                            horizontal-stretch: 1;
+                        }
+                        Text {
+                            text: "Trần ảnh: " + root.storage-ceiling-label;
+                            color: Theme.current.secondary;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                        }
                     }
-                    Chip {
-                        label: "Xóa cache";
-                        enabled: root.cover-count > 0 || root.audio-cache-status != "";
-                        selected => { root.clear-covers(); root.clear-audio-cache(); }
+
+                    // Visual segmented bar (Ảnh bìa · Cache nhạc · Bài đã tải)
+                    seg-bar := Rectangle {
+                        property <float> c-rat: clamp(root.storage-covers-ratio, 0.0, 1.0);
+                        property <float> a-rat: clamp(root.storage-audio-ratio, 0.0, 1.0);
+                        property <float> d-rat: clamp(root.storage-downloads-ratio, 0.0, 1.0);
+                        height: 8px;
+                        border-radius: 4px;
+                        background: Theme.current.canvas;
+                        clip: true;
+                        Rectangle {
+                            x: 0px;
+                            y: 0px;
+                            width: seg-bar.width * seg-bar.c-rat;
+                            height: seg-bar.height;
+                            background: #38bdf8;
+                        }
+                        Rectangle {
+                            x: seg-bar.width * seg-bar.c-rat;
+                            y: 0px;
+                            width: seg-bar.width * seg-bar.a-rat;
+                            height: seg-bar.height;
+                            background: #a855f7;
+                        }
+                        Rectangle {
+                            x: seg-bar.width * (seg-bar.c-rat + seg-bar.a-rat);
+                            y: 0px;
+                            width: seg-bar.width * seg-bar.d-rat;
+                            height: seg-bar.height;
+                            background: #22c55e;
+                        }
+                    }
+
+                    // 3 clean breakdown rows
+                    VerticalLayout {
+                        spacing: 5px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Rectangle { width: 8px; height: 8px; y: 4px; border-radius: 4px; background: #38bdf8; }
+                            Text { text: "Ảnh bìa"; color: Theme.current.secondary; font-size: 12px; horizontal-stretch: 1; }
+                            Text { text: root.storage-covers-label + " · " + root.cover-count + " ảnh"; color: Theme.current.text; font-size: 12px; font-weight: 650; }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Rectangle { width: 8px; height: 8px; y: 4px; border-radius: 4px; background: #a855f7; }
+                            Text { text: "Cache nhạc"; color: Theme.current.secondary; font-size: 12px; horizontal-stretch: 1; }
+                            Text { text: root.storage-audio-label; color: Theme.current.text; font-size: 12px; font-weight: 650; }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Rectangle { width: 8px; height: 8px; y: 4px; border-radius: 4px; background: #22c55e; }
+                            Text { text: "Bài đã tải (giữ an toàn)"; color: Theme.current.secondary; font-size: 12px; horizontal-stretch: 1; }
+                            Text { text: root.storage-downloads-label; color: Theme.current.text; font-size: 12px; font-weight: 650; }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Chip {
+                            label: "Dọn cache";
+                            accent-style: root.storage-has-trim;
+                            horizontal-stretch: 1;
+                            enabled: root.storage-has-trim || root.cover-count > 0 || root.audio-cache-status != "";
+                            selected => { root.trim-cache(); }
+                        }
+                        Chip {
+                            label: "Xóa hết ảnh";
+                            enabled: root.cover-count > 0;
+                            selected => { root.clear-covers(); }
+                        }
                     }
                 }
             }

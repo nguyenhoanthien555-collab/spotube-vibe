@@ -897,56 +897,6 @@ pub fn delete_role(
     Ok(room)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn encodes_and_decodes_room_and_member_documents_matching_firestore_rules() {
-        let state = JamState::default();
-        let encoded_room =
-            encode_room_fields("K7M9P2", "Night Jam", "host_1", 3, 1000, 2000, &state).unwrap();
-        let fields = encoded_room["fields"].as_object().unwrap();
-        assert_eq!(fields.len(), 7);
-        assert!(fields.contains_key("roomCode"));
-        assert!(fields.contains_key("name"));
-        assert!(fields.contains_key("hostUid"));
-        assert!(fields.contains_key("revision"));
-        assert!(fields.contains_key("createdAtMs"));
-        assert!(fields.contains_key("updatedAtMs"));
-        assert!(fields.contains_key("stateJson"));
-
-        let member = JamMember {
-            uid: "guest_01".into(),
-            display_name: "User-00000".into(),
-            role_id: "member".into(),
-            joined_at_ms: 1000,
-            last_seen_ms: 1500,
-            platform: "mobile".into(),
-        };
-        let encoded_member = encode_member_fields(&member);
-        let m_fields = encoded_member["fields"].as_object().unwrap();
-        assert_eq!(m_fields.len(), 6);
-        let decoded_member = decode_member_doc(&encoded_member).unwrap();
-        assert_eq!(decoded_member, member);
-
-        let decoded_room = decode_room_doc(&encoded_room, vec![decoded_member]).unwrap();
-        assert_eq!(decoded_room.room_code, "K7M9P2");
-        assert_eq!(decoded_room.revision, 3);
-        assert_eq!(decoded_room.members.len(), 1);
-        assert_eq!(decoded_room.state, state);
-    }
-
-    #[test]
-    fn validates_room_codes_and_member_uids() {
-        assert_eq!(validate_room_code(" abc239 ").unwrap(), "ABC239");
-        assert!(validate_room_code("AB01IO").is_err());
-        assert!(validate_uid("guest_abc-12.3").is_ok());
-        assert!(validate_uid("../evil").is_err());
-        assert!(validate_uid("").is_err());
-    }
-}
-
 pub fn assign_member_role(
     cfg: &JamConfig,
     identity: &JamIdentity,

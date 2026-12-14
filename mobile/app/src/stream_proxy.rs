@@ -418,6 +418,7 @@ pub fn register(video_id: &str, stream: ResolvedStream) -> Result<String, String
 
 /// Cancels an active loopback stream proxy URL and drops its cached buffers immediately
 /// so blocked upstream reads and TCP writers abort cleanly on track switch or stop.
+#[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
 pub fn cancel_url(url: &str) {
     let Ok(server) = &*PROXY else {
         return;

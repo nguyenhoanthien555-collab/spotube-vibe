@@ -1107,6 +1107,7 @@ mod tests {
                 thumbnail: String::new(),
             }],
             saved_artists: vec![],
+            ..Default::default()
         };
 
         let encoded = encode_sync_document(lib_doc.updated_at, &lib_doc).unwrap();

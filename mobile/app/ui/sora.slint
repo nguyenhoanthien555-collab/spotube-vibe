@@ -1,11 +1,13 @@
 import { Theme, AnimeThemeItem } from "theme.slint";
 import { Chip, IconButton, VisualizerBars } from "controls.slint";
 import { AccountPage } from "account.slint";
+import { FloatingReactionItem, FloatingReactionsOverlay, JamMemberRow, JamPage, JamQueueRow, JamRoleRow } from "jam.slint";
 import { SettingsPage } from "settings.slint";
 import { ListeningDay, ListeningPage, ListeningRow } from "stats.slint";
+export { FloatingReactionItem, JamMemberRow, JamQueueRow, JamRoleRow }
 export { ListeningDay, ListeningRow }
 export { Theme, AnimeThemeItem } from "theme.slint";
-import { LineEdit, ListView, Palette, ScrollView } from "std-widgets.slint";
+import { LineEdit, ListView, Palette, ScrollView, Slider } from "std-widgets.slint";
 import "fonts/PlusJakartaSans.ttf";
 import "fonts/GrandHotel-Regular.ttf";
 
@@ -617,6 +619,49 @@ export component SoraWindow inherits Window {
     in property <string> audio-cache-status;
     in property <string> saved-storage;
     in property <string> version;
+
+    // Smart Cache Breakdown bindings
+    in property <string> storage-covers-label: "0.0 MB";
+    in property <string> storage-audio-label: "0.0 MB";
+    in property <string> storage-downloads-label: "0.0 MB";
+    in property <string> storage-ceiling-label: "64 MB";
+    in property <float> storage-covers-ratio: 0.0;
+    in property <float> storage-audio-ratio: 0.0;
+    in property <float> storage-downloads-ratio: 0.0;
+    in property <bool> storage-has-trim: false;
+
+    // Sora Jam bindings
+    in property <bool> jam-in-room;
+    in property <bool> jam-busy;
+    in property <string> jam-notice;
+    in property <string> jam-identity-label;
+    in-out property <string> jam-nickname-input;
+    in-out property <string> jam-room-code-input;
+    in-out property <string> jam-room-name-input;
+    in property <string> jam-room-code;
+    in property <string> jam-room-name;
+    in property <int> jam-member-count;
+    in property <int> jam-latency-ms;
+    in property <string> jam-sync-label;
+    in property <string> jam-lyric-offset-label: "+0.0s";
+    in property <string> jam-self-role-name: "Thành viên";
+    in property <color> jam-self-role-color: #94a3b8;
+    in property <bool> jam-can-control-playback;
+    in property <bool> jam-can-add-queue;
+    in property <bool> jam-can-edit-queue;
+    in property <bool> jam-can-manage-members;
+    in property <[JamQueueRow]> jam-queue;
+    in property <[JamMemberRow]> jam-members;
+    in property <[JamRoleRow]> jam-roles;
+    in property <[FloatingReactionItem]> jam-floating-reactions;
+
+    // Mood Flow & Taste Picker bindings
+    in property <string> mood-loading-id;
+    in-out property <bool> taste-picker-open: false;
+    in-out property <[bool]> taste-genres: [false, false, false, false, false, false, false, false, false];
+    in-out property <float> taste-explore: 35.0;
+    in property <string> taste-summary: "Chưa chọn thể loại · Khám phá 35%";
+
     in property <string> next-track-title;
     in property <string> lyric-offset-label: "0.0s";
     in-out property <bool> lyric-search-open;
@@ -629,6 +674,7 @@ export component SoraWindow inherits Window {
     in-out property <int> collection-return-page: 7;
     out property <int> settings-return-page: 0;
     out property <int> account-return-page: 0;
+    out property <int> jam-return-page: 0;
     property <bool> settings-show-source;
     property <length> keyboard-overlap: max(0px,
         min(root.height, root.virtual-keyboard-position.y + root.virtual-keyboard-size.height)
@@ -703,7 +749,32 @@ export component SoraWindow inherits Window {
     callback random-theme();
     callback clear-covers();
     callback clear-audio-cache();
+    callback trim-cache();
+    callback refresh-storage();
     callback haptic(int);
+
+    // Sora Jam callbacks
+    callback jam-open();
+    callback jam-create-room(string, string);
+    callback jam-join-room(string, string);
+    callback jam-leave-room();
+    callback jam-copy-code();
+    callback jam-send-reaction(string);
+    callback jam-adjust-lyric-offset(int);
+    callback jam-add-current();
+    callback jam-play-queue(string);
+    callback jam-remove-queue(string);
+    callback jam-cycle-member-role(string);
+    callback jam-kick-member(string);
+    callback jam-save-role(string, string, string, bool, bool, bool, bool);
+    callback jam-delete-role(string);
+
+    // Mood Flow & Taste Picker callbacks
+    callback start-mood-flow(string);
+    callback open-taste-picker();
+    callback toggle-taste-genre(int);
+    callback set-taste-explore(float);
+    callback save-taste-profile();
     callback now-ms() -> float;
     callback sync-active-lyric();
 
@@ -725,9 +796,14 @@ export component SoraWindow inherits Window {
                 root.settings-return-page = root.page;
             }
             root.settings-show-source = false;
+            root.refresh-storage();
         }
         if destination == 14 && root.page != 14 {
             root.account-return-page = root.page;
+        }
+        if destination == 15 && root.page != 15 {
+            root.jam-return-page = root.page;
+            root.jam-open();
         }
         if destination == 5 && root.page != 3 && root.page != 5 && root.page != 12 {
             root.return-page = root.page;
@@ -829,7 +905,7 @@ export component SoraWindow inherits Window {
 
         // Clean 1-Tier Top Header Bar (hidden inside full-screen Now Playing)
         if root.page != 5: HorizontalLayout {
-            spacing: 8px;
+            spacing: root.page == 0 ? 6px : 8px;
             min-height: 44px;
             alignment: stretch;
 
@@ -839,7 +915,8 @@ export component SoraWindow inherits Window {
                 subtle: false;
                 enabled: root.page != 9 || !root.playlist-busy;
                 activated => {
-                    if root.page == 14 { root.navigate(root.account-return-page); }
+                    if root.page == 15 { root.navigate(root.jam-return-page); }
+                    else if root.page == 14 { root.navigate(root.account-return-page); }
                     else if root.page == 10 || root.page == 11 || root.page == 13 { root.navigate(6); }
                     else if root.page == 12 { root.navigate(5); }
                     else if root.page == 9 { root.navigate(root.playlist-return-page); }
@@ -873,8 +950,9 @@ export component SoraWindow inherits Window {
                     : root.page == 12 ? "Hẹn giờ tắt"
                     : root.page == 13 ? "Thống kê"
                     : root.page == 14 ? "Tài khoản Sora"
+                    : root.page == 15 ? "Sora Jam"
                     : root.library-title;
-                font-size: (root.page == 0 || root.page == 1 || root.page == 4 || root.page == 6) ? 23px : 19px;
+                font-size: root.page == 0 ? 20px : (root.page == 1 || root.page == 4 || root.page == 6) ? 23px : 19px;
                 font-weight: 800;
                 color: Theme.current.text;
                 horizontal-stretch: 1;
@@ -882,7 +960,72 @@ export component SoraWindow inherits Window {
                 overflow: elide;
             }
 
+            if root.page == 15 && root.jam-in-room && root.jam-sync-label != "": Rectangle {
+                height: 26px;
+                y: 9px;
+                preferred-width: hdr-lat.preferred-width + 16px;
+                border-radius: 13px;
+                border-width: 1px;
+                border-color: root.jam-latency-ms > 0 && root.jam-latency-ms <= 300 ? #22c55e66 : #f59e0b66;
+                background: root.jam-latency-ms > 0 && root.jam-latency-ms <= 300 ? #22c55e22 : #f59e0b22;
+                hdr-lat := Text {
+                    text: root.jam-sync-label;
+                    color: root.jam-latency-ms > 0 && root.jam-latency-ms <= 300 ? #22c55e : #f59e0b;
+                    font-size: 11px;
+                    font-weight: 750;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            if root.page == 0: Rectangle {
+                width: root.jam-in-room ? 54px : 34px;
+                height: 44px;
+                accessible-role: button;
+                accessible-label: root.jam-in-room ? "Sora Jam đang mở · " + root.jam-member-count + " người" : "Mở Sora Jam";
+                accessible-action-default => { root.open-detail(15); }
+                Rectangle {
+                    y: 5px;
+                    width: parent.width;
+                    height: 34px;
+                    border-radius: 17px;
+                    border-width: 1px;
+                    border-color: root.jam-in-room ? #22c55e88 : Theme.current.border;
+                    background: jam-hdr-tap.pressed ? Theme.current.active : root.jam-in-room ? #22c55e1e : Theme.current.surface;
+                    HorizontalLayout {
+                        spacing: 4px;
+                        alignment: center;
+                        padding-left: 7px;
+                        padding-right: 7px;
+                        Image {
+                            source: @image-url("icons/radio.svg");
+                            colorize: root.jam-in-room ? #22c55e : Theme.current.text;
+                            width: 16px;
+                            height: 16px;
+                            y: (parent.height - self.height) / 2;
+                        }
+                        if root.jam-in-room: Rectangle {
+                            width: 6px;
+                            height: 6px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 3px;
+                            background: #22c55e;
+                        }
+                        if root.jam-in-room: Text {
+                            text: root.jam-member-count > 0 ? root.jam-member-count : 1;
+                            color: Theme.current.text;
+                            font-size: 11px;
+                            font-weight: 800;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+                jam-hdr-tap := TouchArea { clicked => { root.open-detail(15); } }
+            }
+
             if root.page == 0: IconButton {
+                width: 34px;
+                height: 44px;
                 icon: @image-url("icons/update.svg");
                 description: "Làm mới";
                 subtle: true;
@@ -895,7 +1038,7 @@ export component SoraWindow inherits Window {
                 selected => { root.haptic(1); root.queue-clear(); }
             }
 
-            if root.update-available && root.page != 3: Rectangle {
+            if root.update-available && root.page != 3 && root.page != 15: Rectangle {
                 height: 28px;
                 y: 8px;
                 preferred-width: upd-lbl.preferred-width + 18px;
@@ -912,7 +1055,7 @@ export component SoraWindow inherits Window {
                 TouchArea { clicked => { root.open-detail(3); } }
             }
 
-            if root.page != 3 && root.page != 14: Rectangle {
+            if root.page != 3 && root.page != 14 && root.page != 15: Rectangle {
                 width: 38px;
                 height: 44px;
 
@@ -959,7 +1102,8 @@ export component SoraWindow inherits Window {
                 }
             }
 
-            if root.page != 3 && root.page != 14: IconButton {
+            if root.page != 3 && root.page != 14 && root.page != 15: IconButton {
+                width: root.page == 0 ? 34px : 40px;
                 icon: @image-url("icons/settings.svg");
                 description: "Cài đặt";
                 subtle: true;
@@ -1019,6 +1163,15 @@ export component SoraWindow inherits Window {
             audio-cache-status: root.audio-cache-status;
             saved-storage: root.saved-storage;
             version: root.version;
+            storage-covers-label: root.storage-covers-label;
+            storage-audio-label: root.storage-audio-label;
+            storage-downloads-label: root.storage-downloads-label;
+            storage-ceiling-label: root.storage-ceiling-label;
+            storage-covers-ratio: root.storage-covers-ratio;
+            storage-audio-ratio: root.storage-audio-ratio;
+            storage-downloads-ratio: root.storage-downloads-ratio;
+            storage-has-trim: root.storage-has-trim;
+            taste-summary: root.taste-summary;
             eq-preset: root.eq-preset;
             eq-bands: root.eq-bands;
             bass-boost: root.bass-boost;
@@ -1052,6 +1205,8 @@ export component SoraWindow inherits Window {
             random-theme => { root.random-theme(); }
             clear-covers => { root.clear-covers(); }
             clear-audio-cache => { root.clear-audio-cache(); }
+            trim-cache => { root.trim-cache(); }
+            open-taste-picker => { root.open-taste-picker(); }
             select-eq-preset(p) => { root.select-eq-preset(p); }
             adjust-eq-band(idx, d) => { root.adjust-eq-band(idx, d); }
             set-bass-boost(v) => { root.set-bass-boost(v); }
@@ -1087,6 +1242,50 @@ export component SoraWindow inherits Window {
             sora-delete-account => { root.sora-delete-account(); }
         }
 
+        // Sora Jam Screen (page == 15)
+        if root.page == 15: JamPage {
+            vertical-stretch: 1;
+            in-room: root.jam-in-room;
+            busy: root.jam-busy;
+            notice: root.jam-notice;
+            identity-label: root.jam-identity-label;
+            nickname-input <=> root.jam-nickname-input;
+            room-code-input <=> root.jam-room-code-input;
+            room-name-input <=> root.jam-room-name-input;
+            room-code: root.jam-room-code;
+            room-name: root.jam-room-name;
+            member-count: root.jam-member-count;
+            latency-ms: root.jam-latency-ms;
+            sync-label: root.jam-sync-label;
+            lyric-offset-label: root.jam-lyric-offset-label;
+            self-role-name: root.jam-self-role-name;
+            self-role-color: root.jam-self-role-color;
+            can-control-playback: root.jam-can-control-playback;
+            can-add-queue: root.jam-can-add-queue;
+            can-edit-queue: root.jam-can-edit-queue;
+            can-manage-members: root.jam-can-manage-members;
+            has-current-track: root.playing-title != "";
+            offline: root.offline;
+            jam-queue: root.jam-queue;
+            jam-members: root.jam-members;
+            jam-roles: root.jam-roles;
+            floating-reactions: root.jam-floating-reactions;
+
+            create-room(name, nick) => { root.jam-create-room(name, nick); }
+            join-room(code, nick) => { root.jam-join-room(code, nick); }
+            leave-room => { root.jam-leave-room(); }
+            copy-room-code => { root.jam-copy-code(); }
+            send-reaction(emoji) => { root.jam-send-reaction(emoji); }
+            adjust-room-lyric-offset(delta) => { root.jam-adjust-lyric-offset(delta); }
+            add-current-to-jam => { root.jam-add-current(); }
+            play-jam-queue(qid) => { root.jam-play-queue(qid); }
+            remove-jam-queue(qid) => { root.jam-remove-queue(qid); }
+            cycle-member-role(uid) => { root.jam-cycle-member-role(uid); }
+            kick-member(uid) => { root.jam-kick-member(uid); }
+            save-role(rid, name, color, p1, p2, p3, p4) => { root.jam-save-role(rid, name, color, p1, p2, p3, p4); }
+            delete-role(rid) => { root.jam-delete-role(rid); }
+        }
+
         // Home Screen (page == 0) — Velvet Editorial Axis-Locked Viewport (zero nested Flickable)
         if root.page == 0: VerticalLayout {
             vertical-stretch: 1;
@@ -1112,7 +1311,13 @@ export component SoraWindow inherits Window {
                 property <length> qp-h: self.has-qp ? (self.qp-rows * self.qp-pitch - 6px) : 0px;
                 property <length> qp-col-w: max(80px, (self.width - 8px) / 2);
 
-                property <length> shelf-header-top: self.has-qp ? (self.qp-top + self.qp-h + 20px) : 50px;
+                property <length> mood-header-top: self.has-qp ? (self.qp-top + self.qp-h + 18px) : 50px;
+                property <length> mood-top: self.mood-header-top + 34px;
+                property <length> mood-pitch: 66px;
+                property <length> mood-h: 3 * self.mood-pitch - 8px;
+                property <length> mood-col-w: max(80px, (self.width - 8px) / 2);
+
+                property <length> shelf-header-top: self.mood-top + self.mood-h + 20px;
                 property <length> shelf-top: self.shelf-header-top + 30px;
                 property <length> shelf-h: 208px;
                 property <length> shelf-pitch: 164px;
@@ -1249,6 +1454,108 @@ export component SoraWindow inherits Window {
                             Rectangle { height: 152px; border-radius: 14px; background: Theme.current.surface; opacity: shimmer; }
                             Rectangle { height: 13px; width: 112px; border-radius: 6px; background: Theme.current.surface; opacity: shimmer; }
                             Rectangle { height: 10px; width: 76px; border-radius: 5px; background: Theme.current.surface; opacity: shimmer * 0.7; }
+                        }
+                    }
+
+                    // Section 1.5: Sora Mood Flow 2x3 Glass Grid + "Gu nhạc" pill
+                    HorizontalLayout {
+                        x: 0px;
+                        y: home-viewport.mood-header-top;
+                        width: parent.width;
+                        height: 28px;
+                        spacing: 8px;
+                        Text {
+                            text: "Mood Flow";
+                            color: Theme.current.text;
+                            font-size: 18px;
+                            font-weight: 800;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                        Rectangle {
+                            height: 26px;
+                            y: 1px;
+                            preferred-width: taste-pill-lbl.preferred-width + 20px;
+                            border-radius: 13px;
+                            border-width: 1px;
+                            border-color: Theme.current.strong;
+                            background: Theme.current.surface;
+                            taste-pill-lbl := Text {
+                                text: "Gu nhạc";
+                                color: Theme.current.accent;
+                                font-size: 11.5px;
+                                font-weight: 750;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        x: 0px;
+                        y: home-viewport.mood-top;
+                        width: parent.width;
+                        height: home-viewport.mood-h;
+                        for mood[mi] in [
+                            { id: "night_drive", title: "Chạy xe đêm", sub: "Synth · R&B đường đêm", accent: #38bdf8 },
+                            { id: "deep_focus", title: "Code tập trung", sub: "Lo-fi · Nhịp đều", accent: #a855f7 },
+                            { id: "rainy_chill", title: "Mưa buồn nhẹ", sub: "Indie · Ballad êm", accent: #6366f1 },
+                            { id: "energy_boost", title: "Tăng năng lượng", sub: "Pop · Rap nhịp nhanh", accent: #f97316 },
+                            { id: "deep_sleep", title: "Ngủ sâu", sub: "Dịu nhẹ · Hẹn 30p", accent: #14b8a6 },
+                            { id: "daily_mix", title: "Gu của bạn", sub: "Quen & khám phá", accent: #ec4899 },
+                        ]: mood-card := Rectangle {
+                            property <int> mcol: mod(mi, 2);
+                            property <int> mrow: floor(mi / 2);
+                            property <bool> is-loading: root.mood-loading-id == mood.id;
+                            x: self.mcol * (home-viewport.mood-col-w + 8px);
+                            y: self.mrow * home-viewport.mood-pitch;
+                            width: home-viewport.mood-col-w;
+                            height: 58px;
+                            border-radius: 14px;
+                            border-width: self.is-loading ? 1.5px : 1px;
+                            border-color: self.is-loading ? mood.accent : Theme.current.border;
+                            background: Theme.current.surface;
+                            clip: true;
+
+                            Rectangle {
+                                x: 0px;
+                                y: 12px;
+                                width: 3.5px;
+                                height: 34px;
+                                border-radius: 2px;
+                                background: mood.accent;
+                            }
+                            VerticalLayout {
+                                padding-left: 12px;
+                                padding-right: 10px;
+                                alignment: center;
+                                spacing: 2px;
+                                HorizontalLayout {
+                                    spacing: 5px;
+                                    alignment: start;
+                                    Rectangle {
+                                        width: 6px;
+                                        height: 6px;
+                                        y: 5px;
+                                        border-radius: 3px;
+                                        background: mood.accent;
+                                    }
+                                    Text {
+                                        text: mood-card.is-loading ? "Đang trộn…" : mood.title;
+                                        color: Theme.current.text;
+                                        font-size: 12.5px;
+                                        font-weight: 750;
+                                        overflow: elide;
+                                        horizontal-stretch: 1;
+                                    }
+                                }
+                                Text {
+                                    text: mood.sub;
+                                    color: Theme.current.secondary;
+                                    font-size: 10.5px;
+                                    overflow: elide;
+                                }
+                            }
                         }
                     }
 
@@ -1550,6 +1857,20 @@ export component SoraWindow inherits Window {
                                     let idx = row * 2 + col;
                                     if row >= 0 && row < home-viewport.qp-rows && idx >= 0 && idx < home-viewport.qp-count {
                                         root.play-catalog(idx);
+                                    }
+                                } else if cy >= home-viewport.mood-header-top && cy < home-viewport.mood-header-top + 32px && self.mouse-x > home-viewport.width - 104px {
+                                    root.open-taste-picker();
+                                } else if cy >= home-viewport.mood-top && cy < home-viewport.mood-top + home-viewport.mood-h {
+                                    let mrow = floor((cy - home-viewport.mood-top) / home-viewport.mood-pitch);
+                                    let mcol = self.mouse-x < home-viewport.mood-col-w + 4px ? 0 : 1;
+                                    let midx = mrow * 2 + mcol;
+                                    if mrow >= 0 && mrow < 3 && midx >= 0 && midx < 6 {
+                                        if midx == 0 { root.start-mood-flow("night_drive"); }
+                                        else if midx == 1 { root.start-mood-flow("deep_focus"); }
+                                        else if midx == 2 { root.start-mood-flow("rainy_chill"); }
+                                        else if midx == 3 { root.start-mood-flow("energy_boost"); }
+                                        else if midx == 4 { root.start-mood-flow("deep_sleep"); }
+                                        else { root.start-mood-flow("daily_mix"); }
                                     }
                                 } else if home-viewport.has-songs && cy >= home-viewport.shelf-top && cy < home-viewport.shelf-top + home-viewport.shelf-h {
                                     let rel-x = self.mouse-x - home-viewport.cur-shelf-x;
@@ -3237,7 +3558,7 @@ export component SoraWindow inherits Window {
         }
 
         // Clean 4-Tab Vietnamese Bottom Navigation Bar
-        if root.page != 5 && root.page != 14: VerticalLayout {
+        if root.page != 5 && root.page != 14 && root.page != 15: VerticalLayout {
             spacing: 0px;
             Rectangle {
                 height: 1px;
@@ -3249,6 +3570,150 @@ export component SoraWindow inherits Window {
                 NavItem { label: "Tìm kiếm"; icon: @image-url("icons/search.svg"); active: root.page == 1 || (root.page == 8 && root.collection-return-page == 1); selected => { root.navigate(1); } }
                 NavItem { label: "Thư viện"; icon: @image-url("icons/library.svg"); active: root.page == 6 || root.page == 2 || root.page == 7 || root.page == 10 || root.page == 11 || root.page == 13 || (root.page == 8 && root.collection-return-page == 7); selected => { root.navigate(6); } }
                 NavItem { label: "Hàng đợi"; icon: @image-url("icons/queue.svg"); active: root.page == 4; selected => { root.navigate(4); } }
+            }
+        }
+    }
+
+    // Floating 60 FPS Reactions Overlay on Now Playing when in Sora Jam room
+    if root.page == 5 && root.jam-in-room && root.jam-floating-reactions.length > 0: FloatingReactionsOverlay {
+        x: 0px;
+        y: root.safe-area-insets.top + 48px;
+        width: root.width;
+        height: max(120px, root.height - root.safe-area-insets.top - root.safe-area-insets.bottom - 140px);
+        reactions: root.jam-floating-reactions;
+    }
+
+    // Taste Picker Modal Sheet (Mood Flow)
+    if root.taste-picker-open: Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        background: #00000099;
+        TouchArea { clicked => { root.taste-picker-open = false; } }
+
+        Rectangle {
+            x: 16px;
+            width: root.width - 32px;
+            y: max(root.safe-area-insets.top + 24px, (root.height - self.height) / 2);
+            height: min(root.height - 64px, tp-body.preferred-height + 32px);
+            border-radius: 22px;
+            border-width: 1px;
+            border-color: Theme.current.strong;
+            background: Theme.current.canvas;
+            drop-shadow-blur: 24px;
+            drop-shadow-color: #00000099;
+            TouchArea {}
+
+            tp-body := VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        Text {
+                            text: "Gu nhạc của bạn";
+                            color: Theme.current.text;
+                            font-size: 18px;
+                            font-weight: 800;
+                        }
+                        Text {
+                            text: "Chọn thể loại yêu thích & mức độ khám phá bài mới";
+                            color: Theme.current.secondary;
+                            font-size: 11.5px;
+                            wrap: word-wrap;
+                        }
+                    }
+                    IconButton {
+                        icon: @image-url("icons/close.svg");
+                        description: "Đóng";
+                        subtle: false;
+                        activated => { root.taste-picker-open = false; }
+                    }
+                }
+
+                // 9 Genre Toggle Chips (3x3 grid)
+                VerticalLayout {
+                    spacing: 7px;
+                    for grow in 3: HorizontalLayout {
+                        spacing: 7px;
+                        for gcol in 3: genre-chip := Rectangle {
+                            property <int> gidx: grow * 3 + gcol;
+                            property <[string]> glabels: [
+                                "V-Pop", "Ballad", "Rap Việt",
+                                "Indie", "J-Pop / Anime", "US-UK",
+                                "Lo-fi", "R&B", "Bolero",
+                            ];
+                            property <bool> picked: self.gidx < root.taste-genres.length ? root.taste-genres[self.gidx] : false;
+                            horizontal-stretch: 1;
+                            height: 38px;
+                            border-radius: 19px;
+                            border-width: self.picked ? 0px : 1px;
+                            border-color: Theme.current.border;
+                            background: self.picked ? Theme.current.accent : Theme.current.surface;
+                            Text {
+                                width: parent.width;
+                                height: parent.height;
+                                text: genre-chip.glabels[genre-chip.gidx];
+                                color: genre-chip.picked ? Theme.current.canvas : Theme.current.text;
+                                font-size: 11.5px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            TouchArea { clicked => { root.toggle-taste-genre(genre-chip.gidx); } }
+                        }
+                    }
+                }
+
+                // Quen thuộc <-> Khám phá Slider
+                VerticalLayout {
+                    spacing: 6px;
+                    HorizontalLayout {
+                        Text { text: "Quen thuộc"; color: Theme.current.secondary; font-size: 11.5px; font-weight: 650; }
+                        Text {
+                            text: round(root.taste-explore) + "% khám phá";
+                            color: Theme.current.accent;
+                            font-size: 12px;
+                            font-weight: 800;
+                            horizontal-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                        Text { text: "Khám phá"; color: Theme.current.secondary; font-size: 11.5px; font-weight: 650; }
+                    }
+                    Slider {
+                        minimum: 0;
+                        maximum: 100;
+                        step: 5;
+                        value <=> root.taste-explore;
+                        accessible-label: "Mức độ khám phá bài mới";
+                        changed(v) => { root.set-taste-explore(v); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Chip {
+                        label: "Hủy";
+                        horizontal-stretch: 1;
+                        height: 40px;
+                        selected => { root.taste-picker-open = false; }
+                    }
+                    Chip {
+                        label: "Lưu gu nhạc";
+                        accent-style: true;
+                        horizontal-stretch: 1;
+                        height: 40px;
+                        selected => {
+                            root.save-taste-profile();
+                            root.taste-picker-open = false;
+                        }
+                    }
+                }
             }
         }
     }
