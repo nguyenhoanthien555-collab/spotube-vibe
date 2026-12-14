@@ -1906,16 +1906,39 @@ fn request_lyrics(ui: &SoraWindow, state: &mut State, sender: &mpsc::Sender<Even
     });
 }
 
+fn norm_lyric_cmp(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
 fn render_translation(ui: &SoraWindow, state: &State) {
     let translated = state
         .queue
         .current()
         .and_then(|track| track.lyrics.as_ref())
-        .and_then(|lyrics| lyrics.translation(state.settings.lyrics_translation))
-        .unwrap_or_default()
-        .iter()
-        .map(|line| slint::SharedString::from(line.as_str()))
-        .collect::<Vec<_>>();
+        .map_or_else(Vec::new, |lyrics| {
+            let Some(lines) = lyrics.translation(state.settings.lyrics_translation) else {
+                return Vec::new();
+            };
+            lines
+                .iter()
+                .enumerate()
+                .map(|(idx, line)| {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        return slint::SharedString::default();
+                    }
+                    if let Some(orig) = lyrics.synced.get(idx)
+                        && norm_lyric_cmp(&orig.text) == norm_lyric_cmp(trimmed)
+                    {
+                        return slint::SharedString::default();
+                    }
+                    slint::SharedString::from(trimmed)
+                })
+                .collect()
+        });
     ui.set_translated_rows(ModelRc::new(VecModel::from(translated)));
     ui.set_translation_notice("".into());
     ui.set_translation_retry(false);

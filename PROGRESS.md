@@ -1,5 +1,16 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Thẻ lời kính trong suốt & loại bỏ nhân đôi dòng lời trùng ngôn ngữ (`2026-12-14 22:39 (+07:00)`)
+
+- **Song ngữ thông minh (`mobile/app/src/lib.rs`, `mobile/app/ui/sora.slint`)**:
+  - Thêm `norm_lyric_cmp()` trong `render_translation` và guard so sánh ở UI (`inline-lyrics-card` & `lyrics-scroll`): tự ẩn dòng phụ khi trùng lời gốc (bài tiếng Việt chỉ hiện 1 dòng sạch, bài ngoại mới hiện song ngữ).
+  - Đổi nhãn pill / menu sang **`Lời gốc`** / **`Song ngữ`** / **`Phiên âm`** / **`English`**.
+- **Nền kính trong suốt đồng bộ (`mobile/app/ui/sora.slint`)**:
+  - Gỡ lớp phủ đục `Theme.ambient-color` bên trong `inline-lyrics-card`, giữ thuần `Theme.current.surface` + viền mảnh `border` đồng nhất với Tìm kiếm / Thư viện / Quick-Picks.
+- **Kiểm chứng thực tế (`Yuna_API35`)**:
+  - `sora-mobile-core`: **33/33 pass**; `cargo apk2 build --lib --target x86_64-linux-android` thành công sạch (**0 lỗi**); `adb logcat -d *:E`: **0 lỗi** `AndroidRuntime` / `FATAL` / `dlopen` / `Skia` / `EGL` / `Slint`.
+  - Ảnh kiểm chứng: [v14_01_np_glass_lyrics.png](v14_01_np_glass_lyrics.png), [v14_02_np_glass_scroll.png](v14_02_np_glass_scroll.png), [v14_03_lyrics_fullscreen_clean.png](v14_03_lyrics_fullscreen_clean.png).
+
 ### Đồng bộ lời bài hát đa nguồn (`LRCLib` + `NetEase`) & tự hiện `SYNC` ngay từ `0:00` (`2026-12-14 22:29 (+07:00)`)
 
 - **Nguyên nhân gốc đã xử lý triệt để**:

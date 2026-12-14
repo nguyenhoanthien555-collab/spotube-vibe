@@ -2711,14 +2711,6 @@ export component SoraWindow inherits Window {
                         background: Theme.current.surface;
                         clip: true;
 
-                        Rectangle {
-                            x: 0px;
-                            y: 0px;
-                            width: parent.width;
-                            height: parent.height;
-                            background: Theme.ambient-color.with-alpha(root.light-theme ? 0.08 : 0.22);
-                        }
-
                         VerticalLayout {
                             padding: 16px;
                             spacing: 10px;
@@ -2778,7 +2770,7 @@ export component SoraWindow inherits Window {
                                         font-weight: inline-line.idx == inline-lyrics-card.focus-idx ? 800 : 700;
                                         wrap: word-wrap;
                                     }
-                                    if inline-line.idx < root.translated-rows.length && root.translated-rows[inline-line.idx] != "": Text {
+                                    if inline-line.idx < root.translated-rows.length && root.translated-rows[inline-line.idx] != "" && root.translated-rows[inline-line.idx] != root.lyric-rows[inline-line.idx]: Text {
                                         text: root.translated-rows[inline-line.idx];
                                         color: inline-line.idx == inline-lyrics-card.focus-idx
                                             ? Theme.current.accent
@@ -3002,7 +2994,7 @@ export component SoraWindow inherits Window {
                                     wrap: word-wrap;
                                     animate color { duration: 180ms; easing: ease-out; }
                                 }
-                                if i < root.translated-rows.length && root.translated-rows[i] != "": Text {
+                                if i < root.translated-rows.length && root.translated-rows[i] != "" && root.translated-rows[i] != root.lyric-rows[i]: Text {
                                     text: root.translated-rows[i];
                                     color: i == lyric.eff-active
                                         ? Theme.current.accent
@@ -3055,7 +3047,7 @@ export component SoraWindow inherits Window {
                     HorizontalLayout {
                         padding: 6px;
                         spacing: 4px;
-                        for language[i] in ["Gốc", "Tiếng Việt", "Phiên âm", "English"]: LyricSegment {
+                        for language[i] in ["Lời gốc", "Song ngữ", "Phiên âm", "English"]: LyricSegment {
                             label: language;
                             active: i == root.lyric-language;
                             selected => { root.choose-lyric-language(i); root.lyric-drawer = 0; }
@@ -3070,7 +3062,7 @@ export component SoraWindow inherits Window {
                     Chip {
                         height: 34px;
                         horizontal-stretch: 1;
-                        label: root.lyric-language == 1 ? "Dịch: Việt"
+                        label: root.lyric-language == 1 ? "Song ngữ"
                             : root.lyric-language == 2 ? "Phiên âm"
                             : root.lyric-language == 3 ? "English" : "Lời gốc";
                         active: root.lyric-drawer == 2 || root.lyric-language != 0;
