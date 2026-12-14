@@ -391,6 +391,7 @@
     updateSleepBadge();
     toast("Nhạc sẽ tự dừng sau khi hết bài hiện tại");
   }
+  window.__startSleepMinutes = startSleepMinutes;
 
   function renderSleepPopover() {
     const pop = $("#sleep-popover");
@@ -1349,7 +1350,1220 @@
       if (mt) mt.textContent = `${fmtTime(cur)} / ${fmtTime(total)}`;
       syncMiniPlayerLyric(lyricIdx);
     }
+    window.__jamOnPlaybackTick?.(cur, total);
   };
+
+  /* ========================================================================
+     14. SORA MOOD FLOW (Home Strip + Taste Onboarding Modal)
+     ======================================================================== */
+  const safeHex = (c, fb = "#94A3B8") => /^#[0-9A-Fa-f]{6}$/.test(String(c || "").trim()) ? String(c).trim().toUpperCase() : fb;
+  const MOOD_ICONS = {
+    night_drive: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`,
+    deep_focus: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>`,
+    rainy_chill: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 13v8"/><path d="M8 13v8"/><path d="M12 15v8"/><path d="M20 16.58A5 5 0 0 0 18 7h-1.26A8 8 0 1 0 4 15.25"/></svg>`,
+    energy_boost: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>`,
+    deep_sleep: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/><path d="M19 3v4"/><path d="M21 5h-4"/></svg>`,
+    daily_mix: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/></svg>`,
+  };
+
+  let moodCache = null;
+  let moodLoadingId = "";
+
+  async function ensureMoodPresets() {
+    if (moodCache) return moodCache;
+    try {
+      const data = await api("/api/mood/presets");
+      moodCache = data;
+      if (data.taste) {
+        appState.tasteGenres = Array.isArray(data.taste.tasteGenres) ? data.taste.tasteGenres : [];
+        appState.tasteExplore = Number.isFinite(Number(data.taste.tasteExplore)) ? Number(data.taste.tasteExplore) : 35;
+      }
+      return data;
+    } catch {
+      return null;
+    }
+  }
+
+  function exploreLabel(val) {
+    if (val <= 20) return "Ưu tiên bài quen thuộc";
+    if (val <= 50) return "Cân bằng quen & mới";
+    if (val <= 75) return "Khám phá mở rộng";
+    return "Đam mê khám phá nhạc mới";
+  }
+
+  async function renderHomeMoodStrip() {
+    const host = $("#home-mood-strip");
+    if (!host) return;
+    const data = await ensureMoodPresets();
+    if (!data || appState.view !== "home" || !$("#home-mood-strip")) return;
+    const presets = data.presets || [];
+    const genreCount = (appState.tasteGenres || []).length;
+    host.innerHTML = `
+      <div class="mood-strip-head">
+        <div>
+          <span class="mood-strip-title">Mood Flow</span>
+          <span class="mood-strip-sub">Một chạm mở ngay luồng nhạc đúng tâm trạng</span>
+        </div>
+        <button class="chip-btn mood-taste-btn" id="btn-open-taste-modal">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3"/><path d="M12 19v3"/><path d="M4.93 4.93l2.12 2.12"/><path d="M16.95 16.95l2.12 2.12"/><path d="M2 12h3"/><path d="M19 12h3"/></svg>
+          <span>Gu nhạc của bạn${genreCount ? ` (${genreCount})` : ""}</span>
+        </button>
+      </div>
+      <div class="mood-cards-grid">
+        ${presets.map((m) => `
+          <button class="mood-card ${moodLoadingId === m.id ? "loading" : ""}" data-mood-id="${esc(m.id)}"
+            style="--mood-a:${safeHex(m.accent, "#38BDF8")};--mood-b:${safeHex(m.accent2, "#A855F7")}">
+            <div class="mood-card-top">
+              <span class="mood-icon-wrap">${MOOD_ICONS[m.id] || MOOD_ICONS.daily_mix}</span>
+              ${m.autoSleepMinutes ? `<span class="mood-timer-chip">${Number(m.autoSleepMinutes)}p</span>` : ""}
+            </div>
+            <div class="mood-card-label"><span class="mood-dot"></span><span>${esc(m.label)}</span></div>
+            <div class="mood-card-sub">${esc(m.subtitle)}</div>
+          </button>`).join("")}
+      </div>
+    `;
+    host.querySelector("#btn-open-taste-modal")?.addEventListener("click", openTasteModal);
+    host.querySelectorAll(".mood-card[data-mood-id]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const moodId = btn.dataset.moodId;
+        if (!moodId || moodLoadingId) return;
+        moodLoadingId = moodId;
+        btn.classList.add("loading");
+        try {
+          const res = await api("/api/mood/start", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ mood: moodId, targetSize: 22 }),
+          });
+          const tracks = res.tracks || [];
+          if (!tracks.length) {
+            toast("Chưa tìm thấy bài hát phù hợp — hãy thử chọn thêm thể loại trong Gu nhạc của bạn");
+            return;
+          }
+          playTracksList(tracks, 0);
+          if (res.autoSleepMinutes) {
+            startSleepMinutes(Number(res.autoSleepMinutes));
+            toast(`Bắt đầu "${res.label}" (${tracks.length} bài) • Tự hẹn giờ tắt ${res.autoSleepMinutes} phút`, 3600);
+          } else {
+            toast(`Bắt đầu "${res.label}" (${tracks.length} bài)`, 3000);
+          }
+          navigate("nowplaying");
+        } catch {
+          toast("Không khởi tạo được Mood Flow lúc này");
+        } finally {
+          moodLoadingId = "";
+          btn.classList.remove("loading");
+        }
+      });
+    });
+  }
+  window.__renderHomeMoodStrip = renderHomeMoodStrip;
+
+  async function openTasteModal() {
+    const data = await ensureMoodPresets();
+    const genres = data?.genres || [
+      { id: "vpop", label: "V-Pop" }, { id: "ballad", label: "Ballad" },
+      { id: "rap_viet", label: "Rap Việt" }, { id: "indie", label: "Indie" },
+      { id: "jpop_anime", label: "J-Pop / Anime" }, { id: "us_uk", label: "US-UK" },
+      { id: "lofi", label: "Lo-fi" }, { id: "rnb", label: "R&B" },
+      { id: "bolero", label: "Bolero" },
+    ];
+    const backdrop = $("#app-modal-backdrop");
+    const card = $("#app-modal");
+    if (!backdrop || !card) return;
+    const selected = new Set(appState.tasteGenres || []);
+    let explore = Number.isFinite(Number(appState.tasteExplore)) ? Number(appState.tasteExplore) : 35;
+
+    const renderBody = () => {
+      card.innerHTML = `
+        <div class="modal-header">
+          <div>
+            <h3>Gu nhạc của bạn</h3>
+            <div class="setting-desc">Đồng bộ 2 chiều qua Sora Cloud giữa PC và Mobile</div>
+          </div>
+          <button class="icon-btn subtle" id="appm-close" title="Đóng"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+        </div>
+        <div class="taste-section">
+          <div class="taste-label">Thể loại yêu thích</div>
+          <div class="taste-genres-grid">
+            ${genres.map((g) => `<button class="taste-genre-pill ${selected.has(g.id) ? "active" : ""}" data-gid="${esc(g.id)}">${esc(g.label)}</button>`).join("")}
+          </div>
+        </div>
+        <div class="taste-section">
+          <div class="taste-slider-head">
+            <span class="taste-label" style="margin:0">Quen thuộc ↔ Khám phá</span>
+            <span class="muted-mono" id="taste-explore-val">${explore}%</span>
+          </div>
+          <input id="taste-explore-range" type="range" class="dsp-range taste-range" min="0" max="100" step="5" value="${explore}" />
+          <div class="taste-slider-ends">
+            <span>Quen thuộc</span>
+            <span id="taste-explore-desc" class="taste-explore-desc">${exploreLabel(explore)}</span>
+            <span>Khám phá</span>
+          </div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px">
+          <button class="secondary-btn" id="appm-cancel">Hủy</button>
+          <button class="primary-btn" id="taste-save-btn">Lưu &amp; áp dụng</button>
+        </div>
+      `;
+      card.querySelector("#appm-close")?.addEventListener("click", closeAppModal);
+      card.querySelector("#appm-cancel")?.addEventListener("click", closeAppModal);
+      card.querySelectorAll("[data-gid]").forEach((pill) => {
+        pill.addEventListener("click", () => {
+          const id = pill.dataset.gid;
+          if (selected.has(id)) selected.delete(id);
+          else selected.add(id);
+          pill.classList.toggle("active", selected.has(id));
+        });
+      });
+      const range = card.querySelector("#taste-explore-range");
+      range?.addEventListener("input", () => {
+        explore = Number(range.value);
+        const vEl = card.querySelector("#taste-explore-val");
+        const dEl = card.querySelector("#taste-explore-desc");
+        if (vEl) vEl.textContent = `${explore}%`;
+        if (dEl) dEl.textContent = exploreLabel(explore);
+      });
+      card.querySelector("#taste-save-btn")?.addEventListener("click", async () => {
+        const list = Array.from(selected);
+        try {
+          const res = await api("/api/mood/taste", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ tasteGenres: list, tasteExplore: explore }),
+          });
+          appState.tasteGenres = res.tasteGenres || list;
+          appState.tasteExplore = Number(res.tasteExplore ?? explore);
+          if (moodCache) moodCache.taste = { tasteGenres: appState.tasteGenres, tasteExplore: appState.tasteExplore };
+          closeAppModal();
+          renderHomeMoodStrip();
+          toast("Đã lưu gu nhạc của bạn!");
+        } catch {
+          toast("Không lưu được cài đặt gu nhạc");
+        }
+      });
+    };
+    renderBody();
+    backdrop.style.display = "flex";
+  }
+  window.__openTasteModal = openTasteModal;
+
+  /* ========================================================================
+     15. SORA JAM (Synced Listening Rooms + Discord Roles + Floating Reactions)
+     ======================================================================== */
+  const DISCORD_COLORS = [
+    "#EF4444", "#F97316", "#F59E0B", "#22C55E", "#14B8A6", "#38BDF8",
+    "#6366F1", "#A855F7", "#EC4899", "#FB7185", "#EAB308", "#94A3B8",
+  ];
+  const JAM_REACTIONS = ["🔥", "❤️", "✨", "😭", "🎧"];
+
+  const jamState = {
+    inRoom: false,
+    room: null,
+    members: [],
+    me: null,
+    status: { displayName: "", guestName: "", isSignedIn: false, rttMs: 0, clockOffsetMs: 0 },
+    clockOffsetMs: 0,
+    rttMs: 0,
+    lastDriftMs: 0,
+    lastDriftAction: "none",
+    pollTimer: null,
+    polling: false,
+    applyingRemote: false,
+    seenReactionIds: new Set(),
+    reactionsPrimed: false,
+    prebufferedTrackId: "",
+    searchResults: [],
+    searchBusy: false,
+    searchQuery: "",
+    searchTimer: null,
+    lobbyTab: "join",
+    showNickEdit: false,
+    customNickname: "",
+    lastSyncedTrackId: "",
+    roleEditorId: null,
+  };
+
+  function jamCan(perm) {
+    if (!jamState.inRoom || !jamState.me) return false;
+    if (jamState.me.isHost) return true;
+    return !!(jamState.me.permissions && jamState.me.permissions[perm]);
+  }
+
+  function updateJamIndicators() {
+    const dot = $("#nav-jam-dot");
+    const pill = $("#jam-player-pill");
+    const codeEl = $("#jam-player-pill-code");
+    const cntEl = $("#jam-player-pill-count");
+    if (dot) dot.style.display = jamState.inRoom ? "inline-block" : "none";
+    if (pill) pill.style.display = jamState.inRoom ? "inline-flex" : "none";
+    if (jamState.inRoom && jamState.room) {
+      if (codeEl) codeEl.textContent = jamState.room.roomCode || "JAM";
+      if (cntEl) cntEl.textContent = String((jamState.members || []).length || 1);
+    }
+    renderNowPlayingJamReactions();
+  }
+
+  function spawnFloatingReaction(emoji, roleColor = "#38BDF8", senderName = "") {
+    const layer = $("#jam-reaction-layer");
+    if (!layer || !JAM_REACTIONS.includes(emoji)) return;
+    const el = document.createElement("div");
+    el.className = "jam-float-particle";
+    const startX = 18 + Math.random() * 64; // viewport %
+    const driftX = (Math.random() - 0.5) * 110;
+    const rot = (Math.random() - 0.5) * 28;
+    const dur = 2100 + Math.random() * 700;
+    el.style.left = `${startX}%`;
+    el.style.setProperty("--rx-drift", `${driftX.toFixed(1)}px`);
+    el.style.setProperty("--rx-rot", `${rot.toFixed(1)}deg`);
+    el.style.setProperty("--rx-dur", `${Math.round(dur)}ms`);
+    el.style.setProperty("--rx-color", safeHex(roleColor, "#38BDF8"));
+    el.innerHTML = `<span class="jam-fp-emoji">${emoji}</span>${senderName ? `<span class="jam-fp-name">${esc(senderName)}</span>` : ""}`;
+    layer.appendChild(el);
+    // Keep DOM lean during bursts
+    while (layer.children.length > 26) layer.firstElementChild?.remove();
+    setTimeout(() => el.remove(), dur + 120);
+  }
+
+  function renderNowPlayingJamReactions() {
+    const bar = $("#np-jam-react-bar");
+    if (!bar) return;
+    if (!jamState.inRoom) {
+      bar.style.display = "none";
+      bar.innerHTML = "";
+      return;
+    }
+    bar.style.display = "inline-flex";
+    bar.innerHTML = `<span class="np-jam-tag">JAM ${esc(jamState.room?.roomCode || "")}</span>` +
+      JAM_REACTIONS.map((em) => `<button class="jam-rx-mini" data-jrx="${em}" title="Gửi biểu cảm ${em}">${em}</button>`).join("");
+    bar.querySelectorAll("[data-jrx]").forEach((b) => {
+      b.addEventListener("click", () => sendJamReaction(b.dataset.jrx));
+    });
+  }
+  window.__renderNowPlayingJamReactions = renderNowPlayingJamReactions;
+
+  function applyJamSnapshot(data, isInitialJoin = false) {
+    if (!data) return;
+    if (data.status) jamState.status = data.status;
+    if (data.kicked) {
+      stopJamPolling();
+      jamState.inRoom = false;
+      jamState.room = null;
+      jamState.members = [];
+      jamState.me = null;
+      jamState.reactionsPrimed = false;
+      jamState.seenReactionIds.clear();
+      updateJamIndicators();
+      toast("Bạn đã bị mời rời khỏi phòng Sora Jam");
+      if (appState.view === "jam") renderJamView();
+      return;
+    }
+    if (data.closed || !data.inRoom || !data.room) {
+      const wasIn = jamState.inRoom;
+      stopJamPolling();
+      jamState.inRoom = false;
+      jamState.room = null;
+      jamState.members = [];
+      jamState.me = null;
+      jamState.reactionsPrimed = false;
+      jamState.seenReactionIds.clear();
+      updateJamIndicators();
+      if (wasIn && data.closed) toast("Phòng Sora Jam đã đóng");
+      if (appState.view === "jam") renderJamView();
+      return;
+    }
+
+    jamState.inRoom = true;
+    jamState.room = data.room;
+    jamState.members = Array.isArray(data.members) ? data.members : [];
+    jamState.me = data.me || null;
+    if (Number.isFinite(Number(data.clockOffsetMs))) jamState.clockOffsetMs = Number(data.clockOffsetMs);
+    if (Number.isFinite(Number(data.rttMs))) jamState.rttMs = Number(data.rttMs);
+
+    // Handle floating reactions (skip historical items when first joining)
+    const rxs = jamState.room?.state?.reactions || [];
+    if (isInitialJoin || !jamState.reactionsPrimed) {
+      jamState.seenReactionIds.clear();
+      rxs.forEach((r) => jamState.seenReactionIds.add(r.id));
+      jamState.reactionsPrimed = true;
+    } else {
+      rxs.forEach((r) => {
+        if (r && r.id && !jamState.seenReactionIds.has(r.id)) {
+          jamState.seenReactionIds.add(r.id);
+          if (appState.view === "jam" || appState.view === "nowplaying") {
+            spawnFloatingReaction(r.emoji, r.roleColor, r.senderName);
+          }
+        }
+      });
+    }
+
+    syncJamAudioAndLyrics();
+    updateJamIndicators();
+    if (appState.view === "jam" && document.activeElement?.id !== "jam-search-input") renderJamView();
+  }
+
+  function computeJamTargetMs(pb) {
+    if (!pb) return 0;
+    const anchorPos = Math.max(0, Number(pb.anchorPositionMs || 0));
+    if (!pb.isPlaying) return anchorPos;
+    const anchorSrv = Number(pb.anchorServerMs || 0);
+    const rate = Math.max(0.5, Math.min(2.0, Number(pb.playbackRate || 1.0)));
+    const srvNow = Date.now() + Number(jamState.clockOffsetMs || 0);
+    return Math.max(0, Math.round(anchorPos + (srvNow - anchorSrv) * rate));
+  }
+
+  function computeJamDriftAction(targetMs, actualMs) {
+    const d = Math.round(targetMs - actualMs);
+    const ad = Math.abs(d);
+    if (ad <= 300) return { action: "none", driftMs: d, rate: 1.0, seekMs: null };
+    if (ad <= 1500) return { action: "nudge", driftMs: d, rate: d > 0 ? 1.04 : 0.96, seekMs: null };
+    return { action: "seek", driftMs: d, rate: 1.0, seekMs: Math.max(0, targetMs + 180) };
+  }
+
+  function syncJamAudioAndLyrics() {
+    if (!jamState.inRoom || !jamState.room) return;
+    const st = jamState.room.state || {};
+    const pb = st.playback || {};
+    const baseRate = Math.max(0.5, Math.min(2.0, Number(pb.playbackRate || 1.0)));
+    const jamOffsetSec = Math.max(-2, Math.min(2, Number(pb.lyricOffsetMs || 0) / 1000));
+    if (appState.lyricsData && Math.abs((appState.lyricsData.offset || 0) - jamOffsetSec) >= 0.05) {
+      appState.lyricsData.offset = jamOffsetSec;
+    }
+
+    const track = pb.track;
+    if (!track || !track.id) return;
+
+    // Keep Sora PC queue aligned with Jam track + upcoming shared queue
+    const upcomingTracks = (st.queue || []).map((q) => q.track).filter(Boolean);
+    jamState.applyingRemote = true;
+    try {
+      const curTrack = appState.queue[appState.currentIndex];
+      if (!curTrack || curTrack.id !== track.id) {
+        appState.queue = [track, ...upcomingTracks];
+        appState.currentIndex = 0;
+        jamState.lastSyncedTrackId = track.id;
+        jamState.prebufferedTrackId = "";
+        player.loadAndPlay(0, { autoplay: !!pb.isPlaying });
+        const initTarget = computeJamTargetMs(pb);
+        if (initTarget > 1500) {
+          const deckForJoin = player.active;
+          const doJoinSeek = () => {
+            if (!jamState.inRoom || appState.queue[appState.currentIndex]?.id !== track.id) return;
+            const liveTarget = computeJamTargetMs(pb);
+            jamState.applyingRemote = true;
+            try {
+              const dur = isFinite(deckForJoin.duration) && deckForJoin.duration > 0 ? deckForJoin.duration : 9999;
+              deckForJoin.currentTime = Math.max(0, Math.min(dur - 0.1, (liveTarget + 180) / 1000));
+            } catch {}
+            jamState.applyingRemote = false;
+          };
+          if (deckForJoin.readyState >= 1) setTimeout(doJoinSeek, 120);
+          else deckForJoin.addEventListener("loadedmetadata", doJoinSeek, { once: true });
+        }
+        return;
+      }
+
+      // Sync play / pause intent
+      const deck = player.active;
+      const shouldPlay = !!pb.isPlaying;
+      if (shouldPlay && deck.paused) {
+        player.isPlayingIntent = true;
+        deck.play().catch(() => {});
+      } else if (!shouldPlay && !deck.paused) {
+        player.isPlayingIntent = false;
+        deck.pause();
+      }
+
+      // 3-tier drift correction
+      const targetMs = computeJamTargetMs(pb);
+      const actualMs = (deck.currentTime || 0) * 1000;
+      const corr = computeJamDriftAction(targetMs, actualMs);
+      jamState.lastDriftMs = corr.driftMs;
+      jamState.lastDriftAction = corr.action;
+      if (corr.action === "seek" && corr.seekMs != null && isFinite(deck.duration) && deck.duration > 0) {
+        deck.currentTime = Math.max(0, Math.min(deck.duration - 0.1, corr.seekMs / 1000));
+        deck.playbackRate = baseRate;
+      } else if (corr.action === "nudge" && shouldPlay) {
+        deck.playbackRate = Number((baseRate * corr.rate).toFixed(3));
+      } else {
+        deck.playbackRate = baseRate;
+      }
+      updateTransportUI();
+    } finally {
+      jamState.applyingRemote = false;
+    }
+  }
+
+  // Pre-buffer next Jam queue track & synced lyrics 15s ahead
+  window.__jamOnPlaybackTick = (cur, total) => {
+    if (!jamState.inRoom || !jamState.room) return;
+    if (total > 20 && total - cur <= 15) {
+      const nextItem = (jamState.room.state?.queue || [])[0];
+      const nextTrack = nextItem?.track;
+      if (nextTrack && nextTrack.id && jamState.prebufferedTrackId !== nextTrack.id) {
+        jamState.prebufferedTrackId = nextTrack.id;
+        fetch("/api/prefetch", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ids: [nextTrack.id] }),
+        })
+          .then((r) => r.json())
+          .then((data) => {
+            Object.assign(appState.prefetchStatuses, data.statuses || {});
+            player.preloadStandbyIfReady(nextTrack);
+          })
+          .catch(() => {});
+        fetch("/api/lyrics/prefetch", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ tracks: [{ id: nextTrack.id, title: nextTrack.title || "", artist: nextTrack.artist || "", duration: Number(nextTrack.duration || 0) }] }),
+        }).catch(() => {});
+      }
+    }
+  };
+
+  window.__jamOnLocalPlayback = async (action, posMs) => {
+    if (!jamState.inRoom || jamState.applyingRemote || !jamCan("canControlPlayback")) return;
+    try {
+      const data = await api("/api/jam/playback", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action, positionMs: Math.max(0, Math.round(posMs || 0)) }),
+      });
+      applyJamSnapshot(data);
+    } catch {}
+  };
+
+  window.__jamTryNext = () => {
+    if (!jamState.inRoom || jamState.applyingRemote) return false;
+    if (!jamCan("canControlPlayback")) {
+      toast("Role của bạn chưa có quyền chuyển bài trong phòng Jam");
+      return true;
+    }
+    const q = jamState.room?.state?.queue || [];
+    if (!q.length) {
+      toast("Hàng đợi chung đang trống — hãy thêm bài nhé!");
+      return true;
+    }
+    api("/api/jam/playback", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "next" }),
+    })
+      .then((d) => applyJamSnapshot(d))
+      .catch(() => toast("Không chuyển được bài trong phòng Jam"));
+    return true;
+  };
+
+  function startJamPolling() {
+    stopJamPolling();
+    const loop = async () => {
+      if (!jamState.inRoom) return;
+      if (!jamState.polling) {
+        jamState.polling = true;
+        try {
+          const data = await api("/api/jam/state");
+          applyJamSnapshot(data);
+        } catch {} finally {
+          jamState.polling = false;
+        }
+      }
+      if (jamState.inRoom) {
+        jamState.pollTimer = setTimeout(loop, appState.view === "jam" ? 2000 : 3500);
+      }
+    };
+    jamState.pollTimer = setTimeout(loop, 2000);
+  }
+
+  function stopJamPolling() {
+    if (jamState.pollTimer) {
+      clearTimeout(jamState.pollTimer);
+      jamState.pollTimer = null;
+    }
+  }
+
+  async function refreshJamStatus() {
+    try {
+      const st = await api("/api/jam/status");
+      jamState.status = st;
+      if (st.inRoom) {
+        const data = await api("/api/jam/state");
+        applyJamSnapshot(data, true);
+        if (jamState.inRoom) startJamPolling();
+      } else {
+        updateJamIndicators();
+      }
+    } catch {}
+  }
+  window.__refreshJamStatus = refreshJamStatus;
+
+  async function sendJamReaction(emoji) {
+    if (!jamState.inRoom) return;
+    spawnFloatingReaction(emoji, jamState.me?.roleColor || "#38BDF8", jamState.me?.displayName || "");
+    try {
+      const data = await api("/api/jam/react", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ emoji }),
+      });
+      // Mark latest reaction seen so our own poll doesn't double-spawn
+      const rxs = data?.room?.state?.reactions || [];
+      if (rxs.length) jamState.seenReactionIds.add(rxs[rxs.length - 1].id);
+      applyJamSnapshot(data);
+    } catch {}
+  }
+
+  function latencyBadgeInfo() {
+    const absD = Math.abs(jamState.lastDriftMs || 0);
+    const rtt = Number(jamState.rttMs || 0);
+    if (absD <= 300) return { cls: "ok", text: `Khớp ${absD}ms • RTT ${rtt}ms` };
+    if (absD <= 1500) return { cls: "warn", text: `Tinh chỉnh ${absD}ms • RTT ${rtt}ms` };
+    return { cls: "lag", text: `Đang tua ${absD}ms • RTT ${rtt}ms` };
+  }
+
+  function renderJamView() {
+    const stage = $("#main-stage");
+    if (!stage) return;
+    if (!jamState.inRoom || !jamState.room) {
+      const identityLabel = jamState.status.displayName || jamState.status.guestName || "User-0000X (tự cấp)";
+      const isJoin = jamState.lobbyTab !== "create";
+      const curTrack = appState.queue[appState.currentIndex];
+      stage.innerHTML = `
+        <div class="jam-lobby-wrap">
+          <div class="jam-hero">
+            <div class="jam-hero-icon">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 14v-3a9 9 0 0 1 18 0v3"/><path d="M21 15a2 2 0 0 1-2 2h-1a1.5 1.5 0 0 1-1.5-1.5v-3A1.5 1.5 0 0 1 18 11h1a2 2 0 0 1 2 2z"/><path d="M3 15a2 2 0 0 0 2 2h1a1.5 1.5 0 0 0 1.5-1.5v-3A1.5 1.5 0 0 0 6 11H5a2 2 0 0 0-2 2z"/><path d="M9.5 14v-2"/><path d="M12 15v-4"/><path d="M14.5 14v-2"/></svg>
+            </div>
+            <h1 class="jam-hero-title">Sora Jam</h1>
+            <p class="jam-hero-sub">Nghe nhạc đồng bộ thời gian thực cùng bạn bè — không cần đăng nhập</p>
+            <button type="button" class="jam-id-pill" id="btn-jam-toggle-nick" title="Bấm để đặt biệt danh">
+              <span class="jam-id-dot"></span>
+              <span>${esc(jamState.customNickname || identityLabel)}</span>
+              <span class="jam-id-edit-hint">Đổi tên</span>
+            </button>
+          </div>
+
+          <div class="jam-hub-card">
+            ${jamState.showNickEdit ? `
+              <div class="jam-nick-drawer">
+                <label for="jam-custom-name">Biệt danh trong phòng (để trống dùng ${esc(identityLabel)})</label>
+                <input id="jam-custom-name" class="modal-input" maxlength="60" placeholder="Ví dụ: An, Linh, DJ Đêm..." value="${esc(jamState.customNickname || "")}" />
+              </div>` : ""}
+
+            <div class="jam-seg-bar">
+              <button type="button" class="jam-seg-btn ${isJoin ? "active" : ""}" data-jam-tab="join">Vào bằng mã</button>
+              <button type="button" class="jam-seg-btn ${!isJoin ? "active" : ""}" data-jam-tab="create">Tạo phòng mới</button>
+            </div>
+
+            ${isJoin ? `
+              <div class="modal-field">
+                <label for="jam-join-code">Mã phòng (6 ký tự)</label>
+                <input id="jam-join-code" class="jam-code-input" maxlength="6" placeholder="ABCDEF" autocomplete="off" spellcheck="false" />
+              </div>
+              <button class="primary-btn jam-wide-btn" id="btn-jam-join">Vào phòng ngay</button>
+            ` : `
+              <div class="modal-field">
+                <label for="jam-room-name">Tên phòng nghe chung</label>
+                <input id="jam-room-name" class="modal-input" maxlength="60" value="Phòng nghe Sora" placeholder="Ví dụ: Chill đêm cuối tuần..." />
+              </div>
+              <label class="jam-chk-row">
+                <input type="checkbox" id="jam-share-current" ${curTrack ? "checked" : "disabled"} />
+                <span>Chia sẻ bài đang phát${curTrack ? `: ${esc(curTrack.title)}` : " (chưa có)"}</span>
+              </label>
+              <button class="primary-btn jam-wide-btn" id="btn-jam-create">Tạo phòng mới</button>
+            `}
+          </div>
+
+          <div class="jam-hints-row">
+            <span>Đồng bộ &lt; 300ms</span>
+            <span>•</span>
+            <span>Role kiểu Discord</span>
+            <span>•</span>
+            <span>Không cần tài khoản</span>
+          </div>
+        </div>
+      `;
+
+      $("#btn-jam-toggle-nick")?.addEventListener("click", () => {
+        jamState.showNickEdit = !jamState.showNickEdit;
+        renderJamView();
+        if (jamState.showNickEdit) $("#jam-custom-name")?.focus();
+      });
+      $("#jam-custom-name")?.addEventListener("input", (e) => {
+        jamState.customNickname = e.target.value;
+      });
+      stage.querySelectorAll("[data-jam-tab]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          jamState.lobbyTab = btn.dataset.jamTab === "create" ? "create" : "join";
+          renderJamView();
+        });
+      });
+
+      const codeInput = $("#jam-join-code");
+      codeInput?.addEventListener("input", () => {
+        codeInput.value = codeInput.value.toUpperCase().replace(/[^A-HJ-NP-Z2-9]/g, "").slice(0, 6);
+      });
+
+      const doCreate = async () => {
+        const btn = $("#btn-jam-create");
+        const roomName = $("#jam-room-name")?.value.trim() || "Phòng nghe Sora";
+        const displayName = (jamState.customNickname || $("#jam-custom-name")?.value || "").trim() || null;
+        const shareCur = !!$("#jam-share-current")?.checked;
+        const cur = shareCur ? appState.queue[appState.currentIndex] : null;
+        btn.disabled = true;
+        btn.textContent = "Đang tạo phòng...";
+        try {
+          const data = await api("/api/jam/create", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              name: roomName,
+              displayName,
+              initialTrack: cur && cur.source !== "local" ? cur : null,
+              positionMs: cur ? Math.round((player.active.currentTime || 0) * 1000) : 0,
+              isPlaying: cur ? !player.active.paused : false,
+            }),
+          });
+          applyJamSnapshot(data, true);
+          startJamPolling();
+          toast(`Đã tạo phòng ${data.room.roomCode}`);
+        } catch (err) {
+          toast("Không tạo được phòng Sora Jam");
+          btn.disabled = false;
+          btn.textContent = "Tạo phòng mới";
+        }
+      };
+
+      const doJoin = async () => {
+        const code = (codeInput?.value || "").trim().toUpperCase();
+        if (code.length !== 6) {
+          toast("Vui lòng nhập đủ 6 ký tự mã phòng");
+          return;
+        }
+        const btn = $("#btn-jam-join");
+        const displayName = (jamState.customNickname || $("#jam-custom-name")?.value || "").trim() || null;
+        btn.disabled = true;
+        btn.textContent = "Đang vào phòng...";
+        try {
+          const data = await api("/api/jam/join", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ roomCode: code, displayName }),
+          });
+          applyJamSnapshot(data, true);
+          startJamPolling();
+          toast(`Đã vào phòng ${data.room.roomCode}`);
+        } catch {
+          toast("Không tìm thấy phòng hoặc mã phòng không hợp lệ");
+          btn.disabled = false;
+          btn.textContent = "Vào phòng ngay";
+        }
+      };
+
+      $("#btn-jam-create")?.addEventListener("click", doCreate);
+      $("#btn-jam-join")?.addEventListener("click", doJoin);
+      codeInput?.addEventListener("keydown", (e) => { if (e.key === "Enter") doJoin(); });
+      return;
+    }
+
+    // Active Jam Room View
+    const room = jamState.room;
+    const st = room.state || {};
+    const pb = st.playback || {};
+    const queue = st.queue || [];
+    const tr = pb.track;
+    const canCtrl = jamCan("canControlPlayback");
+    const canAdd = jamCan("canAddQueue");
+    const canEditQ = jamCan("canEditQueue");
+    const canRoles = jamCan("canManageMembers") || !!jamState.me?.isHost;
+    const offsetSec = (Number(pb.lyricOffsetMs || 0) / 1000).toFixed(1);
+    const lat = latencyBadgeInfo();
+
+    // Preserve active search input focus/value across 2s polls
+    const activeSearch = document.activeElement?.id === "jam-search-input";
+    const prevScroll = stage.scrollTop;
+
+    stage.innerHTML = `
+      <div class="jam-room-wrap">
+        <div class="jam-room-header">
+          <div class="jam-room-head-left">
+            <button class="jam-code-chip" id="btn-jam-copy-code" title="Bấm để sao chép mã phòng">
+              <span class="jam-code-lbl">MÃ PHÒNG</span>
+              <span class="jam-code-val">${esc(room.roomCode)}</span>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            </button>
+            <div class="jam-room-title-box">
+              <h2>${esc(room.name)}</h2>
+              <span class="setting-desc">${jamState.members.length} thành viên • Revision #${Number(room.revision || 1)}</span>
+            </div>
+          </div>
+          <div class="jam-room-head-right">
+            <span class="jam-sync-badge ${lat.cls}"><span class="jam-sync-dot"></span>${esc(lat.text)}</span>
+            <button class="danger-btn jam-leave-btn" id="btn-jam-leave">Rời phòng</button>
+          </div>
+        </div>
+
+        <div class="jam-room-grid">
+          <div class="jam-col-main">
+            <div class="jam-deck-card">
+              <div class="jam-deck-top">
+                <div class="jam-deck-cover">
+                  ${tr?.thumbnail ? `<img src="${esc(tr.thumbnail)}" alt="" />` : `<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.4"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>`}
+                </div>
+                <div class="jam-deck-meta">
+                  <div class="jam-deck-kicker">${pb.isPlaying ? "Đang phát đồng bộ" : "Đang tạm dừng"}</div>
+                  <div class="jam-deck-title">${esc(tr ? tr.title : "Chưa có bài hát nào")}</div>
+                  <div class="jam-deck-artist">${esc(tr ? tr.artist : "Thêm bài hát vào hàng đợi bên dưới để bắt đầu")}</div>
+                </div>
+                <div class="jam-deck-controls">
+                  <button class="play-btn jam-play-btn" id="btn-jam-toggle-play" ${!canCtrl || !tr ? "disabled" : ""} title="${canCtrl ? "Phát / Tạm dừng đồng bộ" : "Bạn chưa có quyền điều khiển"}">
+                    ${pb.isPlaying
+                      ? `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>`
+                      : `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>`}
+                  </button>
+                  <button class="icon-btn subtle" id="btn-jam-next" ${!canCtrl || !queue.length ? "disabled" : ""} title="Chuyển bài tiếp theo trong hàng đợi chung">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z"/></svg>
+                  </button>
+                </div>
+              </div>
+
+              <div class="jam-deck-tools">
+                <div class="jam-offset-stepper" title="Chỉnh lệch nhịp lời hát đồng bộ (-2.0s .. +2.0s)">
+                  <span class="jam-tool-lbl">Lệch lời</span>
+                  <button class="jam-step-btn" id="btn-jam-off-minus" ${!canCtrl ? "disabled" : ""}>−</button>
+                  <span class="jam-step-val">${Number(pb.lyricOffsetMs || 0) >= 0 ? "+" : ""}${offsetSec}s</span>
+                  <button class="jam-step-btn" id="btn-jam-off-plus" ${!canCtrl ? "disabled" : ""}>+</button>
+                </div>
+                <div class="jam-rx-bar">
+                  ${JAM_REACTIONS.map((em) => `<button class="jam-rx-btn" data-jrx="${em}" title="Thả cảm xúc ${em}">${em}</button>`).join("")}
+                </div>
+              </div>
+            </div>
+
+            <div class="jam-panel">
+              <div class="jam-panel-head">
+                <div>
+                  <h3>Hàng đợi chung <span class="muted-mono">(${queue.length})</span></h3>
+                </div>
+                <button class="chip-btn" id="btn-jam-add-current" ${!canAdd || !appState.queue[appState.currentIndex] ? "disabled" : ""}>+ Thêm bài đang phát</button>
+              </div>
+              <div class="jam-search-box">
+                <input id="jam-search-input" class="modal-input jam-search-input" value="${esc(jamState.searchQuery)}" placeholder="${canAdd ? "Tìm nhanh bài hát trên YouTube Music để thêm vào phòng..." : "Role của bạn chưa có quyền thêm bài"}" ${!canAdd ? "disabled" : ""} />
+                <div id="jam-search-results" class="jam-search-results" style="${jamState.searchResults.length ? "display:flex" : "display:none"}">
+                  ${jamState.searchResults.slice(0, 6).map((r, i) => `
+                    <div class="jam-sr-row">
+                      <img src="${esc(r.thumbnail || ytFallbackThumb(r))}" alt="" onerror="this.style.visibility='hidden'" />
+                      <div class="jam-sr-meta">
+                        <div class="jam-sr-title">${esc(r.title)}</div>
+                        <div class="jam-sr-sub">${esc(r.artist)}</div>
+                      </div>
+                      <button class="chip-btn" data-add-sr="${i}">+ Thêm</button>
+                    </div>`).join("")}
+                </div>
+              </div>
+              <div class="jam-queue-list">
+                ${queue.length ? queue.map((item, idx) => {
+                  const canRm = canEditQ || item.addedByUid === jamState.me?.uid;
+                  const rColor = safeHex(item.addedByRoleColor, "#94A3B8");
+                  return `
+                    <div class="jam-queue-row">
+                      <span class="jam-q-idx">${idx + 1}</span>
+                      <img src="${esc(item.track.thumbnail || ytFallbackThumb(item.track))}" alt="" onerror="this.style.visibility='hidden'" />
+                      <div class="jam-q-meta">
+                        <div class="jam-q-title">${esc(item.track.title)}</div>
+                        <div class="jam-q-sub">
+                          <span>${esc(item.track.artist)}</span>
+                          <span class="jam-q-sep">•</span>
+                          <span>Thêm bởi ${esc(item.addedByName)}</span>
+                          <span class="jam-role-badge" style="--rc:${rColor}">${esc(item.addedByRoleName)}</span>
+                        </div>
+                      </div>
+                      ${canRm ? `<button class="icon-btn subtle jam-rm-btn" data-rm-qid="${esc(item.queueId)}" title="Xóa khỏi hàng đợi"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>` : ""}
+                    </div>`;
+                }).join("") : `<div class="jam-empty">Chưa có bài tiếp theo. Tìm bài hát hoặc bấm "+ Thêm bài đang phát".</div>`}
+              </div>
+            </div>
+          </div>
+
+          <div class="jam-col-side">
+            <div class="jam-panel">
+              <div class="jam-panel-head">
+                <h3>Thành viên <span class="muted-mono">(${jamState.members.length})</span></h3>
+                <button class="chip-btn" id="btn-jam-roles">${canRoles ? "Quản lý Role (Discord)" : "Xem Role"}</button>
+              </div>
+              <div class="jam-members-list">
+                ${jamState.members.map((m) => {
+                  const rColor = safeHex(m.roleColor, "#94A3B8");
+                  const init = (m.displayName || "U").slice(0, 1).toUpperCase();
+                  return `
+                    <div class="jam-member-row">
+                      <span class="jam-member-avatar" style="--rc:${rColor}">${esc(init)}</span>
+                      <div class="jam-member-meta">
+                        <div class="jam-member-name">
+                          <span>${esc(m.displayName)}</span>
+                          ${m.isMe ? `<span class="jam-you-tag">Bạn</span>` : ""}
+                        </div>
+                        <div class="jam-member-sub">
+                          <span class="jam-role-badge" style="--rc:${rColor}">${esc(m.roleName)}</span>
+                          <span class="jam-plat-tag">${m.platform === "mobile" ? "Mobile" : "PC"}</span>
+                        </div>
+                      </div>
+                      <span class="jam-online-dot ${m.online ? "on" : ""}" title="${m.online ? "Đang trực tuyến" : "Tạm vắng"}"></span>
+                    </div>`;
+                }).join("")}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    stage.scrollTop = prevScroll;
+    if (activeSearch) {
+      const inp = $("#jam-search-input");
+      if (inp) {
+        inp.focus();
+        inp.setSelectionRange(inp.value.length, inp.value.length);
+      }
+    }
+
+    $("#btn-jam-copy-code")?.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(room.roomCode);
+        toast(`Đã sao chép mã phòng ${room.roomCode}`);
+      } catch {
+        toast(`Mã phòng: ${room.roomCode}`);
+      }
+    });
+    $("#btn-jam-leave")?.addEventListener("click", async () => {
+      stopJamPolling();
+      await api("/api/jam/leave", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) }).catch(() => {});
+      jamState.inRoom = false;
+      jamState.room = null;
+      jamState.members = [];
+      jamState.me = null;
+      const rxLayer = $("#jam-reaction-layer");
+      if (rxLayer) rxLayer.innerHTML = "";
+      updateJamIndicators();
+      renderJamView();
+      toast("Đã rời phòng Sora Jam");
+    });
+    $("#btn-jam-toggle-play")?.addEventListener("click", async () => {
+      const act = pb.isPlaying ? "pause" : "play";
+      try {
+        const data = await api("/api/jam/playback", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: act, positionMs: Math.round((player.active.currentTime || 0) * 1000) }),
+        });
+        applyJamSnapshot(data);
+      } catch {
+        toast("Không điều khiển được phòng Jam");
+      }
+    });
+    $("#btn-jam-next")?.addEventListener("click", () => window.__jamTryNext?.());
+
+    const stepOffset = async (deltaMs) => {
+      const next = Math.max(-2000, Math.min(2000, Number(pb.lyricOffsetMs || 0) + deltaMs));
+      try {
+        const data = await api("/api/jam/playback", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "set_offset", lyricOffsetMs: next }),
+        });
+        applyJamSnapshot(data);
+      } catch {
+        toast("Không chỉnh được độ lệch lời");
+      }
+    };
+    $("#btn-jam-off-minus")?.addEventListener("click", () => stepOffset(-200));
+    $("#btn-jam-off-plus")?.addEventListener("click", () => stepOffset(200));
+
+    stage.querySelectorAll(".jam-rx-btn[data-jrx]").forEach((b) => {
+      b.addEventListener("click", () => sendJamReaction(b.dataset.jrx));
+    });
+
+    $("#btn-jam-add-current")?.addEventListener("click", async () => {
+      const cur = appState.queue[appState.currentIndex];
+      if (!cur || cur.source === "local") {
+        toast("Chỉ hỗ trợ thêm bài hát YouTube/YouTube Music vào Jam");
+        return;
+      }
+      try {
+        const data = await api("/api/jam/queue/add", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ track: cur }),
+        });
+        applyJamSnapshot(data);
+        toast(`Đã thêm "${cur.title}" vào hàng đợi chung`);
+      } catch {
+        toast("Không thêm được bài vào hàng đợi");
+      }
+    });
+
+    const srInp = $("#jam-search-input");
+    srInp?.addEventListener("input", () => {
+      jamState.searchQuery = srInp.value;
+      clearTimeout(jamState.searchTimer);
+      const q = srInp.value.trim();
+      if (!q) {
+        jamState.searchResults = [];
+        const box = $("#jam-search-results");
+        if (box) box.style.display = "none";
+        return;
+      }
+      jamState.searchTimer = setTimeout(async () => {
+        try {
+          const res = await api(`/api/search?q=${encodeURIComponent(q)}&filter=songs`);
+          jamState.searchResults = (res.items || []).filter((x) => x && x.id);
+          if (appState.view === "jam") renderJamView();
+        } catch {}
+      }, 320);
+    });
+
+    stage.querySelectorAll("[data-add-sr]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const item = jamState.searchResults[Number(btn.dataset.addSr)];
+        if (!item) return;
+        try {
+          const data = await api("/api/jam/queue/add", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ track: item }),
+          });
+          jamState.searchQuery = "";
+          jamState.searchResults = [];
+          applyJamSnapshot(data);
+          toast(`Đã thêm "${item.title}"`);
+        } catch {
+          toast("Không thêm được bài hát");
+        }
+      });
+    });
+
+    stage.querySelectorAll("[data-rm-qid]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          const data = await api("/api/jam/queue/remove", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ queueId: btn.dataset.rmQid }),
+          });
+          applyJamSnapshot(data);
+        } catch {
+          toast("Không xóa được bài khỏi hàng đợi");
+        }
+      });
+    });
+
+    $("#btn-jam-roles")?.addEventListener("click", openJamRolesModal);
+  }
+  window.__renderJamView = renderJamView;
+
+  function openJamRolesModal() {
+    const backdrop = $("#app-modal-backdrop");
+    const card = $("#app-modal");
+    if (!backdrop || !card || !jamState.room) return;
+    const isHost = !!jamState.me?.isHost;
+    const canManage = jamCan("canManageMembers") || isHost;
+    let editingId = jamState.roleEditorId || (jamState.room.state?.roles?.[0]?.id) || "new";
+
+    const renderModal = () => {
+      const roles = jamState.room?.state?.roles || [];
+      const curRole = editingId === "new" ? null : roles.find((r) => r.id === editingId) || roles[0];
+      if (!curRole && editingId !== "new") editingId = "new";
+      const formName = curRole ? curRole.name : "";
+      const formColor = curRole ? safeHex(curRole.color, "#38BDF8") : "#38BDF8";
+      const perms = curRole ? (curRole.permissions || {}) : { canControlPlayback: false, canAddQueue: true, canEditQueue: false, canManageMembers: false };
+      const isSys = !!curRole?.isSystem;
+
+      card.classList.add("jam-roles-modal");
+      card.innerHTML = `
+        <div class="modal-header">
+          <div>
+            <h3>Quản lý Role (Discord)</h3>
+            <div class="setting-desc">Phân quyền linh hoạt &amp; chọn màu badge cho thành viên (${roles.length}/10 role)</div>
+          </div>
+          <button class="icon-btn subtle" id="appm-close" title="Đóng"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+        </div>
+        <div class="jam-roles-layout">
+          <div class="jam-roles-sidebar">
+            ${roles.map((r) => `
+              <button class="jam-role-item ${editingId === r.id ? "active" : ""}" data-select-role="${esc(r.id)}">
+                <span class="jam-role-dot" style="background:${safeHex(r.color)}"></span>
+                <span class="jam-role-iname">${esc(r.name)}</span>
+              </button>`).join("")}
+            ${canManage && roles.length < 10 ? `<button class="jam-role-item new ${editingId === "new" ? "active" : ""}" data-select-role="new">+ Tạo Role mới</button>` : ""}
+          </div>
+          <div class="jam-roles-editor">
+            <div class="modal-field">
+              <label for="jr-name">Tên role</label>
+              <input id="jr-name" class="modal-input" maxlength="32" value="${esc(formName)}" placeholder="Ví dụ: DJ, VIP, Moderator..." ${!canManage ? "disabled" : ""} />
+            </div>
+            <div class="modal-field">
+              <label>Màu badge Discord</label>
+              <div class="jam-swatch-grid">
+                ${DISCORD_COLORS.map((c) => `<button type="button" class="jam-swatch ${formColor === c ? "active" : ""}" data-color="${c}" style="background:${c}" title="${c}" ${!canManage ? "disabled" : ""}></button>`).join("")}
+              </div>
+              <div class="jam-hex-row">
+                <span class="jam-hex-preview" id="jr-color-preview" style="background:${formColor}"></span>
+                <input id="jr-hex" class="modal-input jam-hex-input" maxlength="7" value="${formColor}" placeholder="#38BDF8" ${!canManage ? "disabled" : ""} />
+                <span class="jam-role-badge" id="jr-badge-preview" style="--rc:${formColor}">${esc(formName || "Xem trước")}</span>
+              </div>
+            </div>
+            <div class="jam-perms-list">
+              ${[
+                ["canControlPlayback", "Điều khiển phát nhạc", "Play, Pause, Tua, Chuyển bài & Chỉnh lệch lời"],
+                ["canAddQueue", "Thêm bài vào hàng đợi", "Tìm và đẩy bài mới vào danh sách chung"],
+                ["canEditQueue", "Chỉnh sửa / Xóa hàng đợi", "Xóa bài do thành viên khác thêm"],
+                ["canManageMembers", "Quản lý thành viên & Role", "Tạo/sửa role và mời thành viên rời phòng"],
+              ].map(([k, title, desc]) => `
+                <div class="setting-row jam-perm-row">
+                  <div>
+                    <div style="font-size:12.5px;font-weight:600">${title}</div>
+                    <div class="setting-desc">${desc}</div>
+                  </div>
+                  <label class="switch"><input type="checkbox" data-perm="${k}" ${perms[k] ? "checked" : ""} ${!canManage || (curRole?.id === "host") ? "disabled" : ""} /><span class="switch-slider"></span></label>
+                </div>`).join("")}
+            </div>
+            ${canManage ? `
+              <div class="jam-role-actions">
+                ${curRole && !isSys ? `<button class="danger-btn" id="jr-delete-btn">Xóa role</button>` : `<span></span>`}
+                <button class="primary-btn" id="jr-save-btn">${curRole ? "Lưu role" : "Tạo role"}</button>
+              </div>` : ""}
+          </div>
+        </div>
+        <div class="jam-roles-members">
+          <div class="taste-label" style="margin-bottom:8px">Gán role &amp; quản lý thành viên</div>
+          <div class="jam-rm-list">
+            ${jamState.members.map((m) => `
+              <div class="jam-rm-row">
+                <div class="jam-rm-name">
+                  <span class="jam-role-dot" style="background:${safeHex(m.roleColor)}"></span>
+                  <span>${esc(m.displayName)}</span>
+                  ${m.isHost ? `<span class="jam-you-tag">Chủ phòng</span>` : ""}
+                </div>
+                <div class="jam-rm-controls">
+                  <select class="jam-role-select" data-assign-uid="${esc(m.uid)}" ${!isHost || m.isHost ? "disabled" : ""}>
+                    ${roles.map((r) => `<option value="${esc(r.id)}" ${m.roleId === r.id ? "selected" : ""}>${esc(r.name)}</option>`).join("")}
+                  </select>
+                  ${canManage && !m.isHost && !m.isMe ? `<button class="chip-btn danger-subtle" data-kick-uid="${esc(m.uid)}">Kick</button>` : ""}
+                </div>
+              </div>`).join("")}
+          </div>
+        </div>
+      `;
+
+      card.querySelector("#appm-close")?.addEventListener("click", () => {
+        card.classList.remove("jam-roles-modal");
+        closeAppModal();
+      });
+      card.querySelectorAll("[data-select-role]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          editingId = btn.dataset.selectRole;
+          jamState.roleEditorId = editingId;
+          renderModal();
+        });
+      });
+
+      const nameInp = card.querySelector("#jr-name");
+      const hexInp = card.querySelector("#jr-hex");
+      const previewDot = card.querySelector("#jr-color-preview");
+      const badgePrev = card.querySelector("#jr-badge-preview");
+      const syncPreview = (col) => {
+        const clean = safeHex(col, formColor);
+        if (previewDot) previewDot.style.background = clean;
+        if (badgePrev) {
+          badgePrev.style.setProperty("--rc", clean);
+          badgePrev.textContent = nameInp?.value.trim() || "Xem trước";
+        }
+        card.querySelectorAll(".jam-swatch").forEach((sw) => sw.classList.toggle("active", sw.dataset.color === clean));
+      };
+      nameInp?.addEventListener("input", () => syncPreview(hexInp?.value));
+      hexInp?.addEventListener("input", () => syncPreview(hexInp.value));
+      card.querySelectorAll(".jam-swatch").forEach((sw) => {
+        sw.addEventListener("click", () => {
+          if (hexInp) hexInp.value = sw.dataset.color;
+          syncPreview(sw.dataset.color);
+        });
+      });
+
+      card.querySelector("#jr-save-btn")?.addEventListener("click", async () => {
+        const name = (nameInp?.value || "").trim();
+        const color = (hexInp?.value || "").trim().toUpperCase();
+        if (!name) { toast("Vui lòng nhập tên role"); return; }
+        if (!/^#[0-9A-F]{6}$/.test(color)) { toast("Mã màu hex không hợp lệ"); return; }
+        const permissions = {};
+        card.querySelectorAll("[data-perm]").forEach((chk) => { permissions[chk.dataset.perm] = !!chk.checked; });
+        try {
+          const data = curRole
+            ? await api("/api/jam/roles", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: curRole.id, name, color, permissions }) })
+            : await api("/api/jam/roles", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, color, permissions }) });
+          applyJamSnapshot(data);
+          if (!curRole) {
+            const added = (data.room?.state?.roles || []).slice(-1)[0];
+            if (added) editingId = added.id;
+          }
+          toast(curRole ? "Đã cập nhật role" : "Đã tạo role mới");
+          renderModal();
+        } catch {
+          toast("Không lưu được role");
+        }
+      });
+
+      card.querySelector("#jr-delete-btn")?.addEventListener("click", async () => {
+        if (!curRole || curRole.isSystem) return;
+        try {
+          const data = await api(`/api/jam/roles?id=${encodeURIComponent(curRole.id)}`, { method: "DELETE" });
+          applyJamSnapshot(data);
+          editingId = "host";
+          toast("Đã xóa role");
+          renderModal();
+        } catch {
+          toast("Không xóa được role");
+        }
+      });
+
+      card.querySelectorAll("[data-assign-uid]").forEach((sel) => {
+        sel.addEventListener("change", async () => {
+          try {
+            const data = await api("/api/jam/members/role", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ uid: sel.dataset.assignUid, roleId: sel.value }),
+            });
+            applyJamSnapshot(data);
+            toast("Đã cập nhật role thành viên");
+            renderModal();
+          } catch {
+            toast("Chỉ Chủ phòng mới có thể đổi role thành viên");
+            renderModal();
+          }
+        });
+      });
+
+      card.querySelectorAll("[data-kick-uid]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          try {
+            const data = await api("/api/jam/members/kick", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ uid: btn.dataset.kickUid }),
+            });
+            applyJamSnapshot(data);
+            toast("Đã mời thành viên rời phòng");
+            renderModal();
+          } catch {
+            toast("Không thể kick thành viên này");
+          }
+        });
+      });
+    };
+
+    renderModal();
+    backdrop.style.display = "flex";
+  }
 
   window.__closeAllPopups = () => {
     hideContextMenu();
@@ -1370,7 +2584,10 @@
       if (e.target.id === "dsp-modal-backdrop") closeDspModal();
     });
     $("#app-modal-backdrop")?.addEventListener("click", (e) => {
-      if (e.target.id === "app-modal-backdrop") closeAppModal();
+      if (e.target.id === "app-modal-backdrop") {
+        $("#app-modal")?.classList.remove("jam-roles-modal");
+        closeAppModal();
+      }
     });
 
     $("#btn-sleep")?.addEventListener("click", (e) => {
@@ -1437,6 +2654,7 @@
       appState.downloadsTab = "offline";
       navigate("downloads");
     });
+    $("#jam-player-pill")?.addEventListener("click", () => navigate("jam"));
     window.addEventListener("offline", () => {
       setOfflineMode(true, false);
       toast("Mất kết nối mạng — đã tự chuyển sang Chế độ Offline (phát nhạc đã cache)");

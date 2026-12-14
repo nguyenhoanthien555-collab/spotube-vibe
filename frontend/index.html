@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Grand+Hotel&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=20" />
+  <link rel="stylesheet" href="/static/styles.css?v=21" />
 </head>
 <body>
   <div id="theme-wallpaper-layer" class="theme-wallpaper-layer">
@@ -90,6 +90,11 @@
           <button class="nav-item" data-view="search">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
             <span>Search</span>
+          </button>
+          <button class="nav-item nav-item-jam" data-view="jam">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 14v-3a9 9 0 0 1 18 0v3"/><path d="M21 15a2 2 0 0 1-2 2h-1a1.5 1.5 0 0 1-1.5-1.5v-3A1.5 1.5 0 0 1 18 11h1a2 2 0 0 1 2 2z"/><path d="M3 15a2 2 0 0 0 2 2h1a1.5 1.5 0 0 0 1.5-1.5v-3A1.5 1.5 0 0 0 6 11H5a2 2 0 0 0-2 2z"/><path d="M9.5 14v-2"/><path d="M12 15v-4"/><path d="M14.5 14v-2"/></svg>
+            <span>Sora Jam</span>
+            <span id="nav-jam-dot" class="nav-live-dot" style="display:none"></span>
           </button>
         </div>
 
@@ -229,6 +234,11 @@
 
     <!-- Right: Tools & Volume -->
     <div class="player-right">
+      <button id="jam-player-pill" class="jam-player-pill" style="display:none" title="Đang nghe chung trong phòng Sora Jam — bấm để mở phòng">
+        <span class="jam-pulse-dot"></span>
+        <span id="jam-player-pill-code">JAM</span>
+        <span id="jam-player-pill-count" class="jam-pill-count">1</span>
+      </button>
       <div class="sleep-wrap">
         <button id="btn-sleep" class="icon-btn subtle sleep-trigger-btn" title="Hẹn giờ tắt nhạc (Sleep Timer)">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
@@ -316,12 +326,15 @@
   <!-- Toast notification stack -->
   <div id="toast-root" class="toast-root"></div>
 
+  <!-- Hardware-accelerated Floating Emoji Reactions Layer (Sora Jam) -->
+  <div id="jam-reaction-layer" class="jam-reaction-layer" aria-hidden="true"></div>
+
   <!-- Dual-deck Gapless Audio Elements -->
   <audio id="deck-a" preload="auto" crossorigin="anonymous"></audio>
   <audio id="deck-b" preload="auto" crossorigin="anonymous"></audio>
 
-  <script src="/static/dsp.js?v=20"></script>
-  <script src="/static/app.js?v=20"></script>
-  <script src="/static/features.js?v=20"></script>
+  <script src="/static/dsp.js?v=21"></script>
+  <script src="/static/app.js?v=21"></script>
+  <script src="/static/features.js?v=21"></script>
 </body>
 </html>

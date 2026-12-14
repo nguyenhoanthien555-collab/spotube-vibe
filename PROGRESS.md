@@ -1,5 +1,115 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Phát hành chính thức **Sora PC v1.9.0** & **Sora Mobile v0.6.0 (`versionCode = 8`)** (`2026-12-15 01:30 (+07:00)`)
+
+- **Sora PC `v1.9.0`**:
+  - Đồng bộ mã nguồn sạch sang `E:\Spotube` (không đụng `data/state.json`), kiểm thử `tests/test_sora_jam_and_mood.py` (**9/9 OK**), `backend.lyrics_service` (`FAST_ANYTHING` & Python fallback đều pass).
+  - Xuất [Sora_Setup.exe](file:///E:/Spotube_released/Sora_Setup.exe): `26,016,256` bytes, SHA-256 `b21c5e4b79c40533c1fe1779c0509a9c899374a1c50185156251129ca5ae0642`.
+  - Cập nhật `version.json` (`1.9.0`, cache-bust `?v=21` trên `frontend/index.html` & `main.py`).
+- **Sora Mobile `v0.6.0` (`versionCode = 8`)**:
+  - Build ARM64 release (`aarch64-linux-android --release`, `NDK 30.0.16248370`, Skia cache `E:\sora_skia_cache\0.157.0`), **0 Rust warnings/errors**.
+  - Xuất [Sora-Android-ARM64.apk](file:///E:/Spotube_released/Sora-Android-ARM64.apk): `15,516,292` bytes, SHA-256 `0a4aa8470d8ea942c86aaa7d67eed4fb815a89c29d96774e45dfe7616aff1066`.
+  - `apksigner verify --print-certs`: SHA-1 `1aad3c31ea6fc6a924fa8992ce69f88fca1a3610` (khớp chứng chỉ `v0.5.0`, cài đè giữ nguyên đăng nhập Google & khách `User-0000X`).
+  - `aapt2 dump badging`: `package='app.soravibe.mobile'`, `versionCode='8'`, `versionName='0.6.0'`, `minSdkVersion:'26'`, `targetSdkVersion:'35'`, `arm64-v8a`; `llvm-nm -u`: **0** ký hiệu `hash_memory` thiếu.
+  - Cập nhật [mobile_version.json](file:///E:/Spotube_released/mobile_version.json) (UTF-8 không BOM).
+- **Tổng hợp tính năng chính của bản phát hành**:
+  - **Sora Jam**: phòng nghe nhạc chung PC ↔ Mobile đồng bộ `< 300ms` qua Firebase (`sora-vibe-cloud`), **không cần đăng nhập** (tự cấp tên tuần tự `User-00000`…), Role tùy chỉnh kiểu Discord (`12` màu, `4` quyền), hàng đợi chung, chỉnh lệch lời phòng & reaction bay nổi.
+  - **Sora Mood Flow + Taste Picker**: `6` luồng tâm trạng 1 chạm (`Ngủ sâu` tự hẹn giờ `30p`) kết hợp lịch sử nghe thật + `9` thể loại & thanh `Quen thuộc ↔ Khám phá` đồng bộ 2 chiều.
+  - **UI/UX Hub New Look & Tối ưu sâu**: đồng bộ bảng màu Obsidian/Velvet trên PC, Lobby 1 khung thoáng gọn trên Mobile, icon Tai nghe + Sóng âm riêng thay cho `∞`, Micro-Pill thông báo gọn trên đỉnh tự tắt sau `1.6s`, `0` cảnh báo Rust, tự làm mới stream khi dừng `≥ 25 phút`, phân tích & dọn cache trực quan.
+
+### Đổi mới toàn diện UI/UX Hub (PC + Mobile), Icon Jam riêng & Dynamic Micro-Pill (`2026-12-15 01:13 (+07:00)`)
+
+- **Đồng bộ bảng màu Sora PC (`frontend/styles.css`, `frontend/features.js`)**: Gỡ nền gradient cầu vồng/xanh neon trên Mood Flow, Taste Picker, Sora Jam Lobby & Room; đồng nhất hoàn toàn theo palette Obsidian/Velvet gốc của app (`var(--bg-canvas)`, `var(--bg-surface)`, viền `var(--border-hairline)`/`--border-strong`), thẻ Mood Flow đồng bộ `3px` viền nhấn trái + chấm màu tinh tế giống bản Mobile.
+- **Sora Jam Hub 1 khung gọn & thoáng (`mobile/app/ui/jam.slint`, `frontend/features.js`)**: Gỡ bố cục 3 hộp cồng kềnh; thay bằng hero tối giản (`Nghe chung cùng bạn bè`, chip `User-0000X · Đổi tên` bấm để mở ô biệt danh tại chỗ) + 1 card trung tâm chia 2 tab **`Vào bằng mã` | `Tạo phòng mới`**; làm gọn Active Room (bỏ hộp đen lồng bên trong, bỏ badge ping trùng lặp, gộp chip Role + người + chỉnh lệch lời, dãy reaction trong suốt và xem trước badge màu sống trong trình sửa Role Discord).
+- **Icon Sora Jam riêng (`mobile/app/ui/icons/jam.svg`, `frontend/index.html`, `mobile/app/ui/sora.slint`)**: Thay toàn bộ biểu tượng vô cực (`radio.svg`) trên Sora Jam bằng icon **Tai nghe + Sóng âm** đồng bộ PC & Mobile.
+- **Thông báo vi hạt không cản trở (`mobile/app/ui/sora.slint`, `mobile/app/src/lib.rs`, `frontend/styles.css`, `frontend/app.js`)**: Dời thanh toast đáy màn hình thành **micro-pill nhỏ phía trên cùng** (`top: 8px` trên PC / `safe-area-insets.top + 8px` trên Mobile, `pointer-events: none`), tắt spam `"Đang mở/tải bài hát…"` dư thừa và thêm bộ đếm tự ẩn `status_expires_at` (`1.6s` thường / `3.2s` lỗi).
+- **Kiểm chứng thực tế**: `tests/test_sora_jam_and_mood.py` **9/9 OK**, `sora-mobile-core` **43/43 OK (0 warnings)**, `cargo apk2 build --target x86_64-linux-android` **0 Rust warnings/errors**; kiểm chứng trực tiếp bằng ảnh chụp trên PC (`v16_pc_01`..`05`, 0 lỗi console/overflow) và `Yuna_API35` (`v16_mob_01`..`05b`, tạo/rời phòng live `NVSDRX` trên `sora-vibe-cloud`, chứng minh micro-pill tự biến mất sau `1.6s`, **0 lỗi logcat**). Giữ nguyên version dev chưa đẩy `Spotube_released`.
+
+### Triển khai Track 1 (Tối ưu sâu) + Track 2 (Sora Jam không cần đăng nhập & Role kiểu Discord) + Track 3 (Sora Mood Flow) (`2026-12-15 00:44 (+07:00)`)
+
+- **Phiên bản (GIỮ NGUYÊN theo `AGENTS.md`, chưa nâng version / chưa push `E:\Spotube_released`)**: Sora PC `v1.8.1`, Sora Mobile `v0.5.0` (`versionCode = 7`). Toàn bộ thay đổi nằm trên nhánh dev `nguyenhoanthien555-collab/Spotube` chờ duyệt phát hành (`PC v1.9.0` / `Mobile v0.6.0`).
+- **Hạ tầng Firebase `sora-vibe-cloud`**:
+  - Bật **Anonymous Auth** live trên `sora-vibe-cloud` và đồng bộ `firebase.json` (`"anonymous": true`).
+  - Cập nhật và deploy [firestore.rules](firestore.rules) (qua specialist `firestore-rules-author`): thêm `/jam_meta/guest_counter` (atomic `increment: 1` cấp tên tuần tự `User-00000`, `User-00001`, ...), `/jam_rooms/{roomCode}` (`^[A-HJ-NP-Z2-9]{6}$`, chặn `list` quét phòng), và `/jam_rooms/{roomCode}/members/{memberUid}` (giữ nguyên toàn bộ rule `/users/{uid}` và `/users/{uid}/sync/{section}`).
+- **Track 1 — Tối ưu sâu & 0 cảnh báo Rust**:
+  - Xóa sạch toàn bộ 5 cảnh báo `dead_code` cũ (`lib.rs`, `lyrics.rs`, `player.rs`, `stream_resolver.rs`, `stream_proxy.rs`); sửa lỗi `CloudLibraryDoc` test literal trong `sora_cloud.rs`.
+  - Cold-start nhanh: vẽ ngay `home_cache.json` + top 6 ảnh bìa, trì hoãn cloud auto-sync & update check `2.5s` sau khung hình đầu.
+  - Tự làm mới stream URL khi tạm dừng / tuổi stream `>= 25 phút` (`Update::NeedsReopen` trong `player.rs` + xử lý tự nối lại vị trí cũ trong `lib.rs`) và củng cố `ACTION_AUDIO_BECOMING_NOISY` trong `SoraAudioPlayer.java`.
+  - Phân tích dung lượng cache trực quan (`Ảnh bìa · Cache nhạc · Bài đã tải`, trần động `64–256 MiB`) và dọn LRU an toàn không xóa bài tải offline (`cover_cache.rs`, `settings.slint`).
+- **Track 2 — Sora Jam (PC ↔ Mobile thời gian thực, không cần đăng nhập)**:
+  - Rust core & client (`mobile/src/jam.rs`, `mobile/app/src/jam_client.rs`, `mobile/app/ui/jam.slint`, `mobile/app/src/lib.rs`) + Python backend & Web UI (`backend/sora_jam.py`, `backend/server.py`, `frontend/{index.html,styles.css,app.js,features.js}`).
+  - **Không cần đăng nhập**: dùng tài khoản Sora Cloud nếu có, hoặc tự đăng nhập ẩn danh và cấp tên tuần tự bền vững **`User-00000`, `User-00001`, ...** (`jam_guest.json`).
+  - **Role kiểu Discord** (tối đa `10` role/phòng, 2 role mặc định `Chủ phòng` / `Thành viên` không xóa được): tùy chỉnh tên, `12` màu Discord (+ hex trên PC), `4` quyền (`canControlPlayback`, `canAddQueue`, `canEditQueue`, `canManageMembers`), gán role & kick thành viên; hiển thị badge màu ở danh sách thành viên, dòng `"Thêm bởi ..."` trong hàng đợi chung, và reaction bay nổi (`🔥 ❤️ ✨ 😭 🎧`, ring buffer `12`).
+  - **Đồng bộ `< 300ms`**: `ClockSync` qua HTTP `Date` + `RTT/2`, Anchor Timestamp + 3-tier drift correction (`<=300ms` bỏ qua, `300..1500ms` chỉnh tốc độ `0.96x`/`1.04x`, `>1500ms` seek `+180ms`), pre-buffer bài kế + lời đồng bộ trước `15s`, chỉnh lệch lời phòng `-2s..+2s`.
+- **Track 3 — Sora Mood Flow & Taste Picker (PC + Mobile)**:
+  - Rust (`mobile/src/mood_flow.rs`, `settings.rs`, `sync.rs`) + Python (`backend/mood_flow.py`, `app_state.py`, `sora_cloud.py`).
+  - `6` mood 1 chạm (`Chạy xe đêm`, `Code tập trung`, `Mưa buồn nhẹ`, `Tăng năng lượng`, `Ngủ sâu` tự bật hẹn giờ ngủ `30p` + fade 8s, `Gu của bạn`) + `9` thể loại & thanh kéo `Quen thuộc ↔ Khám phá` (`0..100%`, đồng bộ 2 chiều qua Sora Cloud).
+  - Chấm điểm gu thật (lượt nghe, khung giờ, phạt skip sớm `<25s`, cooldown `2h`), trộn radio YouTube Music + khám phá, chặn lặp cùng ca sĩ liên tiếp (`20–25` bài).
+- **Kiểm chứng thực tế**:
+  - `cargo test --manifest-path mobile\Cargo.toml`: **43/43 pass, 0 warnings**.
+  - `tests/test_sora_jam_and_mood.py`: **9/9 pass** (`py_compile` + `node --check` exit 0).
+  - `cargo apk2 build --target x86_64-linux-android`: **0 Rust warnings, 0 errors**, xuất `sora-mobile.apk` ký số thành công.
+  - **Live Firebase E2E (`sora-vibe-cloud`)**: 2 client ẩn danh tạo/vào phòng `US64X7`, tự cấp `User-00001` → `User-00002`, tạo role Discord `DJ` (`#EC4899`), đồng bộ queue + reaction `🔥` (`RTT 72ms`, clock offset `-249ms`, drift `80ms → none`), dọn sạch phòng & user test (`HTTP 200`).
+  - **Live Android E2E (`Yuna_API35`)**: app thật tạo phòng **`VYLQCZ`** (`RTT 55ms`), tự cấp **`User-00003`**, thêm bài vào hàng đợi chung với badge `Chủ phòng`; **0 lỗi** `AndroidRuntime` / `RustStdoutStderr`.
+  - **Ảnh kiểm chứng**: PC (`v15_pc_01_home_mood_flow.png`, `v15_pc_02_jam_room.png`, `v15_pc_03_jam_role_editor.png`, `v15_pc_04_taste_picker.png`); Mobile (`v15_mob_01_home_mood_flow.png`, `v15_mob_02_taste_picker.png`, `v15_mob_03_jam_lobby.png`, `v15_mob_04_jam_room_fixed.png`, `v15_mob_04e_role_editor.png`, `v15_mob_05_settings_cache.png`).
+  - Ghi chú nhỏ: `cargo test --manifest-path mobile\app\Cargo.toml --lib` trên Windows GNU gặp lỗi linker `aws-lc-sys` (`nanosleep64`), không ảnh hưởng Android NDK/APK hay `sora-mobile-core`.
+
+### Phát hành chính thức Sora Mobile v0.5.0 (`versionCode = 7`) (`2026-12-14 22:54 (+07:00)`)
+
+- **Phiên bản**: `mobile/app/Cargo.toml` `0.5.0`, `mobile/app/android/AndroidManifest.xml` `versionCode="7"` / `versionName="0.5.0"` (giữ nguyên Sora PC `v1.8.1`, không thay đổi `version.json` / `E:\Spotube`).
+- **Build & Ký số (`aarch64-linux-android --release`, `NDK 30.0.16248370`, Skia cache `E:\sora_skia_cache\0.157.0`)**:
+  - Xuất [Sora-Android-ARM64.apk](file:///E:/Spotube_released/Sora-Android-ARM64.apk): `14,697,092` bytes, SHA-256 `82907d5cd25ad845750734fccd24f9d387b9d3982998b8f4fdc23c45873463f0`.
+  - `apksigner verify --print-certs`: SHA-1 `1aad3c31ea6fc6a924fa8992ce69f88fca1a3610` (trùng chứng chỉ phát hành trước đó, cài đè giữ nguyên đăng nhập Google).
+  - `aapt2 dump badging`: `package='app.soravibe.mobile'`, `versionCode='7'`, `versionName='0.5.0'`, `minSdkVersion:'26'`, `targetSdkVersion:'35'`, `native-code: 'arm64-v8a'`.
+  - `llvm-nm -u libsora_mobile.so`: **0** symbol `hash_memory` thiếu.
+  - Cập nhật [mobile_version.json](file:///E:/Spotube_released/mobile_version.json) (UTF-8 không BOM).
+- **Tổng hợp tính năng phát hành**: Toàn bộ **Sora Mobile 2.0 ("Velvet Editorial + Liquid Capsule")** (`35416b2`), lời bài hát đa nguồn **`LRCLib` + `NetEase`** tự sáng `SYNC` ngay từ `0:00` (`a9660e6`), thẻ lời kính trong suốt + tự ẩn dòng phụ trùng ngôn ngữ `Song ngữ` (`289520e`).
+
+### Thẻ lời kính trong suốt & loại bỏ nhân đôi dòng lời trùng ngôn ngữ (`2026-12-14 22:39 (+07:00)`)
+
+- **Song ngữ thông minh (`mobile/app/src/lib.rs`, `mobile/app/ui/sora.slint`)**:
+  - Thêm `norm_lyric_cmp()` trong `render_translation` và guard so sánh ở UI (`inline-lyrics-card` & `lyrics-scroll`): tự ẩn dòng phụ khi trùng lời gốc (bài tiếng Việt chỉ hiện 1 dòng sạch, bài ngoại mới hiện song ngữ).
+  - Đổi nhãn pill / menu sang **`Lời gốc`** / **`Song ngữ`** / **`Phiên âm`** / **`English`**.
+- **Nền kính trong suốt đồng bộ (`mobile/app/ui/sora.slint`)**:
+  - Gỡ lớp phủ đục `Theme.ambient-color` bên trong `inline-lyrics-card`, giữ thuần `Theme.current.surface` + viền mảnh `border` đồng nhất với Tìm kiếm / Thư viện / Quick-Picks.
+- **Kiểm chứng thực tế (`Yuna_API35`)**:
+  - `sora-mobile-core`: **33/33 pass**; `cargo apk2 build --lib --target x86_64-linux-android` thành công sạch (**0 lỗi**); `adb logcat -d *:E`: **0 lỗi** `AndroidRuntime` / `FATAL` / `dlopen` / `Skia` / `EGL` / `Slint`.
+  - Ảnh kiểm chứng: [v14_01_np_glass_lyrics.png](v14_01_np_glass_lyrics.png), [v14_02_np_glass_scroll.png](v14_02_np_glass_scroll.png), [v14_03_lyrics_fullscreen_clean.png](v14_03_lyrics_fullscreen_clean.png).
+
+### Đồng bộ lời bài hát đa nguồn (`LRCLib` + `NetEase`) & tự hiện `SYNC` ngay từ `0:00` (`2026-12-14 22:29 (+07:00)`)
+
+- **Nguyên nhân gốc đã xử lý triệt để**:
+  - `lyrics::get_lrclib()` trước đây trả sớm khi `lrclib.net/api/get` chỉ có bản plain (chưa có timestamp) và điểm cộng synced `+40` quá nhỏ nên các bài như *Giá Như Anh Là Em — Lệ Quyên* bị rơi về plain text; đồng thời chưa có fallback `NetEase Cloud Music`.
+  - `request_lyrics()` trước đây bị chặn `if ui.get_page() != 5 { return; }` và bỏ qua bài đã cache plain nên không tự nâng cấp sang synced; `active_lyric` trả `-1` trước timestamp dòng 0 khiến màn hình đầu bài không sáng câu nào.
+- **Thay đổi đã thực hiện (giữ dev branch `nguyenhoanthien555-collab/Spotube`, chưa nâng version / chưa push `Spotube_released`)**:
+  - **`mobile/app/src/lyrics.rs`**: Không trả sớm plain-only từ `/api/get`; tăng ưu tiên synced lên `+140` trên LRCLib `/api/search` (`title artist` → fallback `title`); thêm **NetEase Cloud Music LRC** (`strip_netease_credits` lọc `作词`/`作曲`/`编曲`/`制作人`…) cho cả tự động lẫn tìm lời thủ công (`search_lrclib`); thêm unit test ưu tiên synced + lọc credit NetEase.
+  - **`mobile/app/src/lib.rs`**: Bỏ chặn `page != 5`, gọi `request_lyrics` ngay lúc khởi động app; thêm `lyrics_sync_upgraded` để tự nâng cấp nền cho bài trước đó mới lưu plain (giữ nguyên plain nếu không tìm thấy bản synced); mặc định `active_lyric = 0` khi có lời `synced` để sáng câu đầu ngay ở `0:00`.
+  - **`mobile/app/ui/sora.slint`**: Thẻ lời inline trên Now Playing hiển thị badge **`SYNC`**, dùng `focus-idx = max(0, active-lyric)` cả inline lẫn toàn màn hình, giới hạn khung plain `220px` và thêm nút **`Tìm bản đồng bộ`** khi chỉ có lời chữ.
+- **Kiểm chứng thực tế (`Yuna_API35`, `NDK 30.0.16248370`)**:
+  - `sora-mobile-core`: **33/33 pass**; `cargo apk2 build --lib --target x86_64-linux-android` thành công sạch (**0 lỗi**); `adb logcat -d *:E`: **0 lỗi** `AndroidRuntime` / `FATAL` / `dlopen` / `Skia` / `EGL` / `Slint`.
+  - Bài *Giá Như Anh Là Em — Lệ Quyên* tự động nâng cấp từ plain sang **`SYNC`** ngay lúc mở app: [v13_01_np_synced_top.png](v13_01_np_synced_top.png), [v13_02_np_synced_scroll.png](v13_02_np_synced_scroll.png), [v13_03_lyrics_fullscreen_synced.png](v13_03_lyrics_fullscreen_synced.png).
+
+### Thiết kế mới toàn diện **Sora Mobile 2.0 ("Velvet Editorial + Liquid Capsule")** & Lời bài hát inline kiểu Spotify (`2026-12-14 22:16 (+07:00)`)
+
+- **Chưa nâng phiên bản / chưa phát hành `Spotube_released`** (giữ `mobile/app/Cargo.toml` `0.4.1`, `versionCode = 6` trên nhánh dev `nguyenhoanthien555-collab/Spotube` chờ duyệt phát hành `v0.5.0`).
+- **Design System & Nền mờ động (`cover_cache.rs`, `lib.rs`, `theme.slint`, `controls.slint`, `settings.rs`)**:
+  - Thêm 3 icon Feather SVG mới (`chevron-down.svg`, `more-horizontal.svg`, `lyrics.svg`).
+  - Thêm `make_blurred_backdrop()` tạo ảnh mờ `48×48` RGBA đục nhẹ (`< 0.5ms` trên worker nền) và nối `now-backdrop` vào `Theme` + tự nạp ảnh bìa bài đang lưu trong `queue.json` ngay lúc khởi động app.
+  - Đổi mặc định `visualizer_mode` sang `"off"` (test `sora-mobile-core` đã cập nhật); tinh chỉnh bảng màu `Obsidian Dark` (`#08090D` canvas), hạ viền gắt trên `velvet-sunset`/`golden-luxury`, nâng cấp `Chip` pill, `IconButton` tròn, `VisualizerBars` thanh mảnh `3px`.
+  - **Sửa triệt để lỗi màu trắng đục trên theme kính trong suốt (`Liquid Glass`)**: loại bỏ hoàn toàn `surface.with-alpha(...)` / `hover.with-alpha(...)` (`MATCH_COUNT=0`) vì trong Slint `.with-alpha()` ghi đè alpha thay vì nhân, làm `#ffffff14` biến thành nền trắng đặc chữ trắng khó đọc.
+- **Shell Chrome & Toàn bộ màn hình (`sora.slint`, `settings.slint`, `account.slint`)**:
+  - **Topbar 1 tầng** (ẩn trên Now Playing; lời chào theo giờ Việt Nam `greeting_text()` trên Trang chủ; bỏ toàn bộ tiêu đề trùng lặp ở Trang chủ / Tìm kiếm / Hàng đợi / Thư viện / Cài đặt / Tài khoản).
+  - **Floating Liquid Capsule Mini-Player (`60dp`)** với ảnh bìa, tên bài/ca sĩ, Tim, nút Play tròn và vạch tiến độ `2.5px` sát đáy (giữ nguyên vuốt lên mở Now Playing / trái-phải đổi bài).
+  - **Bottom Nav 4 tab 100% tiếng Việt** (`Trang chủ`, `Tìm kiếm`, `Thư viện`, `Hàng đợi`) có thanh chỉ báo mảnh trên đỉnh (bỏ hộp nâu cũ).
+  - **Trang chủ**: dải lọc nhanh + lưới **Quick-Picks 2 cột** (`58px`, vùng chữ `50px` hiển thị đủ 3 dòng không cắt chữ) + kệ ngang **editorial không khung viền** (`Khám phá cho bạn`, `Tuyển tập nổi bật`) có đổ bóng mềm + danh sách `Đã tải offline` phẳng (giữ nguyên `home-viewport` khóa trục mượt).
+  - **Now Playing kiểu Spotify**: nền Dynamic Blurred Cover theo từng bài, header siêu gọn (`⌄` / `ĐANG PHÁT` / `⋯` mở menu nhanh), bìa lớn có thu nhẹ khi tạm dừng, tiêu đề căn trái + Tim/`+`, Play tròn `64–66dp`, **hàng nút icon gọn** (`DSP` · `Hẹn giờ` | `Tải xuống` · `Hàng đợi`, bỏ text pill rườm rà), và **thẻ Lời bài hát live inline nằm ngay dưới cùng trang** (vuốt xuống đọc ngay không cần bật tab, có nút `Mở rộng` mở toàn màn hình karaoke + `Dịch: Việt` không lỗi ký tự + popover chỉnh lệch lời/tìm lời).
+  - **Hàng đợi**: danh sách phẳng có ảnh bìa, tên bài dài thoáng gấp đôi, thay 3 nút vuông `^`/`v`/`x` bằng 1 nút `⋯` mở action sheet gọn (`Lên`, `Xuống`, `Xóa`).
+  - **Tìm kiếm & Thư viện**: ô search pill + lưới 6 thẻ tâm trạng hài hòa theo theme (vạch accent mảnh, bỏ 6 màu neon sặc sỡ); Thư viện Việt hóa 100% (`Playlist`, `Đã thích`, `Album`, `Nghệ sĩ` ảnh tròn, thẻ `Đã tải offline` & nhóm `Trên thiết bị` đồng nhất tông màu).
+- **Kiểm chứng thực tế (`Yuna_API35`, `NDK 30.0.16248370`)**:
+  - `sora-mobile-core`: **33/33 pass**; `cover_cache::tests::creates_48x48_opaque_blurred_backdrop` đã bổ sung.
+  - `cargo apk2 build --lib --target x86_64-linux-android` thành công sạch (**0 lỗi**); `adb logcat -d *:E`: **0 lỗi** `AndroidRuntime` / `FATAL` / `dlopen` / `Skia` / `EGL` / `Slint`.
+  - Ảnh kiểm chứng trực quan: `v12_final_01_home.png`, `v12_final_02_now_playing_top.png`, `v12_final_03_now_playing_lyrics_scroll.png`, `v12_fix_02_search_glass.png`, `v12_fix_03_library_glass.png`, `v12_fix_04_lyrics_glass.png`, `v12_fix_05_settings_glass.png`, `v12_08_queue_menu.png`, `v12_12_home_light.png`, `v12_13_home_obsidian.png`.
+
 ### Phát hành chính thức Sora PC v1.8.1 & Sora Mobile v0.4.1 (`versionCode = 6`) (`2026-12-14 21:06 (+07:00)`)
 
 - **Sora PC `v1.8.1`** (`version.json` `1.8.1`, cache-bust `?v=20` trên `frontend/index.html` & `main.py`, `appVersion: "1.8.1"` trong `frontend/app.js`):

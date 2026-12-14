@@ -18,15 +18,17 @@ const esc = (s) =>
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
 
-function toast(msg, ms = 2800) {
+function toast(msg, ms = 1800) {
   const root = $("#toast-root");
+  if (!root) return;
+  while (root.firstChild) root.firstChild.remove();
   const el = document.createElement("div");
   el.className = "toast";
   el.textContent = msg;
   root.appendChild(el);
   setTimeout(() => {
     el.style.opacity = "0";
-    el.style.transform = "translateY(6px)";
+    el.style.transform = "translateY(-6px)";
     el.style.transition = "all 180ms ease";
     setTimeout(() => el.remove(), 200);
   }, ms);
@@ -108,6 +110,8 @@ const appState = {
   lyricsTrackId: null,
   lyricsData: { synced: [], plain: "", source: "", offset: 0 },
   lyricsBilingual: "off", // off | vi | roman | en
+  tasteGenres: [],
+  tasteExplore: 35,
   lyricsSubLines: [],
   lyricsSubLoading: false,
   lyricsSearchResults: [],
@@ -159,7 +163,7 @@ const appState = {
   animeFolderFilter: "all",
   animeSearchQuery: "",
   animeVisibleCount: 24,
-  appVersion: "1.8.1",
+  appVersion: "1.9.0",
   updateInfo: null,
   updatingNow: false,
   lastUpdateCheckAt: 0,
@@ -696,6 +700,8 @@ function scheduleSaveState() {
         audioDsp: appState.audioDsp,
         desktop: appState.desktop,
         lyricsBilingual: appState.lyricsBilingual,
+        tasteGenres: appState.tasteGenres,
+        tasteExplore: appState.tasteExplore,
         recentTracks: appState.recentTracks.slice(0, 50),
       }),
     }).catch(() => {});
@@ -931,10 +937,12 @@ class DualDeckEngine {
           this.loadAndPlay(appState.currentIndex, { autoplay: true, refresh: false });
         }
       });
+      window.__jamOnLocalPlayback?.("play", (deck.currentTime || 0) * 1000);
     } else {
       this.isPlayingIntent = false;
       deck.pause();
       window.__flushListeningStats?.(false);
+      window.__jamOnLocalPlayback?.("pause", (deck.currentTime || 0) * 1000);
     }
     updateTransportUI();
   }
@@ -942,11 +950,14 @@ class DualDeckEngine {
   seekTo(seconds) {
     const deck = this.active;
     if (!deck.src || !isFinite(deck.duration) || deck.duration <= 0) return;
-    deck.currentTime = Math.max(0, Math.min(deck.duration - 0.05, seconds));
+    const targetSec = Math.max(0, Math.min(deck.duration - 0.05, seconds));
+    deck.currentTime = targetSec;
     onPlaybackTick(deck.currentTime, deck.duration);
+    window.__jamOnLocalPlayback?.("seek", targetSec * 1000);
   }
 
   async next(manual = true) {
+    if (manual && window.__jamTryNext?.()) return;
     if (manual) this.consecutiveErrors = 0;
     const nextIdx = this.getNextIndex(manual);
     if (nextIdx !== -1) {
@@ -1610,6 +1621,7 @@ function renderCurrentView() {
     case "nowplaying": renderNowPlayingView(); break;
     case "home": renderHomeView(); break;
     case "search": renderSearchView(); break;
+    case "jam": window.__renderJamView ? window.__renderJamView() : renderHomeView(); break;
     case "playlists": renderLibraryGrid("playlists", "Playlists"); break;
     case "liked": renderCollectionView("liked", "LM"); break;
     case "albums": renderLibraryGrid("albums", "Albums"); break;
@@ -1711,6 +1723,7 @@ function renderNowPlayingView() {
           <div class="np-title">${esc(tr.title)}</div>
           <div class="np-artist">${esc(tr.artist)}</div>
           <div id="np-next-chip" class="np-next-chip" title="Bấm để chuyển ngay bài tiếp theo"></div>
+          <div id="np-jam-react-bar" class="np-jam-react-bar" style="display:none"></div>
         </div>
         <div id="np-lyrics-box" class="np-lyrics-col"></div>
       </div>
@@ -1774,6 +1787,7 @@ function renderNowPlayingView() {
 
   $("#np-next-chip").addEventListener("click", () => player.next(true));
   updateNowPlayingNextChip();
+  window.__renderNowPlayingJamReactions?.();
   renderLyricsPanel();
 }
 
@@ -2032,6 +2046,7 @@ async function renderHomeView(forceRefresh = false) {
       </div>
       <button class="secondary-btn" id="btn-refresh-home">Làm mới</button>
     </div>
+    <div id="home-mood-strip" class="mood-strip-host"></div>
     ${sections.map((sec, sIdx) => `
       <section class="section-block">
         <div class="section-heading">
@@ -2099,6 +2114,7 @@ async function renderHomeView(forceRefresh = false) {
     });
   });
   if (homeTrackIds.length) prewarmIds(homeTrackIds, "resolve");
+  window.__renderHomeMoodStrip?.();
 }
 
 /* --- SEARCH VIEW --- */
@@ -3720,6 +3736,8 @@ async function boot() {
       appState.desktop = { ...appState.desktop, ...st.desktop };
     }
     appState.lyricsBilingual = st.lyricsBilingual || "off";
+    appState.tasteGenres = Array.isArray(st.tasteGenres) ? st.tasteGenres : [];
+    appState.tasteExplore = st.tasteExplore != null ? Math.max(0, Math.min(100, Number(st.tasteExplore))) : 35;
     appState.recentTracks = Array.isArray(st.recentTracks) ? st.recentTracks : [];
     applyTheme(st.theme || "obsidian", false);
     if ((st.theme || "").startsWith("anime:")) {
@@ -3757,8 +3775,9 @@ async function boot() {
     navigate("home");
   }
 
-  // Continuous non-intrusive background updater + Sora Cloud status sync
+  // Continuous non-intrusive background updater + Sora Cloud status sync + Jam check
   refreshCloudStatus(false);
+  window.__refreshJamStatus?.();
   setTimeout(() => checkUpdatesSilently(true), 2500);
   setInterval(() => checkUpdatesSilently(true), 120000);
   window.addEventListener("focus", () => checkUpdatesSilently(false));

@@ -1,0 +1,1590 @@
+"""Sora Jam — Shared Listening Room backend (Firebase Anonymous Auth + Firestore REST).
+
+100% wire-compatible with Sora Mobile (`mobile/src/jam.rs` & `mobile/app/src/jam_client.rs`)
+and deployed `firestore.rules`. Zero new pip dependencies (stdlib + `requests`).
+"""
+from __future__ import annotations
+
+import copy
+import json
+import re
+import secrets
+import threading
+import time
+import uuid
+from dataclasses import dataclass
+from email.utils import parsedate_to_datetime
+from pathlib import Path
+from typing import Any, Callable
+from urllib.parse import quote
+
+import requests
+from requests.adapters import HTTPAdapter
+
+from .sora_cloud import (
+    FIREBASE_API_KEY,
+    FIREBASE_PROJECT_ID,
+    IDENTITY_BASE,
+    SECURE_TOKEN_URL,
+    _translate_firebase_error,
+)
+
+ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+ROOM_CODE_RE = re.compile(r"^[A-HJ-NP-Z2-9]{6}$")
+HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+
+DISCORD_ROLE_COLORS: list[str] = [
+    "#EF4444",
+    "#F97316",
+    "#F59E0B",
+    "#22C55E",
+    "#14B8A6",
+    "#38BDF8",
+    "#6366F1",
+    "#A855F7",
+    "#EC4899",
+    "#FB7185",
+    "#EAB308",
+    "#94A3B8",
+]
+
+ALLOWED_REACTIONS: list[str] = ["🔥", "❤️", "✨", "😭", "🎧"]
+
+MAX_ROOM_NAME_CHARS = 60
+MAX_DISPLAY_NAME_CHARS = 60
+MAX_ROLE_NAME_CHARS = 32
+MAX_ROLE_ID_CHARS = 32
+MAX_QUEUE_ITEMS = 100
+MAX_ROLES = 10
+MAX_REACTIONS = 12
+MAX_KICKED_UIDS = 50
+MAX_STATE_JSON_CHARS = 220_000
+
+CLOCK_REFRESH_MS = 5 * 60 * 1000
+HEARTBEAT_INTERVAL_MS = 12_000
+MEMBER_ONLINE_TTL_MS = 90_000
+
+PERMISSION_KEYS = (
+    "canControlPlayback",
+    "canAddQueue",
+    "canEditQueue",
+    "canManageMembers",
+)
+
+
+def _now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def _now_sec() -> int:
+    return int(time.time())
+
+
+def normalize_room_code(code: str) -> str:
+    return re.sub(r"[^A-Za-z0-9]", "", str(code or "")).upper()
+
+
+def is_valid_room_code(code: str) -> bool:
+    return bool(ROOM_CODE_RE.fullmatch(str(code or "")))
+
+
+def generate_room_code() -> str:
+    return "".join(secrets.choice(ROOM_CODE_ALPHABET) for _ in range(6))
+
+
+def format_guest_name(seq: int) -> str:
+    return f"User-{max(0, int(seq)):05d}"
+
+
+def validate_role_color(color: str | None, fallback: str = "#94A3B8") -> str:
+    raw = str(color or "").strip()
+    if HEX_COLOR_RE.fullmatch(raw):
+        return raw.upper()
+    return fallback
+
+
+def sanitize_display_name(name: str | None, fallback: str) -> str:
+    clean = " ".join(str(name or "").strip().split())
+    if not clean:
+        clean = fallback
+    return clean[:MAX_DISPLAY_NAME_CHARS] or "User-00000"
+
+
+def sanitize_room_name(name: str | None, fallback: str = "Phòng nghe Sora") -> str:
+    clean = " ".join(str(name or "").strip().split())
+    return (clean or fallback)[:MAX_ROOM_NAME_CHARS]
+
+
+def sanitize_permissions(raw: dict[str, Any] | None, *, default_add_queue: bool = True) -> dict[str, bool]:
+    src = raw if isinstance(raw, dict) else {}
+    return {
+        "canControlPlayback": bool(src.get("canControlPlayback", False)),
+        "canAddQueue": bool(src.get("canAddQueue", default_add_queue)),
+        "canEditQueue": bool(src.get("canEditQueue", False)),
+        "canManageMembers": bool(src.get("canManageMembers", False)),
+    }
+
+
+def default_roles() -> list[dict[str, Any]]:
+    return [
+        {
+            "id": "host",
+            "name": "Chủ phòng",
+            "color": "#F59E0B",
+            "isSystem": True,
+            "permissions": {
+                "canControlPlayback": True,
+                "canAddQueue": True,
+                "canEditQueue": True,
+                "canManageMembers": True,
+            },
+        },
+        {
+            "id": "member",
+            "name": "Thành viên",
+            "color": "#94A3B8",
+            "isSystem": True,
+            "permissions": {
+                "canControlPlayback": False,
+                "canAddQueue": True,
+                "canEditQueue": False,
+                "canManageMembers": False,
+            },
+        },
+    ]
+
+
+def default_playback(server_now_ms: int = 0) -> dict[str, Any]:
+    return {
+        "track": None,
+        "isPlaying": False,
+        "anchorPositionMs": 0,
+        "anchorServerMs": int(server_now_ms or _now_ms()),
+        "playbackRate": 1.0,
+        "lyricOffsetMs": 0,
+    }
+
+
+def default_jam_state(server_now_ms: int = 0) -> dict[str, Any]:
+    return {
+        "playback": default_playback(server_now_ms),
+        "queue": [],
+        "roles": default_roles(),
+        "reactions": [],
+        "kickedUids": [],
+    }
+
+
+def sanitize_jam_track(track: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(track, dict):
+        return None
+    tid = str(track.get("id") or "").strip()
+    title = str(track.get("title") or "").strip()
+    if not tid or not title or tid.startswith("local::"):
+        return None
+    thumb = str(track.get("thumbnail") or "").strip()
+    if thumb and not (thumb.startswith("https://") or thumb.startswith("http://")):
+        thumb = ""
+    try:
+        dur = max(0, min(86400, int(track.get("duration") or 0)))
+    except (TypeError, ValueError):
+        dur = 0
+    return {
+        "id": tid[:120],
+        "title": title[:300],
+        "artist": str(track.get("artist") or "Unknown Artist").strip()[:300],
+        "album": str(track.get("album") or "").strip()[:300],
+        "thumbnail": thumb[:1200],
+        "duration": dur,
+    }
+
+
+def _ensure_state_shape(raw: Any) -> dict[str, Any]:
+    src = raw if isinstance(raw, dict) else {}
+    pb_raw = src.get("playback") if isinstance(src.get("playback"), dict) else {}
+    try:
+        rate = max(0.5, min(2.0, float(pb_raw.get("playbackRate") or 1.0)))
+    except (TypeError, ValueError):
+        rate = 1.0
+    try:
+        offset_ms = max(-2000, min(2000, int(pb_raw.get("lyricOffsetMs") or 0)))
+    except (TypeError, ValueError):
+        offset_ms = 0
+    playback = {
+        "track": sanitize_jam_track(pb_raw.get("track")),
+        "isPlaying": bool(pb_raw.get("isPlaying", False)),
+        "anchorPositionMs": max(0, int(pb_raw.get("anchorPositionMs") or 0)),
+        "anchorServerMs": max(0, int(pb_raw.get("anchorServerMs") or 0)),
+        "playbackRate": round(rate, 3),
+        "lyricOffsetMs": offset_ms,
+    }
+
+    roles_in = src.get("roles") if isinstance(src.get("roles"), list) else []
+    roles: list[dict[str, Any]] = []
+    seen_role_ids: set[str] = set()
+    for r in roles_in:
+        if not isinstance(r, dict):
+            continue
+        rid = str(r.get("id") or "").strip()[:MAX_ROLE_ID_CHARS]
+        rname = str(r.get("name") or "").strip()[:MAX_ROLE_NAME_CHARS]
+        if not rid or not rname or rid in seen_role_ids:
+            continue
+        seen_role_ids.add(rid)
+        roles.append(
+            {
+                "id": rid,
+                "name": rname,
+                "color": validate_role_color(r.get("color")),
+                "isSystem": bool(r.get("isSystem", rid in ("host", "member"))),
+                "permissions": sanitize_permissions(r.get("permissions")),
+            }
+        )
+        if len(roles) >= MAX_ROLES:
+            break
+    # Always guarantee system roles exist with exact baseline privileges
+    for sys_role in default_roles():
+        if sys_role["id"] not in seen_role_ids:
+            roles.insert(0 if sys_role["id"] == "host" else len(roles), sys_role)
+    if len(roles) > MAX_ROLES:
+        # Preserve system roles when trimming
+        sys_only = [r for r in roles if r["id"] in ("host", "member")]
+        custom_only = [r for r in roles if r["id"] not in ("host", "member")]
+        roles = sys_only + custom_only[: MAX_ROLES - len(sys_only)]
+
+    queue_in = src.get("queue") if isinstance(src.get("queue"), list) else []
+    queue: list[dict[str, Any]] = []
+    for item in queue_in[:MAX_QUEUE_ITEMS]:
+        if not isinstance(item, dict):
+            continue
+        tr = sanitize_jam_track(item.get("track"))
+        if tr is None:
+            continue
+        queue.append(
+            {
+                "queueId": str(item.get("queueId") or uuid.uuid4().hex[:12])[:40],
+                "track": tr,
+                "addedByUid": str(item.get("addedByUid") or "")[:128],
+                "addedByName": str(item.get("addedByName") or "User")[:MAX_DISPLAY_NAME_CHARS],
+                "addedByRoleName": str(item.get("addedByRoleName") or "Thành viên")[:MAX_ROLE_NAME_CHARS],
+                "addedByRoleColor": validate_role_color(item.get("addedByRoleColor")),
+                "addedAtMs": max(0, int(item.get("addedAtMs") or 0)),
+            }
+        )
+
+    rx_in = src.get("reactions") if isinstance(src.get("reactions"), list) else []
+    reactions: list[dict[str, Any]] = []
+    for r in rx_in[-MAX_REACTIONS:]:
+        if not isinstance(r, dict):
+            continue
+        emoji = str(r.get("emoji") or "")
+        if emoji not in ALLOWED_REACTIONS:
+            continue
+        reactions.append(
+            {
+                "id": str(r.get("id") or uuid.uuid4().hex[:10])[:40],
+                "emoji": emoji,
+                "senderUid": str(r.get("senderUid") or "")[:128],
+                "senderName": str(r.get("senderName") or "User")[:MAX_DISPLAY_NAME_CHARS],
+                "roleColor": validate_role_color(r.get("roleColor")),
+                "sentAtMs": max(0, int(r.get("sentAtMs") or 0)),
+            }
+        )
+
+    kicked_raw = src.get("kickedUids") if isinstance(src.get("kickedUids"), list) else []
+    kicked_uids = list(dict.fromkeys(str(u).strip()[:128] for u in kicked_raw if str(u).strip()))[-MAX_KICKED_UIDS:]
+
+    return {
+        "playback": playback,
+        "queue": queue,
+        "roles": roles,
+        "reactions": reactions,
+        "kickedUids": kicked_uids,
+    }
+
+
+def append_reaction(
+    reactions: list[dict[str, Any]],
+    emoji: str,
+    sender_uid: str,
+    sender_name: str,
+    role_color: str,
+    sent_at_ms: int,
+) -> list[dict[str, Any]]:
+    if emoji not in ALLOWED_REACTIONS:
+        raise ValueError(f"Biểu cảm không hợp lệ. Chỉ hỗ trợ: {' '.join(ALLOWED_REACTIONS)}")
+    entry = {
+        "id": uuid.uuid4().hex[:10],
+        "emoji": emoji,
+        "senderUid": str(sender_uid)[:128],
+        "senderName": sanitize_display_name(sender_name, "User"),
+        "roleColor": validate_role_color(role_color),
+        "sentAtMs": max(0, int(sent_at_ms)),
+    }
+    out = list(reactions or [])
+    out.append(entry)
+    return out[-MAX_REACTIONS:]
+
+
+def find_role(state: dict[str, Any], role_id: str) -> dict[str, Any]:
+    for r in state.get("roles") or []:
+        if r.get("id") == role_id:
+            return r
+    return default_roles()[1]
+
+
+def member_has_permission(
+    state: dict[str, Any],
+    host_uid: str,
+    member_uid: str,
+    role_id: str,
+    permission: str,
+) -> bool:
+    if member_uid and member_uid == host_uid:
+        return True
+    role = find_role(state, role_id)
+    perms = role.get("permissions") or {}
+    return bool(perms.get(permission, False))
+
+
+def _slug_role_id(name: str, existing_ids: set[str]) -> str:
+    ascii_part = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")[:18]
+    base = ascii_part or "role"
+    if base in ("host", "member"):
+        base = f"c_{base}"
+    if base not in existing_ids and len(base) <= MAX_ROLE_ID_CHARS:
+        return base
+    for _ in range(20):
+        cand = f"{base[:20]}_{secrets.token_hex(3)}"[:MAX_ROLE_ID_CHARS]
+        if cand not in existing_ids:
+            return cand
+    return f"r_{uuid.uuid4().hex[:10]}"
+
+
+def create_role_in_state(
+    state: dict[str, Any],
+    name: str,
+    color: str,
+    permissions: dict[str, Any] | None,
+) -> dict[str, Any]:
+    clean_name = " ".join(str(name or "").strip().split())[:MAX_ROLE_NAME_CHARS]
+    if not clean_name:
+        raise ValueError("Tên role không được để trống.")
+    roles = list(state.get("roles") or default_roles())
+    if len(roles) >= MAX_ROLES:
+        raise ValueError(f"Mỗi phòng chỉ hỗ trợ tối đa {MAX_ROLES} role.")
+    existing_ids = {str(r.get("id") or "") for r in roles}
+    role = {
+        "id": _slug_role_id(clean_name, existing_ids),
+        "name": clean_name,
+        "color": validate_role_color(color, "#38BDF8"),
+        "isSystem": False,
+        "permissions": sanitize_permissions(permissions, default_add_queue=True),
+    }
+    roles.append(role)
+    state["roles"] = roles
+    return role
+
+
+def update_role_in_state(
+    state: dict[str, Any],
+    role_id: str,
+    name: str | None = None,
+    color: str | None = None,
+    permissions: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    rid = str(role_id or "").strip()
+    for role in state.get("roles") or []:
+        if role.get("id") == rid:
+            if name is not None:
+                clean_name = " ".join(str(name).strip().split())[:MAX_ROLE_NAME_CHARS]
+                if not clean_name:
+                    raise ValueError("Tên role không được để trống.")
+                role["name"] = clean_name
+            if color is not None:
+                if not HEX_COLOR_RE.fullmatch(str(color).strip()):
+                    raise ValueError("Mã màu hex không hợp lệ (ví dụ: #38BDF8).")
+                role["color"] = str(color).strip().upper()
+            if permissions is not None:
+                if rid == "host":
+                    # Host role must retain full control
+                    role["permissions"] = {k: True for k in PERMISSION_KEYS}
+                else:
+                    merged = dict(role.get("permissions") or {})
+                    for k in PERMISSION_KEYS:
+                        if k in permissions:
+                            merged[k] = bool(permissions[k])
+                    role["permissions"] = sanitize_permissions(merged)
+            return dict(role)
+    raise LookupError("Không tìm thấy role cần cập nhật.")
+
+
+def delete_role_in_state(state: dict[str, Any], role_id: str) -> None:
+    rid = str(role_id or "").strip()
+    if rid in ("host", "member"):
+        raise ValueError("Không thể xóa role mặc định của hệ thống.")
+    roles = list(state.get("roles") or [])
+    next_roles = [r for r in roles if r.get("id") != rid]
+    if len(next_roles) == len(roles):
+        raise LookupError("Không tìm thấy role cần xóa.")
+    state["roles"] = next_roles
+
+
+# --- Clock sync & 3-tier drift pure helpers ---
+def parse_http_date_ms(date_header: str | None) -> int | None:
+    if not date_header:
+        return None
+    try:
+        dt = parsedate_to_datetime(str(date_header).strip())
+        if dt is None:
+            return None
+        return int(dt.timestamp() * 1000)
+    except Exception:
+        return None
+
+
+@dataclass
+class ClockSync:
+    offset_ms: int = 0
+    rtt_ms: int = 0
+    last_sync_ms: int = 0
+
+    def update_from_server_date(
+        self,
+        client_send_ms: int,
+        client_recv_ms: int,
+        date_header: str | None,
+    ) -> bool:
+        server_ms = parse_http_date_ms(date_header)
+        if server_ms is None:
+            return False
+        rtt = max(0, int(client_recv_ms) - int(client_send_ms))
+        est_local_mid = int(client_send_ms) + rtt // 2
+        self.offset_ms = int(server_ms - est_local_mid)
+        self.rtt_ms = rtt
+        self.last_sync_ms = int(client_recv_ms)
+        return True
+
+    def server_now_ms(self, local_now_ms: int | None = None) -> int:
+        base = int(local_now_ms if local_now_ms is not None else _now_ms())
+        return base + int(self.offset_ms)
+
+    def needs_refresh(self, local_now_ms: int | None = None) -> bool:
+        if self.last_sync_ms <= 0:
+            return True
+        now = int(local_now_ms if local_now_ms is not None else _now_ms())
+        return (now - self.last_sync_ms) >= CLOCK_REFRESH_MS
+
+
+def compute_target_ms(playback: dict[str, Any], local_now_ms: int, clock_offset_ms: int) -> int:
+    anchor_pos = max(0, int(playback.get("anchorPositionMs") or 0))
+    if not playback.get("isPlaying"):
+        return anchor_pos
+    anchor_srv = int(playback.get("anchorServerMs") or 0)
+    try:
+        rate = max(0.5, min(2.0, float(playback.get("playbackRate") or 1.0)))
+    except (TypeError, ValueError):
+        rate = 1.0
+    elapsed = (int(local_now_ms) + int(clock_offset_ms)) - anchor_srv
+    return max(0, int(round(anchor_pos + elapsed * rate)))
+
+
+def compute_drift_action(target_ms: int, actual_ms: int) -> dict[str, Any]:
+    d = int(target_ms) - int(actual_ms)
+    ad = abs(d)
+    if ad <= 300:
+        return {"action": "none", "driftMs": d, "rate": 1.0, "seekMs": None}
+    if ad <= 1500:
+        return {
+            "action": "nudge",
+            "driftMs": d,
+            "rate": 1.04 if d > 0 else 0.96,
+            "seekMs": None,
+        }
+    return {
+        "action": "seek",
+        "driftMs": d,
+        "rate": 1.0,
+        "seekMs": max(0, int(target_ms) + 180),
+    }
+
+
+# --- Firestore REST encoding/decoding (strictly matches firestore.rules) ---
+def _fs_int(fields: dict[str, Any], key: str, default: int = 0) -> int:
+    val = fields.get(key)
+    if isinstance(val, dict) and "integerValue" in val:
+        try:
+            return int(val["integerValue"])
+        except (TypeError, ValueError):
+            return default
+    return default
+
+
+def _fs_str(fields: dict[str, Any], key: str, default: str = "") -> str:
+    val = fields.get(key)
+    if isinstance(val, dict) and "stringValue" in val:
+        return str(val["stringValue"])
+    return default
+
+
+def encode_room_fields(
+    *,
+    room_code: str,
+    name: str,
+    host_uid: str,
+    revision: int,
+    created_at_ms: int,
+    updated_at_ms: int,
+    state: dict[str, Any],
+) -> dict[str, Any]:
+    clean_state = _ensure_state_shape(state)
+    state_json = json.dumps(clean_state, ensure_ascii=False, separators=(",", ":"))
+    if len(state_json) > MAX_STATE_JSON_CHARS:
+        # Trim queue/reactions before refusing
+        clean_state["reactions"] = clean_state["reactions"][-6:]
+        state_json = json.dumps(clean_state, ensure_ascii=False, separators=(",", ":"))
+        while len(state_json) > MAX_STATE_JSON_CHARS and clean_state["queue"]:
+            clean_state["queue"].pop()
+            state_json = json.dumps(clean_state, ensure_ascii=False, separators=(",", ":"))
+        if len(state_json) > MAX_STATE_JSON_CHARS:
+            raise ValueError("Trạng thái phòng vượt quá giới hạn 220KB của Firestore.")
+    return {
+        "roomCode": {"stringValue": str(room_code)},
+        "name": {"stringValue": sanitize_room_name(name)},
+        "hostUid": {"stringValue": str(host_uid)[:128]},
+        "revision": {"integerValue": str(max(1, int(revision)))},
+        "createdAtMs": {"integerValue": str(max(0, int(created_at_ms)))},
+        "updatedAtMs": {"integerValue": str(max(0, int(updated_at_ms)))},
+        "stateJson": {"stringValue": state_json},
+    }
+
+
+def decode_room_doc(doc: dict[str, Any]) -> dict[str, Any]:
+    fields = doc.get("fields") if isinstance(doc.get("fields"), dict) else {}
+    state_str = _fs_str(fields, "stateJson", "{}")
+    try:
+        raw_state = json.loads(state_str) if state_str else {}
+    except Exception:
+        raw_state = {}
+    return {
+        "roomCode": _fs_str(fields, "roomCode", ""),
+        "name": _fs_str(fields, "name", "Phòng nghe Sora"),
+        "hostUid": _fs_str(fields, "hostUid", ""),
+        "revision": max(1, _fs_int(fields, "revision", 1)),
+        "createdAtMs": max(0, _fs_int(fields, "createdAtMs", 0)),
+        "updatedAtMs": max(0, _fs_int(fields, "updatedAtMs", 0)),
+        "state": _ensure_state_shape(raw_state),
+        "_updateTime": str(doc.get("updateTime") or ""),
+    }
+
+
+def encode_member_fields(
+    *,
+    uid: str,
+    display_name: str,
+    role_id: str,
+    joined_at_ms: int,
+    last_seen_ms: int,
+    platform: str = "pc",
+) -> dict[str, Any]:
+    return {
+        "uid": {"stringValue": str(uid)[:128]},
+        "displayName": {"stringValue": sanitize_display_name(display_name, "User")},
+        "roleId": {"stringValue": str(role_id or "member")[:MAX_ROLE_ID_CHARS]},
+        "joinedAtMs": {"integerValue": str(max(0, int(joined_at_ms)))},
+        "lastSeenMs": {"integerValue": str(max(0, int(last_seen_ms)))},
+        "platform": {"stringValue": "mobile" if platform == "mobile" else "pc"},
+    }
+
+
+def decode_member_doc(doc: dict[str, Any]) -> dict[str, Any]:
+    fields = doc.get("fields") if isinstance(doc.get("fields"), dict) else {}
+    return {
+        "uid": _fs_str(fields, "uid", ""),
+        "displayName": _fs_str(fields, "displayName", "User"),
+        "roleId": _fs_str(fields, "roleId", "member"),
+        "joinedAtMs": max(0, _fs_int(fields, "joinedAtMs", 0)),
+        "lastSeenMs": max(0, _fs_int(fields, "lastSeenMs", 0)),
+        "platform": _fs_str(fields, "platform", "pc"),
+    }
+
+
+class SoraJamService:
+    """Thread-safe Sora Jam client using Keep-Alive HTTP against Firebase REST."""
+
+    def __init__(
+        self,
+        data_dir: Path,
+        *,
+        sora_cloud: Any = None,
+        api_key: str = FIREBASE_API_KEY,
+        project_id: str = FIREBASE_PROJECT_ID,
+    ) -> None:
+        self.data_dir = Path(data_dir)
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.guest_path = self.data_dir / "jam_guest.json"
+        self.sora_cloud = sora_cloud
+        self.api_key = api_key
+        self.project_id = project_id
+        self.firestore_base = f"https://firestore.googleapis.com/v1/projects/{project_id}/databases/(default)/documents"
+
+        self._lock = threading.RLock()
+        self._http = requests.Session()
+        adapter = HTTPAdapter(pool_connections=4, pool_maxsize=8)
+        self._http.mount("https://", adapter)
+        self._http.mount("http://", adapter)
+
+        self._guest: dict[str, Any] | None = None
+        self._clock = ClockSync()
+        self._active_room_code: str = ""
+        self._last_heartbeat_ms: int = 0
+        self._load_guest()
+
+    def _load_guest(self) -> None:
+        if not self.guest_path.exists():
+            return
+        try:
+            raw = json.loads(self.guest_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and raw.get("uid") and raw.get("refreshToken"):
+                self._guest = raw
+        except Exception:
+            self._guest = None
+
+    def _save_guest_unlocked(self) -> None:
+        if not self._guest:
+            return
+        tmp = self.guest_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self._guest, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(self.guest_path)
+
+    # --- Identity (Sora Cloud session if signed in, else anonymous User-0000X) ---
+    def _allocate_guest_name(self, id_token: str) -> str:
+        url = f"{self.firestore_base}:commit"
+        body = {
+            "writes": [
+                {
+                    "transform": {
+                        "document": f"projects/{self.project_id}/databases/(default)/documents/jam_meta/guest_counter",
+                        "fieldTransforms": [
+                            {
+                                "fieldPath": "nextSeq",
+                                "increment": {"integerValue": "1"},
+                            }
+                        ],
+                    }
+                }
+            ]
+        }
+        last_err = ""
+        for attempt in range(2):
+            resp = self._http.post(
+                url,
+                headers={"Authorization": f"Bearer {id_token}"},
+                json=body,
+                timeout=(8, 12),
+            )
+            if 200 <= resp.status_code < 300:
+                data = resp.json() if resp.text else {}
+                write_results = data.get("writeResults") or []
+                if write_results and isinstance(write_results[0], dict):
+                    tx_results = write_results[0].get("transformResults") or []
+                    if tx_results and isinstance(tx_results[0], dict) and "integerValue" in tx_results[0]:
+                        new_val = int(tx_results[0]["integerValue"])
+                        return format_guest_name(max(0, new_val - 1))
+                raise RuntimeError("Firestore không trả về bộ đếm tên khách hợp lệ.")
+            last_err = _translate_firebase_error(resp.status_code, resp.text)
+            if resp.status_code in (409, 503) and attempt == 0:
+                time.sleep(0.15)
+                continue
+            break
+        raise RuntimeError(last_err or "Không cấp được mã khách Sora Jam.")
+
+    def _refresh_guest_token(self, guest: dict[str, Any]) -> dict[str, Any]:
+        refresh = str(guest.get("refreshToken") or "").strip()
+        if not refresh:
+            raise RuntimeError("Thiếu refresh token khách Sora Jam.")
+        url = f"{SECURE_TOKEN_URL}?key={quote(self.api_key)}"
+        resp = self._http.post(
+            url,
+            data={"grant_type": "refresh_token", "refresh_token": refresh},
+            timeout=(8, 12),
+        )
+        if not (200 <= resp.status_code < 300):
+            raise RuntimeError(_translate_firebase_error(resp.status_code, resp.text))
+        data = resp.json()
+        new_id = str(data.get("id_token") or "")
+        new_ref = str(data.get("refresh_token") or refresh)
+        exp_in = int(data.get("expires_in") or 3600)
+        if not new_id:
+            raise RuntimeError("Firebase không trả về idToken khách mới.")
+        with self._lock:
+            guest["idToken"] = new_id
+            guest["refreshToken"] = new_ref
+            guest["expiresAt"] = _now_sec() + max(60, exp_in)
+            self._guest = guest
+            self._save_guest_unlocked()
+            return dict(guest)
+
+    def _ensure_anonymous_guest(self) -> dict[str, Any]:
+        with self._lock:
+            existing = dict(self._guest) if self._guest else None
+        if existing:
+            if int(existing.get("expiresAt") or 0) > _now_sec() + 120 and existing.get("idToken"):
+                if not existing.get("guestName"):
+                    existing["guestName"] = self._allocate_guest_name(existing["idToken"])
+                    with self._lock:
+                        self._guest = dict(existing)
+                        self._save_guest_unlocked()
+                return existing
+            try:
+                refreshed = self._refresh_guest_token(existing)
+                if not refreshed.get("guestName"):
+                    refreshed["guestName"] = self._allocate_guest_name(refreshed["idToken"])
+                    with self._lock:
+                        self._guest = dict(refreshed)
+                        self._save_guest_unlocked()
+                return refreshed
+            except Exception:
+                # Token expired/revoked — create fresh anonymous session
+                pass
+
+        url = f"{IDENTITY_BASE}/accounts:signUp?key={quote(self.api_key)}"
+        resp = self._http.post(url, json={"returnSecureToken": True}, timeout=(8, 12))
+        if not (200 <= resp.status_code < 300):
+            raise RuntimeError(_translate_firebase_error(resp.status_code, resp.text))
+        data = resp.json()
+        uid = str(data.get("localId") or "").strip()
+        id_token = str(data.get("idToken") or "").strip()
+        refresh_token = str(data.get("refreshToken") or "").strip()
+        exp_in = int(data.get("expiresIn") or 3600)
+        if not uid or not id_token or not refresh_token:
+            raise RuntimeError("Firebase không trả về đủ thông tin phiên khách ẩn danh.")
+        guest_name = self._allocate_guest_name(id_token)
+        sess = {
+            "uid": uid,
+            "idToken": id_token,
+            "refreshToken": refresh_token,
+            "expiresAt": _now_sec() + max(60, exp_in),
+            "guestName": guest_name,
+        }
+        with self._lock:
+            self._guest = sess
+            self._save_guest_unlocked()
+        return dict(sess)
+
+    def _ensure_identity(self, display_name_override: str | None = None) -> dict[str, Any]:
+        # Prefer signed-in Sora Cloud account when available
+        if self.sora_cloud is not None:
+            try:
+                st = self.sora_cloud.status()
+                if st.get("signedIn"):
+                    cloud_sess = self.sora_cloud._ensure_valid_token()
+                    default_name = sanitize_display_name(cloud_sess.get("displayName"), "Sora User")
+                    chosen_name = sanitize_display_name(display_name_override, default_name)
+                    return {
+                        "uid": str(cloud_sess["uid"]),
+                        "idToken": str(cloud_sess["idToken"]),
+                        "displayName": chosen_name,
+                        "guestName": "",
+                        "isSignedIn": True,
+                        "platform": "pc",
+                    }
+            except Exception:
+                # Fall through to anonymous guest so Jam never breaks
+                pass
+
+        guest = self._ensure_anonymous_guest()
+        guest_name = str(guest.get("guestName") or "User-00000")
+        custom_override = str(display_name_override or "").strip()
+        if custom_override:
+            chosen = sanitize_display_name(custom_override, guest_name)
+            with self._lock:
+                if self._guest and self._guest.get("uid") == guest.get("uid"):
+                    self._guest["customName"] = chosen
+                    self._save_guest_unlocked()
+        else:
+            chosen = sanitize_display_name(guest.get("customName"), guest_name)
+        return {
+            "uid": str(guest["uid"]),
+            "idToken": str(guest["idToken"]),
+            "displayName": chosen,
+            "guestName": guest_name,
+            "isSignedIn": False,
+            "platform": "pc",
+        }
+
+    # --- Clock Calibration (HTTP Date + RTT/2) ---
+    def _record_date_header(self, send_ms: int, recv_ms: int, resp: requests.Response) -> None:
+        date_hdr = resp.headers.get("Date") or resp.headers.get("date")
+        if date_hdr:
+            with self._lock:
+                self._clock.update_from_server_date(send_ms, recv_ms, date_hdr)
+
+    def calibrate_clock(self, id_token: str | None = None, samples: int = 2) -> dict[str, int]:
+        best_rtt: int | None = None
+        best_offset = self._clock.offset_ms
+        best_ts = self._clock.last_sync_ms
+        headers = {"Authorization": f"Bearer {id_token}"} if id_token else {}
+        probe_url = f"{self.firestore_base}/jam_meta/guest_counter"
+        for _ in range(max(1, samples)):
+            send_ms = _now_ms()
+            try:
+                resp = self._http.get(probe_url, headers=headers, timeout=(5, 8))
+                recv_ms = _now_ms()
+                date_hdr = resp.headers.get("Date") or resp.headers.get("date")
+                srv_ms = parse_http_date_ms(date_hdr)
+                if srv_ms is not None:
+                    rtt = max(0, recv_ms - send_ms)
+                    offset = int(srv_ms - (send_ms + rtt // 2))
+                    if best_rtt is None or rtt < best_rtt:
+                        best_rtt = rtt
+                        best_offset = offset
+                        best_ts = recv_ms
+            except Exception:
+                continue
+        if best_rtt is not None:
+            with self._lock:
+                self._clock.offset_ms = best_offset
+                self._clock.rtt_ms = best_rtt
+                self._clock.last_sync_ms = best_ts
+        with self._lock:
+            return {
+                "clockOffsetMs": self._clock.offset_ms,
+                "rttMs": self._clock.rtt_ms,
+                "lastSyncMs": self._clock.last_sync_ms,
+            }
+
+    def _server_now_ms(self) -> int:
+        with self._lock:
+            return self._clock.server_now_ms()
+
+    # --- Firestore REST primitives ---
+    def _fs_get(self, path: str, id_token: str) -> dict[str, Any] | None:
+        url = f"{self.firestore_base}/{path}"
+        send_ms = _now_ms()
+        resp = self._http.get(url, headers={"Authorization": f"Bearer {id_token}"}, timeout=(8, 12))
+        self._record_date_header(send_ms, _now_ms(), resp)
+        if resp.status_code == 404:
+            return None
+        if not (200 <= resp.status_code < 300):
+            raise RuntimeError(_translate_firebase_error(resp.status_code, resp.text))
+        return resp.json() if resp.text else None
+
+    def _fs_list(self, path: str, id_token: str) -> list[dict[str, Any]]:
+        url = f"{self.firestore_base}/{path}"
+        send_ms = _now_ms()
+        resp = self._http.get(
+            url,
+            params={"pageSize": 100},
+            headers={"Authorization": f"Bearer {id_token}"},
+            timeout=(8, 12),
+        )
+        self._record_date_header(send_ms, _now_ms(), resp)
+        if resp.status_code == 404:
+            return []
+        if not (200 <= resp.status_code < 300):
+            raise RuntimeError(_translate_firebase_error(resp.status_code, resp.text))
+        data = resp.json() if resp.text else {}
+        docs = data.get("documents") or []
+        return [d for d in docs if isinstance(d, dict)]
+
+    def _fs_patch(
+        self,
+        path: str,
+        id_token: str,
+        fields: dict[str, Any],
+        field_paths: list[str] | None = None,
+        *,
+        exists: bool | None = None,
+        update_time: str = "",
+    ) -> tuple[int, dict[str, Any] | None, str]:
+        params: list[tuple[str, str]] = []
+        if field_paths:
+            for fp in field_paths:
+                params.append(("updateMask.fieldPaths", fp))
+        if exists is not None:
+            params.append(("currentDocument.exists", "true" if exists else "false"))
+        elif update_time:
+            params.append(("currentDocument.updateTime", update_time))
+        url = f"{self.firestore_base}/{path}"
+        send_ms = _now_ms()
+        resp = self._http.patch(
+            url,
+            params=params,
+            headers={"Authorization": f"Bearer {id_token}"},
+            json={"fields": fields},
+            timeout=(8, 12),
+        )
+        self._record_date_header(send_ms, _now_ms(), resp)
+        if 200 <= resp.status_code < 300:
+            return resp.status_code, (resp.json() if resp.text else {}), ""
+        return resp.status_code, None, resp.text
+
+    def _fs_delete(self, path: str, id_token: str) -> int:
+        url = f"{self.firestore_base}/{path}"
+        resp = self._http.delete(url, headers={"Authorization": f"Bearer {id_token}"}, timeout=(8, 12))
+        if resp.status_code == 404 or (200 <= resp.status_code < 300):
+            return resp.status_code
+        raise RuntimeError(_translate_firebase_error(resp.status_code, resp.text))
+
+    # --- Public Status ---
+    def status(self) -> dict[str, Any]:
+        with self._lock:
+            room_code = self._active_room_code
+            guest = dict(self._guest) if self._guest else None
+            offset_ms = self._clock.offset_ms
+            rtt_ms = self._clock.rtt_ms
+        is_signed_in = False
+        display_name = ""
+        guest_name = str((guest or {}).get("guestName") or "")
+        uid = str((guest or {}).get("uid") or "")
+        if self.sora_cloud is not None:
+            try:
+                cst = self.sora_cloud.status()
+                if cst.get("signedIn") and isinstance(cst.get("account"), dict):
+                    acct = cst["account"]
+                    is_signed_in = True
+                    display_name = str(acct.get("displayName") or "Sora User")
+                    uid = str(acct.get("uid") or uid)
+            except Exception:
+                pass
+        if not is_signed_in:
+            display_name = str((guest or {}).get("customName") or guest_name or "")
+        return {
+            "inRoom": bool(room_code),
+            "roomCode": room_code,
+            "isSignedIn": is_signed_in,
+            "uid": uid,
+            "displayName": display_name,
+            "guestName": guest_name,
+            "platform": "pc",
+            "clockOffsetMs": offset_ms,
+            "rttMs": rtt_ms,
+            "allowedReactions": list(ALLOWED_REACTIONS),
+            "discordColors": list(DISCORD_ROLE_COLORS),
+        }
+
+    # --- Helpers to load enriched room snapshot ---
+    def _build_snapshot(
+        self,
+        room: dict[str, Any],
+        members: list[dict[str, Any]],
+        ident: dict[str, Any],
+        *,
+        kicked: bool = False,
+    ) -> dict[str, Any]:
+        srv_now = self._server_now_ms()
+        roles = room["state"].get("roles") or default_roles()
+        role_map = {r["id"]: r for r in roles}
+        enriched_members: list[dict[str, Any]] = []
+        my_member: dict[str, Any] | None = None
+        for m in members:
+            role_obj = role_map.get(m["roleId"]) or find_role(room["state"], m["roleId"])
+            em = {
+                **m,
+                "roleName": role_obj.get("name") or "Thành viên",
+                "roleColor": validate_role_color(role_obj.get("color")),
+                "permissions": role_obj.get("permissions") or sanitize_permissions(None),
+                "online": (srv_now - int(m.get("lastSeenMs") or 0)) <= MEMBER_ONLINE_TTL_MS,
+                "isHost": m["uid"] == room["hostUid"],
+                "isMe": m["uid"] == ident["uid"],
+            }
+            enriched_members.append(em)
+            if m["uid"] == ident["uid"]:
+                my_member = em
+        enriched_members.sort(key=lambda x: (0 if x["isHost"] else 1, x["joinedAtMs"]))
+
+        if my_member is None and not kicked:
+            fallback_role_id = "host" if ident["uid"] == room["hostUid"] else "member"
+            role_obj = role_map.get(fallback_role_id) or find_role(room["state"], fallback_role_id)
+            my_member = {
+                "uid": ident["uid"],
+                "displayName": ident["displayName"],
+                "roleId": fallback_role_id,
+                "joinedAtMs": srv_now,
+                "lastSeenMs": srv_now,
+                "platform": "pc",
+                "roleName": role_obj.get("name") or "Thành viên",
+                "roleColor": validate_role_color(role_obj.get("color")),
+                "permissions": role_obj.get("permissions") or sanitize_permissions(None),
+                "online": True,
+                "isHost": ident["uid"] == room["hostUid"],
+                "isMe": True,
+            }
+
+        room_pub = {k: v for k, v in room.items() if not k.startswith("_")}
+        with self._lock:
+            offset_ms = self._clock.offset_ms
+            rtt_ms = self._clock.rtt_ms
+        return {
+            "inRoom": not kicked,
+            "kicked": kicked,
+            "room": room_pub,
+            "members": enriched_members,
+            "me": my_member,
+            "clockOffsetMs": offset_ms,
+            "rttMs": rtt_ms,
+            "serverNowMs": srv_now,
+            "status": self.status(),
+        }
+
+    def _require_active_room(self) -> str:
+        with self._lock:
+            rc = self._active_room_code
+        if not rc or not is_valid_room_code(rc):
+            raise ValueError("Bạn chưa tham gia phòng Sora Jam nào.")
+        return rc
+
+    def _mutate_room(
+        self,
+        mutator: Callable[[dict[str, Any], list[dict[str, Any]], dict[str, Any], dict[str, Any]], Any],
+        *,
+        display_name_override: str | None = None,
+        max_retries: int = 3,
+    ) -> dict[str, Any]:
+        room_code = self._require_active_room()
+        ident = self._ensure_identity(display_name_override)
+        for attempt in range(max_retries):
+            raw_room = self._fs_get(f"jam_rooms/{room_code}", ident["idToken"])
+            if not raw_room:
+                with self._lock:
+                    self._active_room_code = ""
+                raise LookupError("Phòng Sora Jam đã đóng hoặc không còn tồn tại.")
+            room = decode_room_doc(raw_room)
+            if ident["uid"] in (room["state"].get("kickedUids") or []):
+                with self._lock:
+                    self._active_room_code = ""
+                raise PermissionError("Bạn đã bị mời rời khỏi phòng này.")
+            raw_members = self._fs_list(f"jam_rooms/{room_code}/members", ident["idToken"])
+            members = [decode_member_doc(d) for d in raw_members]
+            me_doc = next((m for m in members if m["uid"] == ident["uid"]), None)
+            if me_doc is None:
+                # Re-ensure self membership if missing
+                srv_now = self._server_now_ms()
+                role_id = "host" if room["hostUid"] == ident["uid"] else "member"
+                m_fields = encode_member_fields(
+                    uid=ident["uid"],
+                    display_name=ident["displayName"],
+                    role_id=role_id,
+                    joined_at_ms=srv_now,
+                    last_seen_ms=srv_now,
+                    platform="pc",
+                )
+                self._fs_patch(f"jam_rooms/{room_code}/members/{ident['uid']}", ident["idToken"], m_fields)
+                me_doc = decode_member_doc({"fields": m_fields})
+                members.append(me_doc)
+
+            state_copy = copy.deepcopy(room["state"])
+            mutator(room, members, me_doc, state_copy)
+
+            srv_now = self._server_now_ms()
+            room["state"] = _ensure_state_shape(state_copy)
+            room["revision"] = int(room["revision"]) + 1
+            room["updatedAtMs"] = srv_now
+            fields = encode_room_fields(
+                room_code=room["roomCode"],
+                name=room["name"],
+                host_uid=room["hostUid"],
+                revision=room["revision"],
+                created_at_ms=room["createdAtMs"],
+                updated_at_ms=room["updatedAtMs"],
+                state=room["state"],
+            )
+            status_code, _, raw_err = self._fs_patch(
+                f"jam_rooms/{room_code}",
+                ident["idToken"],
+                fields,
+                ["name", "revision", "updatedAtMs", "stateJson"],
+                update_time=room.get("_updateTime") or "",
+            )
+            if 200 <= status_code < 300:
+                return self._build_snapshot(room, members, ident)
+            if status_code in (409, 412) and attempt < max_retries - 1:
+                time.sleep(0.08 * (attempt + 1))
+                continue
+            raise RuntimeError(_translate_firebase_error(status_code, raw_err))
+        raise RuntimeError("Không cập nhật được trạng thái phòng do xung đột đồng thời.")
+
+    # --- Room Lifecycle ---
+    def create_room(
+        self,
+        name: str = "Phòng nghe Sora",
+        *,
+        display_name: str | None = None,
+        initial_track: dict[str, Any] | None = None,
+        position_ms: int = 0,
+        is_playing: bool = False,
+    ) -> dict[str, Any]:
+        ident = self._ensure_identity(display_name)
+        self.calibrate_clock(ident["idToken"], samples=2)
+        srv_now = self._server_now_ms()
+        clean_name = sanitize_room_name(name)
+        state = default_jam_state(srv_now)
+        clean_track = sanitize_jam_track(initial_track)
+        if clean_track is not None:
+            state["playback"] = {
+                "track": clean_track,
+                "isPlaying": bool(is_playing),
+                "anchorPositionMs": max(0, int(position_ms or 0)),
+                "anchorServerMs": srv_now,
+                "playbackRate": 1.0,
+                "lyricOffsetMs": 0,
+            }
+
+        room_code = ""
+        room_obj: dict[str, Any] | None = None
+        for _ in range(5):
+            cand = generate_room_code()
+            fields = encode_room_fields(
+                room_code=cand,
+                name=clean_name,
+                host_uid=ident["uid"],
+                revision=1,
+                created_at_ms=srv_now,
+                updated_at_ms=srv_now,
+                state=state,
+            )
+            code, resp_doc, err_txt = self._fs_patch(
+                f"jam_rooms/{cand}",
+                ident["idToken"],
+                fields,
+                exists=False,
+            )
+            if 200 <= code < 300:
+                room_code = cand
+                room_obj = decode_room_doc(resp_doc or {"fields": fields})
+                break
+            if code in (409, 412) or "ALREADY_EXISTS" in (err_txt or "").upper():
+                continue
+            raise RuntimeError(_translate_firebase_error(code, err_txt))
+
+        if not room_code or room_obj is None:
+            raise RuntimeError("Không tạo được mã phòng Sora Jam mới. Hãy thử lại.")
+
+        m_fields = encode_member_fields(
+            uid=ident["uid"],
+            display_name=ident["displayName"],
+            role_id="host",
+            joined_at_ms=srv_now,
+            last_seen_ms=srv_now,
+            platform="pc",
+        )
+        m_code, _, m_err = self._fs_patch(
+            f"jam_rooms/{room_code}/members/{ident['uid']}",
+            ident["idToken"],
+            m_fields,
+        )
+        if not (200 <= m_code < 300):
+            raise RuntimeError(_translate_firebase_error(m_code, m_err))
+
+        with self._lock:
+            self._active_room_code = room_code
+            self._last_heartbeat_ms = _now_ms()
+        return self._build_snapshot(room_obj, [decode_member_doc({"fields": m_fields})], ident)
+
+    def join_room(self, room_code: str, *, display_name: str | None = None) -> dict[str, Any]:
+        code = normalize_room_code(room_code)
+        if not is_valid_room_code(code):
+            raise ValueError("Mã phòng phải gồm 6 ký tự hợp lệ (không chứa 0, O, 1, I).")
+        ident = self._ensure_identity(display_name)
+        self.calibrate_clock(ident["idToken"], samples=2)
+        raw_room = self._fs_get(f"jam_rooms/{code}", ident["idToken"])
+        if not raw_room:
+            raise LookupError(f"Không tìm thấy phòng {code}.")
+        room = decode_room_doc(raw_room)
+        if ident["uid"] in (room["state"].get("kickedUids") or []):
+            raise PermissionError("Bạn đã bị mời rời khỏi phòng này.")
+
+        srv_now = self._server_now_ms()
+        existing_member = self._fs_get(f"jam_rooms/{code}/members/{ident['uid']}", ident["idToken"])
+        if existing_member:
+            prev = decode_member_doc(existing_member)
+            joined_at = prev["joinedAtMs"] or srv_now
+            role_id = prev["roleId"] or ("host" if room["hostUid"] == ident["uid"] else "member")
+            m_fields = encode_member_fields(
+                uid=ident["uid"],
+                display_name=ident["displayName"],
+                role_id=role_id,
+                joined_at_ms=joined_at,
+                last_seen_ms=srv_now,
+                platform="pc",
+            )
+            m_code, _, m_err = self._fs_patch(
+                f"jam_rooms/{code}/members/{ident['uid']}",
+                ident["idToken"],
+                m_fields,
+                ["displayName", "lastSeenMs", "platform"],
+            )
+        else:
+            role_id = "host" if room["hostUid"] == ident["uid"] else "member"
+            m_fields = encode_member_fields(
+                uid=ident["uid"],
+                display_name=ident["displayName"],
+                role_id=role_id,
+                joined_at_ms=srv_now,
+                last_seen_ms=srv_now,
+                platform="pc",
+            )
+            m_code, _, m_err = self._fs_patch(
+                f"jam_rooms/{code}/members/{ident['uid']}",
+                ident["idToken"],
+                m_fields,
+            )
+        if not (200 <= m_code < 300):
+            raise RuntimeError(_translate_firebase_error(m_code, m_err))
+
+        raw_members = self._fs_list(f"jam_rooms/{code}/members", ident["idToken"])
+        members = [decode_member_doc(d) for d in raw_members]
+        with self._lock:
+            self._active_room_code = code
+            self._last_heartbeat_ms = _now_ms()
+        return self._build_snapshot(room, members, ident)
+
+    def leave_room(self, *, delete_room: bool = False) -> dict[str, Any]:
+        with self._lock:
+            code = self._active_room_code
+            self._active_room_code = ""
+            self._last_heartbeat_ms = 0
+        if code and is_valid_room_code(code):
+            try:
+                ident = self._ensure_identity()
+                try:
+                    self._fs_delete(f"jam_rooms/{code}/members/{ident['uid']}", ident["idToken"])
+                except Exception:
+                    pass
+                if delete_room:
+                    raw = self._fs_get(f"jam_rooms/{code}", ident["idToken"])
+                    if raw and decode_room_doc(raw)["hostUid"] == ident["uid"]:
+                        self._fs_delete(f"jam_rooms/{code}", ident["idToken"])
+            except Exception:
+                pass
+        return {"ok": True, "inRoom": False, "status": self.status()}
+
+    def get_state(self) -> dict[str, Any]:
+        with self._lock:
+            code = self._active_room_code
+        if not code:
+            return {"inRoom": False, "kicked": False, "room": None, "members": [], "me": None, "status": self.status()}
+        ident = self._ensure_identity()
+        with self._lock:
+            should_sync_clock = self._clock.needs_refresh()
+        if should_sync_clock:
+            self.calibrate_clock(ident["idToken"], samples=1)
+
+        raw_room = self._fs_get(f"jam_rooms/{code}", ident["idToken"])
+        if not raw_room:
+            with self._lock:
+                self._active_room_code = ""
+            return {"inRoom": False, "kicked": False, "closed": True, "room": None, "members": [], "me": None, "status": self.status()}
+
+        room = decode_room_doc(raw_room)
+        if ident["uid"] in (room["state"].get("kickedUids") or []):
+            with self._lock:
+                self._active_room_code = ""
+            try:
+                self._fs_delete(f"jam_rooms/{code}/members/{ident['uid']}", ident["idToken"])
+            except Exception:
+                pass
+            return self._build_snapshot(room, [], ident, kicked=True)
+
+        now_local = _now_ms()
+        with self._lock:
+            do_hb = (now_local - self._last_heartbeat_ms) >= HEARTBEAT_INTERVAL_MS
+        raw_members = self._fs_list(f"jam_rooms/{code}/members", ident["idToken"])
+        members = [decode_member_doc(d) for d in raw_members]
+        me_doc = next((m for m in members if m["uid"] == ident["uid"]), None)
+        if do_hb and me_doc is not None:
+            srv_now = self._server_now_ms()
+            hb_fields = encode_member_fields(
+                uid=ident["uid"],
+                display_name=ident["displayName"],
+                role_id=me_doc["roleId"],
+                joined_at_ms=me_doc["joinedAtMs"] or srv_now,
+                last_seen_ms=srv_now,
+                platform="pc",
+            )
+            st_code, _, _ = self._fs_patch(
+                f"jam_rooms/{code}/members/{ident['uid']}",
+                ident["idToken"],
+                hb_fields,
+                ["displayName", "lastSeenMs", "platform"],
+            )
+            if 200 <= st_code < 300:
+                me_doc["lastSeenMs"] = srv_now
+                with self._lock:
+                    self._last_heartbeat_ms = now_local
+        return self._build_snapshot(room, members, ident)
+
+    # --- Playback, Queue, Roles & Reactions ---
+    def control_playback(
+        self,
+        action: str,
+        *,
+        track: dict[str, Any] | None = None,
+        position_ms: int | None = None,
+        is_playing: bool | None = None,
+        playback_rate: float | None = None,
+        lyric_offset_ms: int | None = None,
+    ) -> dict[str, Any]:
+        act = str(action or "").strip().lower()
+        if act not in ("play", "pause", "seek", "set_track", "set_offset", "set_rate", "next", "sync"):
+            raise ValueError(f"Hành động playback không hợp lệ: {act}")
+
+        def _apply(room: dict[str, Any], members: list[dict[str, Any]], me: dict[str, Any], st: dict[str, Any]) -> None:
+            if not member_has_permission(st, room["hostUid"], me["uid"], me["roleId"], "canControlPlayback"):
+                raise PermissionError("Role của bạn chưa có quyền điều khiển phát nhạc.")
+            pb = dict(st.get("playback") or default_playback())
+            srv_now = self._server_now_ms()
+            with self._lock:
+                cur_offset = self._clock.offset_ms
+            live_pos = compute_target_ms(pb, _now_ms(), cur_offset)
+
+            if act == "play":
+                if track is not None:
+                    clean = sanitize_jam_track(track)
+                    if clean is not None:
+                        pb["track"] = clean
+                pb["isPlaying"] = True
+                pb["anchorPositionMs"] = max(0, int(position_ms if position_ms is not None else live_pos))
+                pb["anchorServerMs"] = srv_now
+            elif act == "pause":
+                pb["isPlaying"] = False
+                pb["anchorPositionMs"] = max(0, int(position_ms if position_ms is not None else live_pos))
+                pb["anchorServerMs"] = srv_now
+            elif act == "seek":
+                pb["anchorPositionMs"] = max(0, int(position_ms or 0))
+                pb["anchorServerMs"] = srv_now
+            elif act == "set_track":
+                clean = sanitize_jam_track(track)
+                if clean is None:
+                    raise ValueError("Bài hát không hợp lệ (không hỗ trợ file cục bộ trong Sora Jam).")
+                pb["track"] = clean
+                pb["anchorPositionMs"] = max(0, int(position_ms or 0))
+                pb["anchorServerMs"] = srv_now
+                pb["isPlaying"] = True if is_playing is None else bool(is_playing)
+            elif act == "next":
+                queue = list(st.get("queue") or [])
+                if not queue:
+                    raise ValueError("Hàng đợi chung đang trống.")
+                nxt = queue.pop(0)
+                st["queue"] = queue
+                pb["track"] = nxt["track"]
+                pb["anchorPositionMs"] = 0
+                pb["anchorServerMs"] = srv_now
+                pb["isPlaying"] = True
+            elif act == "set_offset":
+                if lyric_offset_ms is None:
+                    raise ValueError("Thiếu lyricOffsetMs.")
+                pb["lyricOffsetMs"] = max(-2000, min(2000, int(lyric_offset_ms)))
+            elif act == "set_rate":
+                if playback_rate is None:
+                    raise ValueError("Thiếu playbackRate.")
+                pb["anchorPositionMs"] = live_pos
+                pb["anchorServerMs"] = srv_now
+                pb["playbackRate"] = round(max(0.5, min(2.0, float(playback_rate))), 3)
+            elif act == "sync":
+                if track is not None:
+                    clean = sanitize_jam_track(track)
+                    if clean is not None:
+                        pb["track"] = clean
+                if is_playing is not None:
+                    pb["isPlaying"] = bool(is_playing)
+                if position_ms is not None:
+                    pb["anchorPositionMs"] = max(0, int(position_ms))
+                pb["anchorServerMs"] = srv_now
+                if playback_rate is not None:
+                    pb["playbackRate"] = round(max(0.5, min(2.0, float(playback_rate))), 3)
+                if lyric_offset_ms is not None:
+                    pb["lyricOffsetMs"] = max(-2000, min(2000, int(lyric_offset_ms)))
+            st["playback"] = pb
+
+        return self._mutate_room(_apply)
+
+    def add_queue(self, track: dict[str, Any]) -> dict[str, Any]:
+        clean = sanitize_jam_track(track)
+        if clean is None:
+            raise ValueError("Chỉ hỗ trợ thêm bài hát YouTube/YouTube Music vào hàng đợi chung.")
+
+        def _apply(room: dict[str, Any], members: list[dict[str, Any]], me: dict[str, Any], st: dict[str, Any]) -> None:
+            if not member_has_permission(st, room["hostUid"], me["uid"], me["roleId"], "canAddQueue"):
+                raise PermissionError("Role của bạn chưa có quyền thêm bài vào hàng đợi.")
+            queue = list(st.get("queue") or [])
+            if len(queue) >= MAX_QUEUE_ITEMS:
+                raise ValueError(f"Hàng đợi chung đã đạt giới hạn {MAX_QUEUE_ITEMS} bài.")
+            role = find_role(st, me["roleId"])
+            queue.append(
+                {
+                    "queueId": uuid.uuid4().hex[:12],
+                    "track": clean,
+                    "addedByUid": me["uid"],
+                    "addedByName": me["displayName"],
+                    "addedByRoleName": role.get("name") or "Thành viên",
+                    "addedByRoleColor": validate_role_color(role.get("color")),
+                    "addedAtMs": self._server_now_ms(),
+                }
+            )
+            st["queue"] = queue
+
+        return self._mutate_room(_apply)
+
+    def remove_queue(self, queue_id: str) -> dict[str, Any]:
+        qid = str(queue_id or "").strip()
+        if not qid:
+            raise ValueError("Thiếu queueId.")
+
+        def _apply(room: dict[str, Any], members: list[dict[str, Any]], me: dict[str, Any], st: dict[str, Any]) -> None:
+            queue = list(st.get("queue") or [])
+            idx = next((i for i, item in enumerate(queue) if item.get("queueId") == qid), -1)
+            if idx < 0:
+                raise LookupError("Không tìm thấy bài hát trong hàng đợi chung.")
+            can_edit = member_has_permission(st, room["hostUid"], me["uid"], me["roleId"], "canEditQueue")
+            is_owner = queue[idx].get("addedByUid") == me["uid"]
+            if not (can_edit or is_owner):
+                raise PermissionError("Bạn không có quyền xóa bài của thành viên khác.")
+            queue.pop(idx)
+            st["queue"] = queue
+
+        return self._mutate_room(_apply)
+
+    def create_role(self, name: str, color: str, permissions: dict[str, Any] | None = None) -> dict[str, Any]:
+        def _apply(room: dict[str, Any], members: list[dict[str, Any]], me: dict[str, Any], st: dict[str, Any]) -> None:
+            if not member_has_permission(st, room["hostUid"], me["uid"], me["roleId"], "canManageMembers"):
+                raise PermissionError("Role của bạn chưa có quyền quản lý role.")
+            create_role_in_state(st, name, color, permissions)
+
+        return self._mutate_room(_apply)
+
+    def update_role(
+        self,
+        role_id: str,
+        *,
+        name: str | None = None,
+        color: str | None = None,
+        permissions: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        def _apply(room: dict[str, Any], members: list[dict[str, Any]], me: dict[str, Any], st: dict[str, Any]) -> None:
+            if not member_has_permission(st, room["hostUid"], me["uid"], me["roleId"], "canManageMembers"):
+                raise PermissionError("Role của bạn chưa có quyền chỉnh sửa role.")
+            update_role_in_state(st, role_id, name=name, color=color, permissions=permissions)
+
+        return self._mutate_room(_apply)
+
+    def delete_role(self, role_id: str) -> dict[str, Any]:
+        rid = str(role_id or "").strip()
+        room_code = self._require_active_room()
+        ident = self._ensure_identity()
+
+        def _apply(room: dict[str, Any], members: list[dict[str, Any]], me: dict[str, Any], st: dict[str, Any]) -> None:
+            if not member_has_permission(st, room["hostUid"], me["uid"], me["roleId"], "canManageMembers"):
+                raise PermissionError("Role của bạn chưa có quyền xóa role.")
+            delete_role_in_state(st, rid)
+
+        snap = self._mutate_room(_apply)
+        # Reassign members holding the deleted role back to "member" (host only per firestore.rules)
+        if snap["room"]["hostUid"] == ident["uid"]:
+            for m in snap["members"]:
+                if m.get("roleId") == rid:
+                    try:
+                        m_fields = encode_member_fields(
+                            uid=m["uid"],
+                            display_name=m["displayName"],
+                            role_id="member",
+                            joined_at_ms=m["joinedAtMs"],
+                            last_seen_ms=m["lastSeenMs"],
+                            platform=m["platform"],
+                        )
+                        self._fs_patch(
+                            f"jam_rooms/{room_code}/members/{m['uid']}",
+                            ident["idToken"],
+                            m_fields,
+                            ["roleId"],
+                        )
+                        m["roleId"] = "member"
+                    except Exception:
+                        pass
+            return self.get_state()
+        return snap
+
+    def assign_member_role(self, target_uid: str, role_id: str) -> dict[str, Any]:
+        tuid = str(target_uid or "").strip()
+        rid = str(role_id or "").strip()
+        if not tuid or not rid:
+            raise ValueError("Thiếu uid hoặc roleId.")
+        room_code = self._require_active_room()
+        ident = self._ensure_identity()
+        raw_room = self._fs_get(f"jam_rooms/{room_code}", ident["idToken"])
+        if not raw_room:
+            raise LookupError("Phòng Sora Jam không còn tồn tại.")
+        room = decode_room_doc(raw_room)
+        if ident["uid"] != room["hostUid"]:
+            raise PermissionError("Chỉ Chủ phòng mới có thể gán role cho thành viên.")
+        if not any(r["id"] == rid for r in room["state"].get("roles") or []):
+            raise LookupError("Role không tồn tại trong phòng.")
+        if tuid == room["hostUid"] and rid != "host":
+            raise ValueError("Không thể gỡ role Chủ phòng khỏi người tạo phòng.")
+        raw_target = self._fs_get(f"jam_rooms/{room_code}/members/{tuid}", ident["idToken"])
+        if not raw_target:
+            raise LookupError("Không tìm thấy thành viên trong phòng.")
+        target = decode_member_doc(raw_target)
+        m_fields = encode_member_fields(
+            uid=target["uid"],
+            display_name=target["displayName"],
+            role_id=rid,
+            joined_at_ms=target["joinedAtMs"],
+            last_seen_ms=target["lastSeenMs"],
+            platform=target["platform"],
+        )
+        code, _, err = self._fs_patch(
+            f"jam_rooms/{room_code}/members/{tuid}",
+            ident["idToken"],
+            m_fields,
+            ["roleId"],
+        )
+        if not (200 <= code < 300):
+            raise RuntimeError(_translate_firebase_error(code, err))
+        return self.get_state()
+
+    def kick_member(self, target_uid: str) -> dict[str, Any]:
+        tuid = str(target_uid or "").strip()
+        if not tuid:
+            raise ValueError("Thiếu uid thành viên.")
+        room_code = self._require_active_room()
+        ident = self._ensure_identity()
+
+        def _apply(room: dict[str, Any], members: list[dict[str, Any]], me: dict[str, Any], st: dict[str, Any]) -> None:
+            if not member_has_permission(st, room["hostUid"], me["uid"], me["roleId"], "canManageMembers"):
+                raise PermissionError("Role của bạn chưa có quyền mời thành viên rời phòng.")
+            if tuid == room["hostUid"]:
+                raise ValueError("Không thể mời Chủ phòng rời phòng.")
+            if tuid == me["uid"]:
+                raise ValueError("Hãy dùng nút Rời phòng để thoát.")
+            kicked = list(st.get("kickedUids") or [])
+            if tuid not in kicked:
+                kicked.append(tuid)
+            st["kickedUids"] = kicked[-MAX_KICKED_UIDS:]
+
+        snap = self._mutate_room(_apply)
+        if snap["room"]["hostUid"] == ident["uid"]:
+            try:
+                self._fs_delete(f"jam_rooms/{room_code}/members/{tuid}", ident["idToken"])
+            except Exception:
+                pass
+            return self.get_state()
+        return snap
+
+    def send_reaction(self, emoji: str) -> dict[str, Any]:
+        em = str(emoji or "").strip()
+        if em not in ALLOWED_REACTIONS:
+            raise ValueError(f"Biểu cảm không hợp lệ. Chỉ hỗ trợ: {' '.join(ALLOWED_REACTIONS)}")
+
+        def _apply(room: dict[str, Any], members: list[dict[str, Any]], me: dict[str, Any], st: dict[str, Any]) -> None:
+            role = find_role(st, me["roleId"])
+            st["reactions"] = append_reaction(
+                st.get("reactions") or [],
+                em,
+                me["uid"],
+                me["displayName"],
+                str(role.get("color") or "#94A3B8"),
+                self._server_now_ms(),
+            )
+
+        return self._mutate_room(_apply)

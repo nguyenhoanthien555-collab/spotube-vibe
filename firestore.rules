@@ -1,0 +1,307 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Project: sora-vibe-cloud (Cloud Firestore Standard/Native edition)
+//
+// Collection: users
+// Document ID: {uid} (Firebase Auth UID)
+// Fields:
+//   - displayName: string (required, max 120 chars) - User display name
+//   - email: string (required, max 254 chars) - User email address (PII; owner-only read)
+//   - provider: string (required, enum: 'password' | 'google') - Auth sign-in provider
+//   - updatedAt: int (required, >= 0) - Last profile update timestamp (Unix epoch)
+//
+// Subcollection: users/{uid}/sync
+// Document ID: {section} (strictly restricted to: 'library' | 'history' | 'settings')
+// Fields:
+//   - schemaVersion: int (required, must equal 1) - Sync payload schema version
+//   - updatedAt: int (required, >= 0) - Last sync update timestamp (Unix epoch)
+//   - payload: string (required, max 400000 chars) - Serialized JSON sync payload
+//
+// Document: jam_meta/guest_counter
+// Fields:
+//   - nextSeq: int (required, >= 0; create in [0, 1]; update == previous + 1) - Atomic sequential guest ID counter
+//
+// Collection: jam_rooms
+// Document ID: {roomCode} (6 chars matching ^[A-HJ-NP-Z2-9]{6}$)
+// Fields:
+//   - roomCode: string (required, immutable, must equal document ID) - Room join code
+//   - name: string (required, 1..60 chars) - Room display name
+//   - hostUid: string (required, 1..128 chars; equals auth.uid on create; immutable for non-host members) - Room host UID
+//   - revision: int (required, >= 1) - State revision counter
+//   - createdAtMs: int (required, immutable, >= 0) - Creation timestamp (epoch ms)
+//   - updatedAtMs: int (required, >= 0) - Last update timestamp (epoch ms)
+//   - stateJson: string (required, 0..220000 chars) - Serialized Jam room state JSON (no PII)
+//
+// Subcollection: jam_rooms/{roomCode}/members
+// Document ID: {memberUid} (1..128 chars, Firebase Auth UID)
+// Fields:
+//   - uid: string (required, immutable, must equal memberUid) - Member Auth UID
+//   - displayName: string (required, 1..60 chars) - Member display name (no PII)
+//   - roleId: string (required, 1..32 chars; 'member' on self-create, or 'host' only by room hostUid; immutable for non-host self-update) - Room role identifier
+//   - joinedAtMs: int (required, immutable, >= 0) - Join timestamp (epoch ms)
+//   - lastSeenMs: int (required, >= 0) - Heartbeat timestamp (epoch ms)
+//   - platform: string (required, enum: 'pc' | 'mobile') - Client platform
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the user is authenticated via Firebase Auth
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user owns the document path {userId}
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Check if the authenticated user owns the document via an embedded uid field
+    function isDocOwner() {
+      return isAuthenticated() && request.auth.uid == resource.data.uid;
+    }
+
+    // Verify embedded uid field (when present) matches caller on create
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == request.auth.uid;
+    }
+
+    // Verify embedded uid field (when present) is not modified on update
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == resource.data.uid;
+    }
+
+    // Validate required fields exist in the resulting document
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Validate that the document contains only explicitly allowed fields
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Validate string type and bounded length [minLen, maxLen]
+    function isValidStringBounds(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // Validate non-negative integer
+    function isNonNegativeInt(val) {
+      return val is int && val >= 0;
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in BOTH create and update)
+    // ===============================================================
+
+    // Validate /users/{uid} profile document schema, types, and size bounds
+    function isValidUserProfile(data) {
+      let allowedKeys = ['displayName', 'email', 'provider', 'updatedAt'];
+      return hasRequiredFields(allowedKeys) &&
+             hasOnlyAllowedFields(allowedKeys) &&
+             isValidStringBounds(data.displayName, 0, 120) &&
+             isValidStringBounds(data.email, 0, 254) &&
+             data.provider is string &&
+             data.provider in ['password', 'google'] &&
+             isNonNegativeInt(data.updatedAt);
+    }
+
+    // Restrict sync subcollection document IDs to known sections
+    function isValidSyncSection(section) {
+      return section in ['library', 'history', 'settings'];
+    }
+
+    // Validate /users/{uid}/sync/{section} document schema, types, and size bounds
+    function isValidSyncDoc(data) {
+      let allowedKeys = ['schemaVersion', 'updatedAt', 'payload'];
+      return hasRequiredFields(allowedKeys) &&
+             hasOnlyAllowedFields(allowedKeys) &&
+             data.schemaVersion is int &&
+             data.schemaVersion == 1 &&
+             isNonNegativeInt(data.updatedAt) &&
+             isValidStringBounds(data.payload, 0, 400000);
+    }
+
+    // Validate /jam_meta/guest_counter document schema and type bounds
+    function isValidGuestCounter(data) {
+      let allowedKeys = ['nextSeq'];
+      return hasRequiredFields(allowedKeys) &&
+             hasOnlyAllowedFields(allowedKeys) &&
+             isNonNegativeInt(data.nextSeq);
+    }
+
+    // Validate Sora Jam room code format (6 unambiguous uppercase alphanumeric chars)
+    function isValidRoomCode(roomCode) {
+      return roomCode is string && roomCode.matches('^[A-HJ-NP-Z2-9]{6}$');
+    }
+
+    // Validate /jam_rooms/{roomCode} document schema, types, and size bounds
+    function isValidJamRoom(data, roomCode) {
+      let allowedKeys = [
+        'roomCode',
+        'name',
+        'hostUid',
+        'revision',
+        'createdAtMs',
+        'updatedAtMs',
+        'stateJson'
+      ];
+      return hasRequiredFields(allowedKeys) &&
+             hasOnlyAllowedFields(allowedKeys) &&
+             data.roomCode is string &&
+             data.roomCode == roomCode &&
+             isValidStringBounds(data.name, 1, 60) &&
+             isValidStringBounds(data.hostUid, 1, 128) &&
+             data.revision is int &&
+             data.revision >= 1 &&
+             isNonNegativeInt(data.createdAtMs) &&
+             isNonNegativeInt(data.updatedAtMs) &&
+             isValidStringBounds(data.stateJson, 0, 220000);
+    }
+
+    // Validate /jam_rooms/{roomCode}/members/{memberUid} document schema, types, and size bounds
+    function isValidJamMember(data, memberUid) {
+      let allowedKeys = [
+        'uid',
+        'displayName',
+        'roleId',
+        'joinedAtMs',
+        'lastSeenMs',
+        'platform'
+      ];
+      return hasRequiredFields(allowedKeys) &&
+             hasOnlyAllowedFields(allowedKeys) &&
+             isValidStringBounds(data.uid, 1, 128) &&
+             data.uid == memberUid &&
+             isValidStringBounds(data.displayName, 1, 60) &&
+             isValidStringBounds(data.roleId, 1, 32) &&
+             isNonNegativeInt(data.joinedAtMs) &&
+             isNonNegativeInt(data.lastSeenMs) &&
+             data.platform is string &&
+             data.platform in ['pc', 'mobile'];
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Default deny-all fallback for every unspecified collection or nested path
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // User profile documents: owner-only get/create/update/delete; no /users collection listing
+    match /users/{uid} {
+      allow get: if isOwner(uid);
+      allow list: if false;
+      allow create: if isOwner(uid) && isValidUserProfile(request.resource.data);
+      allow update: if isOwner(uid) && isValidUserProfile(request.resource.data);
+      allow delete: if isOwner(uid);
+
+      // Cross-device sync subcollection: owner-only, strictly scoped to valid sections
+      match /sync/{section} {
+        allow get: if isOwner(uid) && isValidSyncSection(section);
+        allow list: if isOwner(uid);
+        allow create: if isOwner(uid) &&
+                         isValidSyncSection(section) &&
+                         isValidSyncDoc(request.resource.data);
+        allow update: if isOwner(uid) &&
+                         isValidSyncSection(section) &&
+                         isValidSyncDoc(request.resource.data);
+        allow delete: if isOwner(uid) && isValidSyncSection(section);
+      }
+    }
+
+    // Sora Jam atomic guest counter: authenticated get + monotonic +1 updates only; no list/delete
+    match /jam_meta/guest_counter {
+      allow get: if isAuthenticated();
+      allow list, delete: if false;
+      allow create: if isAuthenticated() &&
+                       isValidGuestCounter(request.resource.data) &&
+                       request.resource.data.nextSeq in [0, 1];
+      allow update: if isAuthenticated() &&
+                       isValidGuestCounter(request.resource.data) &&
+                       resource.data.nextSeq is int &&
+                       request.resource.data.nextSeq == resource.data.nextSeq + 1;
+    }
+
+    // Sora Jam rooms: authenticated code-based lookup (no list enumeration), host-owned create/delete
+    match /jam_rooms/{roomCode} {
+      allow get: if isAuthenticated() && isValidRoomCode(roomCode);
+      allow list: if false;
+      allow create: if isAuthenticated() &&
+                       isValidRoomCode(roomCode) &&
+                       request.resource.data.hostUid == request.auth.uid &&
+                       isValidJamRoom(request.resource.data, roomCode);
+      allow update: if isAuthenticated() &&
+                       isValidRoomCode(roomCode) &&
+                       isValidJamRoom(request.resource.data, roomCode) &&
+                       request.resource.data.roomCode == resource.data.roomCode &&
+                       request.resource.data.createdAtMs == resource.data.createdAtMs &&
+                       (
+                         request.auth.uid == resource.data.hostUid ||
+                         (
+                           request.resource.data.hostUid == resource.data.hostUid &&
+                           exists(/databases/$(database)/documents/jam_rooms/$(roomCode)/members/$(request.auth.uid))
+                         )
+                       );
+      allow delete: if isAuthenticated() &&
+                       request.auth.uid == resource.data.hostUid;
+
+      // Sora Jam room members: scoped to existing room; self-join as 'member' (or 'host' if room hostUid)
+      match /members/{memberUid} {
+        allow get, list: if isAuthenticated() &&
+                            isValidRoomCode(roomCode) &&
+                            exists(/databases/$(database)/documents/jam_rooms/$(roomCode));
+        allow create: if isAuthenticated() &&
+                         isValidRoomCode(roomCode) &&
+                         isValidStringBounds(memberUid, 1, 128) &&
+                         request.auth.uid == memberUid &&
+                         exists(/databases/$(database)/documents/jam_rooms/$(roomCode)) &&
+                         isValidJamMember(request.resource.data, memberUid) &&
+                         (
+                           request.resource.data.roleId == 'member' ||
+                           (
+                             request.resource.data.roleId == 'host' &&
+                             get(/databases/$(database)/documents/jam_rooms/$(roomCode)).data.hostUid == request.auth.uid
+                           )
+                         );
+        allow update: if isAuthenticated() &&
+                         isValidRoomCode(roomCode) &&
+                         isValidStringBounds(memberUid, 1, 128) &&
+                         exists(/databases/$(database)/documents/jam_rooms/$(roomCode)) &&
+                         isValidJamMember(request.resource.data, memberUid) &&
+                         request.resource.data.joinedAtMs == resource.data.joinedAtMs &&
+                         (
+                           (
+                             request.auth.uid == memberUid &&
+                             request.resource.data.roleId == resource.data.roleId
+                           ) ||
+                           get(/databases/$(database)/documents/jam_rooms/$(roomCode)).data.hostUid == request.auth.uid
+                         );
+        allow delete: if isAuthenticated() &&
+                         isValidRoomCode(roomCode) &&
+                         isValidStringBounds(memberUid, 1, 128) &&
+                         (
+                           request.auth.uid == memberUid ||
+                           (
+                             exists(/databases/$(database)/documents/jam_rooms/$(roomCode)) &&
+                             get(/databases/$(database)/documents/jam_rooms/$(roomCode)).data.hostUid == request.auth.uid
+                           )
+                         );
+      }
+    }
+  }
+}

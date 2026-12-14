@@ -108,6 +108,8 @@ class AppState:
             "audioDsp": dict(DEFAULT_AUDIO_DSP),
             "desktop": dict(DEFAULT_DESKTOP_CFG),
             "lyricsBilingual": "off",  # off | vi | roman | en
+            "tasteGenres": [],
+            "tasteExplore": 35,
             "likedIds": [],
             "localFolders": local_folders,
             "localPlaylists": [],
@@ -134,6 +136,12 @@ class AppState:
                     base["localPlaylists"] = []
                 if not isinstance(base.get("recentTracks"), list):
                     base["recentTracks"] = []
+                if not isinstance(base.get("tasteGenres"), list):
+                    base["tasteGenres"] = []
+                try:
+                    base["tasteExplore"] = max(0, min(100, int(base.get("tasteExplore", 35))))
+                except (TypeError, ValueError):
+                    base["tasteExplore"] = 35
                 # If queue is still empty, try importing from Spotube once
                 if not base.get("queue"):
                     q, idx = extract_spotube_queue()
@@ -156,6 +164,16 @@ class AppState:
         with self._lock:
             return dict(self.state)
 
+    def set_liked(self, track_id: str, liked: bool) -> None:
+        with self._lock:
+            ids = dict.fromkeys(self.state.get("likedIds") or [])
+            if liked:
+                ids[track_id] = None
+            else:
+                ids.pop(track_id, None)
+            self.state["likedIds"] = list(ids)
+            self._save_unlocked(self.state)
+
     def update(self, patch: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
             allowed = {
@@ -172,6 +190,8 @@ class AppState:
                 "audioDsp",
                 "desktop",
                 "lyricsBilingual",
+                "tasteGenres",
+                "tasteExplore",
                 "likedIds",
                 "localFolders",
                 "localPlaylists",
@@ -188,6 +208,13 @@ class AppState:
                         cur = dict(self.state.get("desktop") or DEFAULT_DESKTOP_CFG)
                         cur.update(v)
                         self.state[k] = cur
+                    elif k == "tasteGenres" and isinstance(v, list):
+                        self.state[k] = list(dict.fromkeys(str(g).strip() for g in v if str(g).strip()))[:9]
+                    elif k == "tasteExplore":
+                        try:
+                            self.state[k] = max(0, min(100, int(v)))
+                        except (TypeError, ValueError):
+                            self.state[k] = 35
                     else:
                         self.state[k] = v
             self._save_unlocked(self.state)
@@ -235,16 +262,21 @@ class AppState:
                     }
             return None
 
-    def create_local_playlist(self, title: str, description: str = "") -> dict[str, Any]:
+    def create_local_playlist(self, title: str, description: str = "", *, request_id: str | None = None) -> dict[str, Any]:
         with self._lock:
+            pls = list(self.state.get("localPlaylists") or [])
+            playlist_id = f"localpl_{request_id or uuid.uuid4().hex[:10]}"
+            if request_id:
+                for playlist in pls:
+                    if playlist["id"] == playlist_id:
+                        return playlist
             pl = {
-                "id": f"localpl_{uuid.uuid4().hex[:10]}",
+                "id": playlist_id,
                 "title": title.strip() or "Playlist mới",
                 "description": description.strip(),
                 "createdAt": int(time.time()),
                 "tracks": [],
             }
-            pls = list(self.state.get("localPlaylists") or [])
             pls.insert(0, pl)
             self.state["localPlaylists"] = pls
             self._save_unlocked(self.state)
