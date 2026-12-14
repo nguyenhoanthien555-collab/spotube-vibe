@@ -309,13 +309,58 @@ def api_auth_status() -> dict[str, Any]:
 
 @app.get("/api/home")
 def api_home(refresh: int = Query(0)) -> dict[str, Any]:
+    authed = ytm_service.is_authenticated
+    if refresh and authed and sora_cloud.status().get("signedIn"):
+        sora_cloud.schedule_sync(delay_sec=4.0)
     try:
-        return {
-            "sections": ytm_service.get_home(limit=12, force_refresh=bool(refresh)),
-            "authenticated": ytm_service.is_authenticated,
-        }
+        sections = list(ytm_service.get_home(limit=12, force_refresh=bool(refresh)) or [])
     except Exception as exc:
-        return {"sections": [], "authenticated": ytm_service.is_authenticated, "error": str(exc)}
+        if not authed:
+            overlay = sora_cloud.get_synced_library_overlay()
+            fallback_secs: list[dict[str, Any]] = []
+            if overlay.get("homePicks"):
+                fallback_secs.append({"title": "Dành riêng cho bạn • Sora Cloud", "items": overlay["homePicks"]})
+            if overlay.get("homeFeatured"):
+                fallback_secs.append({
+                    "title": "Tuyển tập từ YouTube của bạn",
+                    "items": [
+                        {
+                            "kind": "album" if str(c.get("id") or "").startswith(("MPRE", "OLAK")) else "playlist",
+                            "id": c.get("id", ""),
+                            "browseId": c.get("id", ""),
+                            "title": c.get("title", ""),
+                            "subtitle": c.get("subtitle", ""),
+                            "thumbnail": c.get("thumbnail", ""),
+                        }
+                        for c in overlay["homeFeatured"]
+                    ],
+                })
+            if fallback_secs:
+                return {"sections": fallback_secs, "authenticated": False}
+        return {"sections": [], "authenticated": authed, "error": str(exc)}
+    if not authed:
+        overlay = sora_cloud.get_synced_library_overlay()
+        cloud_secs: list[dict[str, Any]] = []
+        if overlay.get("homePicks"):
+            cloud_secs.append({"title": "Dành riêng cho bạn • Sora Cloud", "items": overlay["homePicks"]})
+        if overlay.get("homeFeatured"):
+            cloud_secs.append({
+                "title": "Tuyển tập từ YouTube của bạn",
+                "items": [
+                    {
+                        "kind": "album" if str(c.get("id") or "").startswith(("MPRE", "OLAK")) else "playlist",
+                        "id": c.get("id", ""),
+                        "browseId": c.get("id", ""),
+                        "title": c.get("title", ""),
+                        "subtitle": c.get("subtitle", ""),
+                        "thumbnail": c.get("thumbnail", ""),
+                    }
+                    for c in overlay["homeFeatured"]
+                ],
+            })
+        if cloud_secs:
+            sections = cloud_secs + sections
+    return {"sections": sections, "authenticated": authed}
 
 
 @app.get("/api/search")

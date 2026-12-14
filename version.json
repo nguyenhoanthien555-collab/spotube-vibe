@@ -1,7 +1,7 @@
 {
-  "version": "1.8.0",
+  "version": "1.8.1",
   "repo": "nguyenhoanthien555-collab/spotube-vibe",
   "releaseRepo": "nguyenhoanthien555-collab/Spotube_released",
   "branch": "main",
-  "changelog": "Đồng bộ Sora Cloud 2 chiều PC ↔ Mobile (Email/Mật khẩu + Google 1 chạm, tự động đồng bộ thư viện YouTube Music), thanh chỉnh lệch lời (Lyric Offset) trực tiếp trên Now Playing, tìm kiếm & tải theo đợt cho Cache Offline, nút kiểm tra kết nối Discord RPC cùng hàng loạt cải tiến ổn định phát nhạc (Discord IPC & SMTC)."
+  "changelog": "Đồng bộ trang Home YouTube Music cá nhân hóa 2 chiều PC ↔ Mobile (Khám phá & Tuyển tập nổi bật đúng gu tài khoản, lọc bỏ mix riêng tư cần cookie), sửa lỗi đăng nhập Google OAuth trên PC (localhost / 127.0.0.1), và tự chèn gợi ý cá nhân hóa từ Sora Cloud khi máy PC chưa đăng nhập cookie YouTube Music."
 }

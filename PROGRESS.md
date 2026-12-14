@@ -1,5 +1,59 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Phát hành chính thức Sora PC v1.8.1 & Sora Mobile v0.4.1 (`versionCode = 6`) (`2026-12-14 21:06 (+07:00)`)
+
+- **Sora PC `v1.8.1`** (`version.json` `1.8.1`, cache-bust `?v=20` trên `frontend/index.html` & `main.py`, `appVersion: "1.8.1"` trong `frontend/app.js`):
+  - Đồng bộ có chọn lọc lên `E:\Spotube` (`version.json`, `frontend/app.js`, `frontend/index.html`, `backend/sora_cloud.py`, giữ patch phẫu thuật `api_home` trong `backend/server.py`, chỉ sửa `/?v=20` trong `main.py`; không kéo `mobile_bridge.py`/`mobile_google.py`).
+  - Kiểm thử `TestClient` trên `E:\Spotube\backend\server.py` (cả chế độ Rust `.pyd` lẫn `FAST_ANYTHING_DISABLE=1`): `/api/health` (`200`, `1.8.1`), `/api/home` (`200`, `12` sections), `/api/cloud/status` (`200`, `sora-vibe-cloud`, `signedIn: True`), `lyrics_service` (`2`, `142.0`), `data/state.json` nguyên vẹn 100% (`834EC791E5D4EAD4178742FC336DD6510585EBD5AC5CBBBAC1B5A9C25ECB7F02`).
+  - Đóng gói `E:\Spotube_released\Sora_Setup.exe` (`25975296` bytes / `24.77 MB`, SHA-256 `022c00361851551d1f2dbd58efa47b0c2581ca75b5051c3c38d553c393f48a89`); kiểm tra Reflection `.NET` xác nhận resource `version.json` = `1.8.1` (UTF-8 không BOM), có `backend/sora_cloud.py`, và chỉ có mục thư mục rỗng `data/` (`0` bytes).
+  - Bao gồm: đồng bộ trang Home YouTube Music cá nhân hóa 2 chiều PC ↔ Mobile (`homePicks`/`homeFeatured`), sửa lỗi Google Sign-In OAuth trên PC (`localhost`/`127.0.0.1` đã cập nhật trên `sora-vibe-cloud`), và chèn gợi ý cá nhân hóa khi PC chưa có cookie YTM.
+- **Sora Mobile `v0.4.1` (`versionCode = 6`)** (`mobile/app/Cargo.toml` `0.4.1`, `mobile/app/android/AndroidManifest.xml` `versionCode="6"` / `versionName="0.4.1"`):
+  - Build `--release` (`aarch64-linux-android`, `NDK 30.0.16248370`, Skia cache `E:\sora_skia_cache\0.157.0`) và ký bằng `debug.keystore` đúng chứng chỉ phát hành (`SHA-1: 1aad3c31ea6fc6a924fa8992ce69f88fca1a3610`).
+  - Kiểm chứng `aapt2 dump badging`: `package='app.soravibe.mobile'`, `versionCode='6'`, `versionName='0.4.1'`, `minSdkVersion:'26'`, `targetSdkVersion:'35'`, `native-code: 'arm64-v8a'`; `llvm-nm -u`: **0** symbol `hash_memory` thiếu.
+  - Xuất `E:\Spotube_released\Sora-Android-ARM64.apk` (`14422660` bytes, SHA-256 `056f91521df75aef61e651469c78f0f43941834918921925ddf229cd0bbf9437`) và cập nhật `E:\Spotube_released\mobile_version.json` (UTF-8 không BOM).
+  - Bao gồm: đồng bộ Home YouTube Music cá nhân hóa từ Sora Cloud (`RDAMVM` + chặn `FEmusic_home` ẩn danh ghi đè), sửa tận gốc vuốt ngang kéo nhầm dọc bằng `home-viewport` khóa trục, lưới Theme 2 cột gọn gàng trong Cài đặt, chuyển lời gọi JNI sang worker nền và gỡ animation thừa.
+- **Lưu ý sau phát hành**: tiến trình `E:\Spotube\Sora.exe` cũ đang chạy trong RAM (PID `34904`) cần cập nhật/khởi động lại 1 lần để nạp `v1.8.1` (`sora_cloud.py` mới).
+
+### Đồng bộ trang Home YouTube Music cá nhân hóa 2 chiều PC ↔ Mobile (`homePicks` / `homeFeatured`) (`2026-12-14 19:01 (+07:00)`)
+
+- **Nguyên nhân gốc đã xác định**:
+  - Sora PC (`E:\Spotube`) đã đăng nhập cookie YouTube Music nên hiển thị đúng trang Home cá nhân hóa (`Song mixes`, `Listen again`, `Albums for you` — RPT MCK, Sơn Tùng M-TP, Joji, Đánh Đổi, J-Pop Hits 2026), nhưng `backend/sora_cloud.py` trước đây chưa đồng bộ Home lên Sora Cloud (`users/{uid}/sync/library`).
+  - Sora Mobile khi đăng nhập Google qua Sora Cloud (Firebase Auth) không có cookie `ytm_auth`, nên `youtube::home_feed()` gọi `FEmusic_home` ẩn danh và trả về bảng xếp hạng Top 100 VN ngẫu nhiên, ghi đè trang Home cả lúc mở app lẫn khi bấm Làm mới.
+- **Thay đổi đã thực hiện (giữ nguyên `firestore.rules` `schemaVersion == 1`, giữ nguyên version `1.8.0`/`0.4.0` chờ duyệt phát hành)**:
+  - **Shared Cloud Schema (`mobile/src/library.rs`, `mobile/src/sync.rs`, `mobile/app/src/sora_cloud.rs`)**: Bổ sung `home_picks` (max `40`), `home_featured` (max `20`), `home_updated_at` (`#[serde(default)]`, tương thích ngược 100% JSON cũ) với gộp LWW **không bao giờ để phía rỗng ghi đè phía có dữ liệu** và cắt gọn an toàn dưới `380 KiB`; cập nhật `library_content_eq`.
+  - **Sora PC (`backend/sora_cloud.py`, `backend/server.py`, đồng bộ sang `E:\Spotube`)**: Thêm `_collect_ytm_home()` lọc bỏ các mix riêng tư cần cookie (`LM`, `SE`, `RDTMAK*`, `RDT*` trừ `RDCLAK*`), đồng bộ `homePicks`/`homeFeatured`/`homeUpdatedAt` trong `merge_library_docs` và `sora_cloud_cache.json`; `GET /api/home` tự hẹn đồng bộ nền khi `refresh=1` và chèn gợi ý cá nhân hóa từ Sora Cloud khi máy PC chưa có cookie YTM.
+  - **Sora Mobile (`mobile/app/src/youtube.rs`, `mobile/app/src/lib.rs`)**: Thêm `personalized_home_feed(seed_ids, target_songs)` dùng `youtubei/v1/next` (`RDAMVM{id}`) ghép vòng tròn (round-robin) từ tối đa 3 bài hát hạt giống của tài khoản; ưu tiên hiển thị Home theo tài khoản (`ytm_auth` → `personalized_home` + `library.home_picks` / `library.home_featured` → `liked`/`recent` → khách); chặn `FEmusic_home` ẩn danh ghi đè khi đã đăng nhập Sora Cloud; dọn `home_picks`/`home_featured` khi đăng xuất Sora Cloud.
+- **Kiểm chứng thực tế**:
+  - **Python tests (`tests.test_sora_cloud_pc`, `tests.test_pc_playback_stability`, `tests.test_audio_stream`)**: **13/13 pass (`1.147s`)** (gồm test lọc `RDTMAK*`, LWW bảo toàn Home, và overlay `/api/home`).
+  - **Rust core tests (`sora-mobile-core`)**: **33/33 pass** (gồm `merges_home_feed_lww_and_preserves_non_empty_side`).
+  - **Live probe `youtubei/v1/next` không cookie** với seed `UyBrEfSNaik`: HTTP `200`, `50` bài đúng gu (`Nguyễn Văn Mười`, `Tìm Em`, `' NHỨC TIỀM THỨC |`).
+  - **Live sync `E:\Spotube` → `sora-vibe-cloud`**: `homePicks: 40`, `homeFeatured: 20` (`Nếu Như Ta Chẳng Còn (feat. A$AP Ướt Mi)`, `Hits of 2026`, `J-Pop Hits 2026`…), read-back xác nhận trực tiếp trên Firestore (phát hiện `E:\Spotube\Sora.exe` PID `34904` đang chạy bản cũ trong RAM từ `16:19` nên cần khởi động lại Sora PC 1 lần để nạp `sora_cloud.py` mới).
+  - **Android `x86_64` debug APK trên `Yuna_API35`**: Build sạch, `0` lỗi `AndroidRuntime`/`FATAL`/`dlopen`/`Skia`/`EGL`; sau khi bấm Làm mới, `personalized_home_feed` thay thế bảng xếp hạng ẩn danh (`v11_mobile_home.png`) bằng gợi ý khớp lịch sử nghe (`v11_mobile_home_after_refresh.png`).
+
+### Sửa lỗi Google OAuth PC (`auth/unauthorized-domain`) & Khắc phục tận gốc xung đột vuốt ngang/dọc + lag trên Sora Mobile (`2026-12-14 16:18 (+07:00)`)
+
+- **Sora PC Google Sign-In (`sora-vibe-cloud`) — Đã sửa trực tiếp trên Firebase (hiệu lực ngay)**:
+  - Nguyên nhân gốc: truy vấn `identitytoolkit.googleapis.com/admin/v2/projects/sora-vibe-cloud/config` xác nhận `authorizedDomains` chỉ có `['sora-vibe-cloud.firebaseapp.com', 'sora-vibe-cloud.web.app']`, thiếu cả `localhost` và `127.0.0.1`.
+  - Đã `PATCH` và `GET` xác nhận `authorizedDomains` mới: `['sora-vibe-cloud.firebaseapp.com', 'sora-vibe-cloud.web.app', 'localhost', '127.0.0.1']`.
+  - Kiểm chứng thực tế bằng Playwright Chrome headless mở `http://localhost:<port>/api/cloud/google/page` và bấm `#btn-google`: popup Google OAuth chuyển thẳng sang `https://sora-vibe-cloud.firebaseapp.com/__/auth/handler` → màn hình `"Sign in with Google"` sạch sẽ, **0** lỗi `auth/unauthorized-domain` (`pc_google_auth_fixed.png`, `pc_google_auth_fixed_popup.png`).
+- **Sora Mobile — Sửa tận gốc vuốt ngang kéo nhầm xuống & tối ưu độ mượt (giữ nguyên `0.4.0`, chưa phát hành `Spotube_released` chờ duyệt)**:
+  - **Nguyên nhân gốc (`i-slint-core-1.19.1`)**: `Flickable::should_capture_mouse_direction()` không so sánh `|dx|` với `|dy|` nên `ScrollView` dọc bên ngoài cướp mọi cú vuốt ngang lệch `>= 8dp`, đồng thời `DelayForwarding(100ms)` khi replay gửi `MouseEvent::Exit` xóa trạng thái nhấn của `Flickable` lồng bên trong.
+  - **Home (`mobile/app/ui/sora.slint`)**: Thay `ScrollView` + 2 `Flickable` lồng nhau bằng **Unified Axis-Locked Gesture Viewport** (`home-viewport`) có đúng 1 `TouchArea` cấp trên cùng (0 độ trễ 100ms), khóa trục cứng (`axis-lock`: `abs(dx) >= abs(dy) * 0.8` trên `Khám phá` / `Tuyển tập nổi bật`), đặt vị trí `x:`/`y:` trực tiếp tránh layout thrash, momentum fling `cubic-bezier(0.22, 1.0, 0.36, 1.0)` theo đồng hồ `now-ms()` đơn điệu, và hit-test click chính xác sau khi cuộn.
+  - **Settings (`mobile/app/ui/settings.slint`)**: Thay `gallery := Flickable` và `anime-gallery := Flickable` bằng **lưới 2 cột** gọn gàng (hiển thị 6 preset kèm nút `Xem thêm (16)` / `Thu gọn` và toàn bộ thẻ Anime) — không còn bất kỳ `Flickable` nào lồng trong `ScrollView` trên toàn ứng dụng.
+  - **Gỡ lag & JNI UI-thread**:
+    - `mobile/app/src/player.rs`: Chuyển toàn bộ 6 lời gọi JNI (`updateMetadataRich`, `updateProgress`, `performHaptic`, `prepareNext`, `clearStandby`, `stopService`) sang worker nền `sora-jni-worker` gắn JVM vĩnh viễn và cache `GlobalRef` class (giảm gọi `loadClass` trên UI thread về 0).
+    - `mobile/app/Cargo.toml`: Bỏ feature thừa `renderer-femtovg` ở target Android (backend dùng Skia OpenGL ES).
+    - `mobile/app/ui/sora.slint` & `mobile/app/src/lib.rs`: Gỡ `animate width` trên `SeekTrack`, gỡ `animate background` trên gradient nền 72%, gỡ `animate content-y` trên `lyrics-scroll` để kéo lời 1:1 tức thì, dùng màu đặc `Theme.current.surface` cho `TrackRow` khi không có hình nền, gộp 2 `TouchArea` trên Mini-Player thành 1 vùng vuốt thống nhất, và chỉ cập nhật `duration`/`elapsed`/`active_lyric` khi thực sự thay đổi (kèm `sync-active-lyric` khi mở Now Playing).
+- **Kiểm chứng thực tế (`Yuna_API35`, `NDK 30.0.16248370`)**:
+  - `sora-mobile-core`: **32/32 pass**.
+  - Build `x86_64-linux-android` debug APK thành công sạch sẽ.
+  - Test vuốt chéo trên `Khám phá` (`920,740 → 160,880`, lệch dọc +140px): `Khám phá` trượt ngang sang `Như Một Người Rừng` / `Thành Đô` trong khi `Tuyển tập nổi bật` & `Đã tải` **đứng yên tuyệt đối** (`v10_01_home_before.png` → `v10_02_home_after_hswipe.png`).
+  - Test vuốt dọc bắt đầu ngay trên `Khám phá` (`540,850 → 540,320`): cuộn dọc mượt lộ đủ 5 bài đã tải (`v10_03_home_after_vswipe.png`).
+  - Test vuốt chéo trên `Tuyển tập nổi bật` (`920,1400 → 180,1520`, lệch dọc +120px): trượt ngang sang `Global Top 100`, **không** trượt dọc (`v10_03b_featured_hswipe.png`).
+  - Test tap card sau khi cuộn: phát ngay `Như Một Người Rừng — OSAD, Hà An Huy` (`v10_04a_settings_top.png`).
+  - Test lưới Theme 2 cột + cuộn dọc Settings (`v10_04a_settings_top.png`, `v10_04_settings_grid.png`, `v10_06_settings_anime.png`), mở Now Playing bằng Mini-Player thống nhất (`v10_05a_now_playing.png`), kéo dọc Lời bài hát 1:1 (`v10_05_lyrics.png`, `v10_05b_lyrics_scrolled.png`).
+  - `adb logcat -d *:E`: **0** lỗi `AndroidRuntime` / `FATAL` / `dlopen` / `Skia` / `EGL`.
+
 ### Phát hành chính thức Sora PC v1.8.0 & Sora Mobile v0.4.0 (`versionCode = 5`) (`2026-12-14 15:52 (+07:00)`)
 
 - **Sora PC `v1.8.0`** (`version.json` `1.8.0`, cache-bust `?v=19` trên `frontend/index.html` & `main.py`, `appVersion: "1.8.0"` trong `frontend/app.js`):

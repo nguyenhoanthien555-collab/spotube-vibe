@@ -38,6 +38,8 @@ MAX_CLOUD_PLAYLIST_TRACKS = 400
 MAX_CLOUD_COLLECTIONS = 400
 MAX_CLOUD_RECENT = 120
 MAX_CLOUD_SESSIONS = 1200
+MAX_CLOUD_HOME_PICKS = 40
+MAX_CLOUD_HOME_FEATURED = 20
 MAX_PLAYLIST_TITLE_CHARS = 120
 MAX_DISPLAY_NAME_CHARS = 80
 MAX_FIRESTORE_PAYLOAD_BYTES = 380 * 1024
@@ -214,6 +216,12 @@ def _cap_library_doc_bytes(doc: dict[str, Any]) -> None:
         if doc.get("savedArtists"):
             doc["savedArtists"] = doc["savedArtists"][: len(doc["savedArtists"]) // 2]
             continue
+        if doc.get("homePicks"):
+            doc["homePicks"] = doc["homePicks"][: len(doc["homePicks"]) // 2]
+            continue
+        if doc.get("homeFeatured"):
+            doc["homeFeatured"] = doc["homeFeatured"][: len(doc["homeFeatured"]) // 2]
+            continue
         if liked:
             doc["liked"] = liked[: len(liked) // 2]
         else:
@@ -237,6 +245,17 @@ def _cap_history_doc_bytes(doc: dict[str, Any]) -> None:
             break
 
 
+def _is_public_browsable_collection_id(cid: str) -> bool:
+    clean = (cid or "").strip()
+    if not clean or clean in ("LM", "SE"):
+        return False
+    if clean.startswith("RDTMAK"):
+        return False
+    if clean.startswith("RDT") and not clean.startswith("RDCLAK"):
+        return False
+    return True
+
+
 def merge_library_docs(local: dict[str, Any], remote: dict[str, Any] | None, now_ts: int | None = None) -> dict[str, Any]:
     """Byte-compatible union merge matching `mobile/src/sync.rs::merge_library`."""
     ts = int(now_ts if now_ts is not None else max(int(local.get("updatedAt") or 0), int((remote or {}).get("updatedAt") or 0), _now()))
@@ -248,6 +267,9 @@ def merge_library_docs(local: dict[str, Any], remote: dict[str, Any] | None, now
             "playlists": [],
             "savedAlbums": _dedup_collections(list(local.get("savedAlbums") or []), MAX_CLOUD_COLLECTIONS),
             "savedArtists": _dedup_collections(list(local.get("savedArtists") or []), MAX_CLOUD_COLLECTIONS),
+            "homePicks": _dedup_tracks(list(local.get("homePicks") or []), MAX_CLOUD_HOME_PICKS),
+            "homeFeatured": _dedup_collections(list(local.get("homeFeatured") or []), MAX_CLOUD_HOME_FEATURED),
+            "homeUpdatedAt": int(local.get("homeUpdatedAt") or 0),
         }
         for i, pl in enumerate(local.get("playlists") or []):
             if len(doc["playlists"]) >= MAX_CLOUD_PLAYLISTS:
@@ -308,6 +330,19 @@ def merge_library_docs(local: dict[str, Any], remote: dict[str, Any] | None, now
     for i, pl in enumerate(remote.get("playlists") or []):
         ingest_pl(pl, i + 10_000)
 
+    local_home_ts = int(local.get("homeUpdatedAt") or 0)
+    remote_home_ts = int(remote.get("homeUpdatedAt") or 0)
+    local_picks = list(local.get("homePicks") or [])
+    remote_picks = list(remote.get("homePicks") or [])
+    local_feat = list(local.get("homeFeatured") or [])
+    remote_feat = list(remote.get("homeFeatured") or [])
+    if remote_home_ts >= local_home_ts:
+        home_picks = _dedup_tracks(remote_picks if remote_picks else local_picks, MAX_CLOUD_HOME_PICKS)
+        home_feat = _dedup_collections(remote_feat if remote_feat else local_feat, MAX_CLOUD_HOME_FEATURED)
+    else:
+        home_picks = _dedup_tracks(local_picks if local_picks else remote_picks, MAX_CLOUD_HOME_PICKS)
+        home_feat = _dedup_collections(local_feat if local_feat else remote_feat, MAX_CLOUD_HOME_FEATURED)
+
     out = {
         "schemaVersion": SCHEMA_VERSION,
         "updatedAt": ts,
@@ -315,6 +350,9 @@ def merge_library_docs(local: dict[str, Any], remote: dict[str, Any] | None, now
         "playlists": merged_pls,
         "savedAlbums": albums,
         "savedArtists": artists,
+        "homePicks": home_picks,
+        "homeFeatured": home_feat,
+        "homeUpdatedAt": max(local_home_ts, remote_home_ts),
     }
     _cap_library_doc_bytes(out)
     return out
@@ -496,6 +534,9 @@ class SoraCloudService:
                 "likedTracks": list(self._cache.get("likedTracks") or []),
                 "savedAlbums": list(self._cache.get("savedAlbums") or []),
                 "savedArtists": list(self._cache.get("savedArtists") or []),
+                "homePicks": list(self._cache.get("homePicks") or []),
+                "homeFeatured": list(self._cache.get("homeFeatured") or []),
+                "homeUpdatedAt": int(self._cache.get("homeUpdatedAt") or 0),
             }
 
     def set_config(self, auto_mirror_ytm: bool | None = None) -> dict[str, Any]:
@@ -923,7 +964,7 @@ class SoraCloudService:
     def _build_track_lookup(self, st: dict[str, Any]) -> dict[str, dict[str, Any]]:
         lookup: dict[str, dict[str, Any]] = {}
         with self._lock:
-            for t in self._cache.get("likedTracks") or []:
+            for t in (self._cache.get("likedTracks") or []) + (self._cache.get("homePicks") or []):
                 c = _sanitize_track(t)
                 if c:
                     lookup[c["id"]] = c
@@ -980,6 +1021,42 @@ class SoraCloudService:
             pass
         return liked, playlists, albums, artists
 
+    def _collect_ytm_home(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
+        picks: list[dict[str, Any]] = []
+        featured: list[dict[str, Any]] = []
+        if not getattr(self.ytm_service, "is_authenticated", False):
+            return picks, featured, 0
+        try:
+            sections = self.ytm_service.get_home(limit=12, force_refresh=False) or []
+        except Exception:
+            return picks, featured, 0
+        for sec in sections:
+            if not isinstance(sec, dict):
+                continue
+            for it in sec.get("items") or []:
+                if not isinstance(it, dict):
+                    continue
+                kind = str(it.get("kind") or "").lower()
+                raw_id = str(it.get("id") or it.get("browseId") or "").strip()
+                if not raw_id:
+                    continue
+                if kind in ("album", "playlist") or (kind != "track" and not _VIDEO_ID_RE.match(raw_id)):
+                    if kind in ("album", "playlist") and _is_public_browsable_collection_id(raw_id):
+                        featured.append({
+                            "id": raw_id,
+                            "title": str(it.get("title") or "").strip()[:200],
+                            "subtitle": str(it.get("subtitle") or it.get("artist") or "").strip()[:200],
+                            "thumbnail": str(it.get("thumbnail") or "").strip(),
+                        })
+                    continue
+                clean = _sanitize_track(it)
+                if clean is not None:
+                    picks.append(clean)
+        dedup_picks = _dedup_tracks(picks, MAX_CLOUD_HOME_PICKS)
+        dedup_feat = _dedup_collections(featured, MAX_CLOUD_HOME_FEATURED)
+        updated_at = _now() if (dedup_picks or dedup_feat) else 0
+        return dedup_picks, dedup_feat, updated_at
+
     def _build_local_library(self, st: dict[str, Any], include_ytm: bool) -> dict[str, Any]:
         lookup = self._build_track_lookup(st)
         liked_tracks: list[dict[str, Any]] = []
@@ -1002,6 +1079,9 @@ class SoraCloudService:
         with self._lock:
             albums = list(self._cache.get("savedAlbums") or [])
             artists = list(self._cache.get("savedArtists") or [])
+            home_picks = list(self._cache.get("homePicks") or [])
+            home_featured = list(self._cache.get("homeFeatured") or [])
+            home_updated_at = int(self._cache.get("homeUpdatedAt") or 0)
 
         if include_ytm:
             y_liked, y_pls, y_albums, y_artists = self._collect_ytm_mirror()
@@ -1009,6 +1089,11 @@ class SoraCloudService:
             playlists = playlists + y_pls
             albums = y_albums + albums
             artists = y_artists + artists
+            y_picks, y_feat, y_home_ts = self._collect_ytm_home()
+            if y_picks or y_feat:
+                home_picks = y_picks
+                home_featured = y_feat
+                home_updated_at = y_home_ts
 
         doc = {
             "schemaVersion": SCHEMA_VERSION,
@@ -1017,6 +1102,9 @@ class SoraCloudService:
             "playlists": playlists[:MAX_CLOUD_PLAYLISTS],
             "savedAlbums": _dedup_collections(albums, MAX_CLOUD_COLLECTIONS),
             "savedArtists": _dedup_collections(artists, MAX_CLOUD_COLLECTIONS),
+            "homePicks": _dedup_tracks(home_picks, MAX_CLOUD_HOME_PICKS),
+            "homeFeatured": _dedup_collections(home_featured, MAX_CLOUD_HOME_FEATURED),
+            "homeUpdatedAt": home_updated_at,
         }
         _cap_library_doc_bytes(doc)
         return doc
@@ -1066,6 +1154,9 @@ class SoraCloudService:
             self._cache["likedTracks"] = liked
             self._cache["savedAlbums"] = list(merged.get("savedAlbums") or [])
             self._cache["savedArtists"] = list(merged.get("savedArtists") or [])
+            self._cache["homePicks"] = list(merged.get("homePicks") or [])
+            self._cache["homeFeatured"] = list(merged.get("homeFeatured") or [])
+            self._cache["homeUpdatedAt"] = int(merged.get("homeUpdatedAt") or 0)
             self._save_cache_unlocked()
 
         st = self.state_store.get()
@@ -1227,6 +1318,8 @@ class SoraCloudService:
                     "playlists": len(merged_lib["playlists"]),
                     "albums": len(merged_lib["savedAlbums"]),
                     "artists": len(merged_lib["savedArtists"]),
+                    "homePicks": len(merged_lib.get("homePicks") or []),
+                    "homeFeatured": len(merged_lib.get("homeFeatured") or []),
                     "recent": len(merged_hist["recent"]),
                     "sessions": len(merged_hist["sessions"]),
                 },
