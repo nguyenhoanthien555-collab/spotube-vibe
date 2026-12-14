@@ -1,5 +1,16 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Phát hành chính thức Sora Mobile v0.5.0 (`versionCode = 7`) (`2026-12-14 22:54 (+07:00)`)
+
+- **Phiên bản**: `mobile/app/Cargo.toml` `0.5.0`, `mobile/app/android/AndroidManifest.xml` `versionCode="7"` / `versionName="0.5.0"` (giữ nguyên Sora PC `v1.8.1`, không thay đổi `version.json` / `E:\Spotube`).
+- **Build & Ký số (`aarch64-linux-android --release`, `NDK 30.0.16248370`, Skia cache `E:\sora_skia_cache\0.157.0`)**:
+  - Xuất [Sora-Android-ARM64.apk](file:///E:/Spotube_released/Sora-Android-ARM64.apk): `14,697,092` bytes, SHA-256 `82907d5cd25ad845750734fccd24f9d387b9d3982998b8f4fdc23c45873463f0`.
+  - `apksigner verify --print-certs`: SHA-1 `1aad3c31ea6fc6a924fa8992ce69f88fca1a3610` (trùng chứng chỉ phát hành trước đó, cài đè giữ nguyên đăng nhập Google).
+  - `aapt2 dump badging`: `package='app.soravibe.mobile'`, `versionCode='7'`, `versionName='0.5.0'`, `minSdkVersion:'26'`, `targetSdkVersion:'35'`, `native-code: 'arm64-v8a'`.
+  - `llvm-nm -u libsora_mobile.so`: **0** symbol `hash_memory` thiếu.
+  - Cập nhật [mobile_version.json](file:///E:/Spotube_released/mobile_version.json) (UTF-8 không BOM).
+- **Tổng hợp tính năng phát hành**: Toàn bộ **Sora Mobile 2.0 ("Velvet Editorial + Liquid Capsule")** (`35416b2`), lời bài hát đa nguồn **`LRCLib` + `NetEase`** tự sáng `SYNC` ngay từ `0:00` (`a9660e6`), thẻ lời kính trong suốt + tự ẩn dòng phụ trùng ngôn ngữ `Song ngữ` (`289520e`).
+
 ### Thẻ lời kính trong suốt & loại bỏ nhân đôi dòng lời trùng ngôn ngữ (`2026-12-14 22:39 (+07:00)`)
 
 - **Song ngữ thông minh (`mobile/app/src/lib.rs`, `mobile/app/ui/sora.slint`)**:
