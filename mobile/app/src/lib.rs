@@ -184,6 +184,7 @@ struct State {
     desktop_generation: u64,
     search_generation: Arc<AtomicU64>,
     lyrics_attempt: Option<(u64, String)>,
+    lyrics_sync_upgraded: HashSet<String>,
     lyrics_overrides: lyrics::LyricsOverrides,
     lyrics_overrides_path: PathBuf,
     lyric_search_results: Vec<lyrics::LyricCandidate>,
@@ -1845,8 +1846,12 @@ fn render_lyrics(ui: &SoraWindow, lyrics: Option<&Lyrics>) {
     ui.set_lyric_offset_label(format_lyric_offset(lyrics.map_or(0.0, |l| l.offset)).into());
     ui.set_active_lyric(
         lyrics
-            .and_then(|lyrics| lyrics.active_line(f64::from(ui.get_elapsed()) / 1000.0))
-            .map_or(-1, |index| index as i32),
+            .filter(|l| !l.synced.is_empty())
+            .map_or(-1, |lyrics| {
+                lyrics
+                    .active_line(f64::from(ui.get_elapsed()) / 1000.0)
+                    .unwrap_or(0) as i32
+            }),
     );
 }
 
@@ -1854,9 +1859,6 @@ fn request_lyrics(ui: &SoraWindow, state: &mut State, sender: &mpsc::Sender<Even
     let Some(track) = state.queue.current().cloned() else {
         return;
     };
-    if ui.get_page() != 5 {
-        return;
-    }
     if let Some(ov) = state.lyrics_overrides.get(&track.id).cloned()
         && track.lyrics.as_ref() != Some(&ov)
     {
@@ -1866,16 +1868,23 @@ fn request_lyrics(ui: &SoraWindow, state: &mut State, sender: &mpsc::Sender<Even
             ui.set_lyrics_retry(false);
             render_lyrics(ui, Some(&ov));
             persist_queue(ui, state);
-            return;
+            if !ov.synced.is_empty() {
+                return;
+            }
         }
     }
-    if state.settings.offline
-        || track
-            .lyrics
-            .as_ref()
-            .is_some_and(|lyrics| !lyrics.is_empty())
-    {
+    if state.settings.offline {
         return;
+    }
+    let has_any = track.lyrics.as_ref().is_some_and(|l| !l.is_empty());
+    let has_synced = track.lyrics.as_ref().is_some_and(|l| !l.synced.is_empty());
+    if has_synced {
+        return;
+    }
+    if has_any {
+        if !state.lyrics_sync_upgraded.insert(track.id.clone()) {
+            return;
+        }
     }
     let generation = state.desktop_generation;
     if state
@@ -1886,8 +1895,10 @@ fn request_lyrics(ui: &SoraWindow, state: &mut State, sender: &mpsc::Sender<Even
         return;
     }
     state.lyrics_attempt = Some((generation, track.id.clone()));
-    ui.set_lyrics_status("Đang tải lời bài hát…".into());
-    ui.set_lyrics_retry(false);
+    if !has_any {
+        ui.set_lyrics_status("Đang tải lời bài hát…".into());
+        ui.set_lyrics_retry(false);
+    }
     let (track, source, sender) = (track.clone(), state.desktop.clone(), sender.clone());
     std::thread::spawn(move || {
         let result = lyrics::lookup(source.as_ref(), &track);
@@ -2433,8 +2444,12 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 .queue
                 .current()
                 .and_then(|track| track.lyrics.as_ref())
-                .and_then(|lyrics| lyrics.active_line(f64::from(state.last_elapsed_ms) / 1000.0))
-                .map_or(-1, |index| index as i32);
+                .filter(|l| !l.synced.is_empty())
+                .map_or(-1, |lyrics| {
+                    lyrics
+                        .active_line(f64::from(state.last_elapsed_ms) / 1000.0)
+                        .unwrap_or(0) as i32
+                });
             if ui.get_active_lyric() != idx {
                 ui.set_active_lyric(idx);
             }
@@ -2487,6 +2502,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     render_downloads(&ui, &mut state.borrow_mut());
     render_queue(&ui, &state.borrow());
     render_track(&ui, &state.borrow());
+    request_lyrics(&ui, &mut state.borrow_mut(), &events);
     refresh_catalog(&ui, &state.borrow());
     let configuration = data_directory.join("catalog.txt");
 
@@ -4978,26 +4994,46 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                         && !state.settings.offline
                         && state.queue.current().is_some_and(|track| track.id == id) =>
                 {
-                    let overridden = state.lyrics_overrides.get(&id).cloned();
+                    let existing_plain = state
+                        .queue
+                        .current()
+                        .and_then(|t| t.lyrics.as_ref())
+                        .is_some_and(|l| !l.is_empty() && l.synced.is_empty());
+                    let overridden = state
+                        .lyrics_overrides
+                        .get(&id)
+                        .filter(|l| !l.synced.is_empty())
+                        .cloned();
                     match overridden.map(Ok).unwrap_or(lyrics) {
                         Ok(lyrics) if !lyrics.is_empty() => {
-                            ui.set_lyrics_status("".into());
-                            ui.set_lyrics_retry(false);
-                            if state.queue.save_current_lyrics(&id, lyrics) {
-                                render_lyrics(&ui, state.queue.current().and_then(|t| t.lyrics.as_ref()));
-                                state.translation_attempt = None;
-                                render_translation(&ui, &state);
-                                request_translation(&ui, &mut state, &bg_events);
-                                persist_queue(&ui, &state);
+                            if existing_plain && lyrics.synced.is_empty() {
+                                // Keep existing plain lyrics untouched if no synced upgrade was found
+                            } else {
+                                ui.set_lyrics_status("".into());
+                                ui.set_lyrics_retry(false);
+                                if state.queue.save_current_lyrics(&id, lyrics) {
+                                    render_lyrics(
+                                        &ui,
+                                        state.queue.current().and_then(|t| t.lyrics.as_ref()),
+                                    );
+                                    state.translation_attempt = None;
+                                    render_translation(&ui, &state);
+                                    request_translation(&ui, &mut state, &bg_events);
+                                    persist_queue(&ui, &state);
+                                }
                             }
                         }
                         Ok(_) => {
-                            ui.set_lyrics_status("Chưa có lời cho bài này".into());
-                            ui.set_lyrics_retry(false);
+                            if !existing_plain {
+                                ui.set_lyrics_status("Chưa có lời cho bài này".into());
+                                ui.set_lyrics_retry(false);
+                            }
                         }
                         Err(_) => {
-                            ui.set_lyrics_status("Không tải được lời bài hát".into());
-                            ui.set_lyrics_retry(true);
+                            if !existing_plain {
+                                ui.set_lyrics_status("Không tải được lời bài hát".into());
+                                ui.set_lyrics_retry(true);
+                            }
                         }
                     }
                 }
@@ -5667,16 +5703,18 @@ fn drain_playback_state(
                     state.last_service_progress_ms = elapsed;
                     player::update_service_progress(elapsed.min(duration), duration);
                 }
-                if ui.get_page() == 5 {
-                    let idx = state
-                        .queue
-                        .current()
-                        .and_then(|track| track.lyrics.as_ref())
-                        .and_then(|lyrics| lyrics.active_line(f64::from(elapsed) / 1000.0))
-                        .map_or(-1, |index| index as i32);
-                    if ui.get_active_lyric() != idx {
-                        ui.set_active_lyric(idx);
-                    }
+                let idx = state
+                    .queue
+                    .current()
+                    .and_then(|track| track.lyrics.as_ref())
+                    .filter(|l| !l.synced.is_empty())
+                    .map_or(-1, |lyrics| {
+                        lyrics
+                            .active_line(f64::from(elapsed) / 1000.0)
+                            .unwrap_or(0) as i32
+                    });
+                if ui.get_active_lyric() != idx {
+                    ui.set_active_lyric(idx);
                 }
             }
             Ok(Update::Completed { elapsed, duration }) => {

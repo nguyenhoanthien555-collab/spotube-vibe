@@ -2699,10 +2699,11 @@ export component SoraWindow inherits Window {
                         }
                     }
 
-                    // Spotify-Style Inline Live Lyrics Card (always visible directly inside Now Playing)
+                    // Spotify-Style Inline Live Synced Lyrics Card (always visible directly inside Now Playing)
                     inline-lyrics-card := Rectangle {
-                        property <int> win-start: root.active-lyric > 1 ? root.active-lyric - 1 : 0;
-                        property <int> win-count: (!root.plain-mode && root.lyric-rows.length > 0) ? min(8, max(0, root.lyric-rows.length - self.win-start)) : 0;
+                        property <int> focus-idx: root.active-lyric >= 0 ? root.active-lyric : 0;
+                        property <int> win-start: self.focus-idx > 1 ? self.focus-idx - 1 : 0;
+                        property <int> win-count: (!root.plain-mode && root.lyric-rows.length > 0) ? min(7, max(0, root.lyric-rows.length - self.win-start)) : 0;
 
                         border-radius: 20px;
                         border-width: 1px;
@@ -2731,8 +2732,24 @@ export component SoraWindow inherits Window {
                                     font-size: 15px;
                                     font-weight: 800;
                                     vertical-alignment: center;
-                                    horizontal-stretch: 1;
                                 }
+                                if !root.plain-mode && root.lyric-rows.length > 0: Rectangle {
+                                    height: 20px;
+                                    y: 5px;
+                                    preferred-width: sync-lbl.preferred-width + 14px;
+                                    border-radius: 10px;
+                                    background: Theme.current.ready.with-alpha(0.2);
+                                    sync-lbl := Text {
+                                        text: "SYNC";
+                                        color: Theme.current.ready;
+                                        font-size: 10px;
+                                        font-weight: 800;
+                                        letter-spacing: 0.6px;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
                                 Chip {
                                     height: 30px;
                                     label: "Mở rộng";
@@ -2754,20 +2771,20 @@ export component SoraWindow inherits Window {
                                     padding-bottom: 2px;
                                     Text {
                                         text: root.lyric-rows[inline-line.idx];
-                                        color: inline-line.idx == root.active-lyric
+                                        color: inline-line.idx == inline-lyrics-card.focus-idx
                                             ? Theme.current.text
-                                            : Theme.current.text.with-alpha(inline-line.idx < root.active-lyric ? 0.36 : 0.58);
-                                        font-size: inline-line.idx == root.active-lyric ? 19px : 16px;
-                                        font-weight: inline-line.idx == root.active-lyric ? 800 : 700;
+                                            : Theme.current.text.with-alpha(inline-line.idx < inline-lyrics-card.focus-idx ? 0.34 : 0.58);
+                                        font-size: inline-line.idx == inline-lyrics-card.focus-idx ? 20px : 16px;
+                                        font-weight: inline-line.idx == inline-lyrics-card.focus-idx ? 800 : 700;
                                         wrap: word-wrap;
                                     }
                                     if inline-line.idx < root.translated-rows.length && root.translated-rows[inline-line.idx] != "": Text {
                                         text: root.translated-rows[inline-line.idx];
-                                        color: inline-line.idx == root.active-lyric
+                                        color: inline-line.idx == inline-lyrics-card.focus-idx
                                             ? Theme.current.accent
                                             : Theme.current.secondary.with-alpha(0.6);
-                                        font-size: inline-line.idx == root.active-lyric ? 14px : 12.5px;
-                                        font-weight: inline-line.idx == root.active-lyric ? 600 : 500;
+                                        font-size: inline-line.idx == inline-lyrics-card.focus-idx ? 14px : 12.5px;
+                                        font-weight: inline-line.idx == inline-lyrics-card.focus-idx ? 600 : 500;
                                         wrap: word-wrap;
                                     }
                                 }
@@ -2776,13 +2793,18 @@ export component SoraWindow inherits Window {
                                 }
                             }
 
-                            if root.plain-mode || root.lyric-rows.length == 0: Text {
-                                text: root.plain-lyrics != "" ? root.plain-lyrics
-                                    : root.lyrics-status != "" ? root.lyrics-status : "Chưa có lời cho bài này";
-                                color: Theme.current.text.with-alpha(0.86);
-                                font-size: 15px;
-                                font-weight: 600;
-                                wrap: word-wrap;
+                            if root.plain-mode || root.lyric-rows.length == 0: Rectangle {
+                                max-height: 220px;
+                                clip: true;
+                                Text {
+                                    width: parent.width;
+                                    text: root.plain-lyrics != "" ? root.plain-lyrics
+                                        : root.lyrics-status != "" ? root.lyrics-status : "Chưa có lời cho bài này";
+                                    color: Theme.current.text.with-alpha(0.86);
+                                    font-size: 15px;
+                                    font-weight: 600;
+                                    wrap: word-wrap;
+                                }
                             }
 
                             if root.lyrics-retry: HorizontalLayout {
@@ -2799,7 +2821,9 @@ export component SoraWindow inherits Window {
                                 Text {
                                     width: parent.width;
                                     height: parent.height;
-                                    text: "Mở toàn màn hình · Dịch & chỉnh lệch lời ›";
+                                    text: (!root.plain-mode && root.lyric-rows.length > 0)
+                                        ? "Mở toàn màn hình · Dịch & chỉnh lệch lời ›"
+                                        : "Tìm bản đồng bộ ›";
                                     color: Theme.current.accent;
                                     font-size: 12px;
                                     font-weight: 700;
@@ -2810,7 +2834,13 @@ export component SoraWindow inherits Window {
                                         root.np-menu-open = false;
                                         root.lyric-drawer = 0;
                                         root.now-playing-tab = 1;
-                                        root.sync-active-lyric();
+                                        if root.plain-mode || root.lyric-rows.length == 0 {
+                                            root.lyric-search-open = true;
+                                            root.lyric-search-query = root.playing-title;
+                                            root.search-lyrics(root.lyric-search-query);
+                                        } else {
+                                            root.sync-active-lyric();
+                                        }
                                     }
                                 }
                             }
@@ -2921,14 +2951,32 @@ export component SoraWindow inherits Window {
                         padding-top: 12px;
                         padding-bottom: 48px;
                         spacing: 14px;
-                        if root.plain-mode || root.lyric-rows.length == 0: Text {
-                            text: root.plain-lyrics != "" ? root.plain-lyrics
-                                : root.lyrics-status != "" ? root.lyrics-status : "Chưa có lời cho bài này";
-                            color: Theme.current.secondary; wrap: word-wrap; font-size: 18px; font-weight: 600;
+                        if root.plain-mode || root.lyric-rows.length == 0: VerticalLayout {
+                            spacing: 10px;
+                            Text {
+                                text: root.plain-lyrics != "" ? root.plain-lyrics
+                                    : root.lyrics-status != "" ? root.lyrics-status : "Chưa có lời cho bài này";
+                                color: Theme.current.secondary; wrap: word-wrap; font-size: 18px; font-weight: 600;
+                            }
+                            if root.plain-lyrics != "": HorizontalLayout {
+                                alignment: start;
+                                Chip {
+                                    height: 34px;
+                                    label: "Tìm bản đồng bộ";
+                                    accent-style: true;
+                                    selected => {
+                                        root.lyric-drawer = 0;
+                                        root.lyric-search-open = true;
+                                        root.lyric-search-query = root.playing-title;
+                                        root.search-lyrics(root.lyric-search-query);
+                                    }
+                                }
+                            }
                         }
                         if root.lyrics-retry: Chip { label: "Tải lại lời"; selected => { root.retry-lyrics(); } }
                         for line[i] in (!root.plain-mode ? root.lyric-rows : []): lyric := Rectangle {
-                            property <bool> highlighted: i == root.active-lyric;
+                            property <int> eff-active: root.active-lyric >= 0 ? root.active-lyric : 0;
+                            property <bool> highlighted: i == self.eff-active;
                             changed highlighted => {
                                 if self.highlighted && root.follow-lyrics {
                                     lyrics-scroll.content-y = -clamp(
@@ -2946,21 +2994,21 @@ export component SoraWindow inherits Window {
                                 spacing: 4px;
                                 Text {
                                     text: line;
-                                    color: i == root.active-lyric
+                                    color: i == lyric.eff-active
                                         ? Theme.current.text
-                                        : Theme.current.text.with-alpha(i < root.active-lyric ? 0.34 : 0.48);
-                                    font-size: i == root.active-lyric ? 24px : 20px;
-                                    font-weight: i == root.active-lyric ? 800 : 700;
+                                        : Theme.current.text.with-alpha(i < lyric.eff-active ? 0.34 : 0.48);
+                                    font-size: i == lyric.eff-active ? 25px : 20px;
+                                    font-weight: i == lyric.eff-active ? 800 : 700;
                                     wrap: word-wrap;
                                     animate color { duration: 180ms; easing: ease-out; }
                                 }
                                 if i < root.translated-rows.length && root.translated-rows[i] != "": Text {
                                     text: root.translated-rows[i];
-                                    color: i == root.active-lyric
+                                    color: i == lyric.eff-active
                                         ? Theme.current.accent
                                         : Theme.current.secondary.with-alpha(0.55);
-                                    font-size: i == root.active-lyric ? 15px : 13.5px;
-                                    font-weight: i == root.active-lyric ? 600 : 500;
+                                    font-size: i == lyric.eff-active ? 15px : 13.5px;
+                                    font-weight: i == lyric.eff-active ? 600 : 500;
                                     wrap: word-wrap;
                                 }
                             }

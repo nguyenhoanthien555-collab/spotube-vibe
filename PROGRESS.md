@@ -1,5 +1,18 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Đồng bộ lời bài hát đa nguồn (`LRCLib` + `NetEase`) & tự hiện `SYNC` ngay từ `0:00` (`2026-12-14 22:29 (+07:00)`)
+
+- **Nguyên nhân gốc đã xử lý triệt để**:
+  - `lyrics::get_lrclib()` trước đây trả sớm khi `lrclib.net/api/get` chỉ có bản plain (chưa có timestamp) và điểm cộng synced `+40` quá nhỏ nên các bài như *Giá Như Anh Là Em — Lệ Quyên* bị rơi về plain text; đồng thời chưa có fallback `NetEase Cloud Music`.
+  - `request_lyrics()` trước đây bị chặn `if ui.get_page() != 5 { return; }` và bỏ qua bài đã cache plain nên không tự nâng cấp sang synced; `active_lyric` trả `-1` trước timestamp dòng 0 khiến màn hình đầu bài không sáng câu nào.
+- **Thay đổi đã thực hiện (giữ dev branch `nguyenhoanthien555-collab/Spotube`, chưa nâng version / chưa push `Spotube_released`)**:
+  - **`mobile/app/src/lyrics.rs`**: Không trả sớm plain-only từ `/api/get`; tăng ưu tiên synced lên `+140` trên LRCLib `/api/search` (`title artist` → fallback `title`); thêm **NetEase Cloud Music LRC** (`strip_netease_credits` lọc `作词`/`作曲`/`编曲`/`制作人`…) cho cả tự động lẫn tìm lời thủ công (`search_lrclib`); thêm unit test ưu tiên synced + lọc credit NetEase.
+  - **`mobile/app/src/lib.rs`**: Bỏ chặn `page != 5`, gọi `request_lyrics` ngay lúc khởi động app; thêm `lyrics_sync_upgraded` để tự nâng cấp nền cho bài trước đó mới lưu plain (giữ nguyên plain nếu không tìm thấy bản synced); mặc định `active_lyric = 0` khi có lời `synced` để sáng câu đầu ngay ở `0:00`.
+  - **`mobile/app/ui/sora.slint`**: Thẻ lời inline trên Now Playing hiển thị badge **`SYNC`**, dùng `focus-idx = max(0, active-lyric)` cả inline lẫn toàn màn hình, giới hạn khung plain `220px` và thêm nút **`Tìm bản đồng bộ`** khi chỉ có lời chữ.
+- **Kiểm chứng thực tế (`Yuna_API35`, `NDK 30.0.16248370`)**:
+  - `sora-mobile-core`: **33/33 pass**; `cargo apk2 build --lib --target x86_64-linux-android` thành công sạch (**0 lỗi**); `adb logcat -d *:E`: **0 lỗi** `AndroidRuntime` / `FATAL` / `dlopen` / `Skia` / `EGL` / `Slint`.
+  - Bài *Giá Như Anh Là Em — Lệ Quyên* tự động nâng cấp từ plain sang **`SYNC`** ngay lúc mở app: [v13_01_np_synced_top.png](v13_01_np_synced_top.png), [v13_02_np_synced_scroll.png](v13_02_np_synced_scroll.png), [v13_03_lyrics_fullscreen_synced.png](v13_03_lyrics_fullscreen_synced.png).
+
 ### Thiết kế mới toàn diện **Sora Mobile 2.0 ("Velvet Editorial + Liquid Capsule")** & Lời bài hát inline kiểu Spotify (`2026-12-14 22:16 (+07:00)`)
 
 - **Chưa nâng phiên bản / chưa phát hành `Spotube_released`** (giữ `mobile/app/Cargo.toml` `0.4.1`, `versionCode = 6` trên nhánh dev `nguyenhoanthien555-collab/Spotube` chờ duyệt phát hành `v0.5.0`).

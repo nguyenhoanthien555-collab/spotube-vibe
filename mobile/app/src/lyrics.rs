@@ -102,8 +102,11 @@ pub fn search_lrclib(query: &str) -> Result<Vec<LyricCandidate>, String> {
             lyrics,
         });
     }
+    if let Ok(ne_cands) = search_netease_candidates(q, 0, 3) {
+        out.extend(ne_cands);
+    }
     out.sort_by_key(|c| std::cmp::Reverse(c.synced_count > 0));
-    out.truncate(12);
+    out.truncate(14);
     Ok(out)
 }
 
@@ -130,13 +133,22 @@ fn http_agent() -> &'static ureq::Agent {
 }
 
 pub fn lookup(source: Option<&DesktopSource>, track: &Track) -> Result<Lyrics, String> {
+    let mut fallback = None;
     if let Some(source) = source
         && let Ok(lyrics) = source.lyrics(track)
         && !lyrics.is_empty()
     {
-        return Ok(lyrics);
+        if !lyrics.synced.is_empty() {
+            return Ok(lyrics);
+        }
+        fallback = Some(lyrics);
     }
-    get_lrclib(track).map_err(|error| error.to_string())
+    match get_lrclib(track) {
+        Ok(lyrics) if !lyrics.synced.is_empty() => Ok(lyrics),
+        Ok(lyrics) if !lyrics.is_empty() => Ok(fallback.unwrap_or(lyrics)),
+        Ok(_) => Ok(fallback.unwrap_or_default()),
+        Err(error) => fallback.ok_or_else(|| error.to_string()),
+    }
 }
 
 fn clean_title(title: &str) -> String {
@@ -212,6 +224,7 @@ fn get_lrclib(track: &Track) -> Result<Lyrics, ureq::Error> {
     if title.is_empty() {
         return Ok(Lyrics::default());
     }
+    let mut fallback_plain: Option<Lyrics> = None;
 
     if !artist.is_empty() {
         let mut url = Url::parse("https://lrclib.net/api/get").expect("static LRCLIB address");
@@ -243,44 +256,205 @@ fn get_lrclib(track: &Track) -> Result<Lyrics, ureq::Error> {
                     data.plain_lyrics.unwrap_or_default(),
                     "LRCLIB".into(),
                 );
-                if !lyrics.is_empty() {
+                if !lyrics.synced.is_empty() {
                     return Ok(lyrics);
+                }
+                if !lyrics.is_empty() {
+                    fallback_plain = Some(lyrics);
                 }
             }
             Err(ureq::Error::StatusCode(404)) => {}
-            Err(error) => return Err(error),
+            Err(_) => {}
         }
     }
 
-    // Fallback search when exact metadata / YouTube uploader name differs
+    // Search LRCLib with strong synced priority (try "title artist", then "title" alone if needed)
+    let mut queries = Vec::new();
+    if !artist.is_empty() {
+        queries.push(format!("{title} {artist}"));
+    }
+    queries.push(title.to_owned());
+    for query in queries {
+        let mut search_url =
+            Url::parse("https://lrclib.net/api/search").expect("static LRCLIB search");
+        search_url.query_pairs_mut().append_pair("q", &query);
+        if let Ok(mut response) = http_agent()
+            .get(search_url.as_str())
+            .header(
+                "User-Agent",
+                concat!("Sora/", env!("CARGO_PKG_VERSION"), " (Spotube Vibe)"),
+            )
+            .call()
+        {
+            let candidates: Vec<LrcLib> = response
+                .body_mut()
+                .with_config()
+                .limit(512 * 1024)
+                .read_json()
+                .unwrap_or_default();
+            if let Some(cand) = pick_best_lrclib(&candidates, title, &artist, track.duration) {
+                let lyrics = Lyrics::from_lrc(
+                    cand.synced_lyrics.as_deref().unwrap_or(""),
+                    cand.plain_lyrics.clone().unwrap_or_default(),
+                    "LRCLIB".into(),
+                );
+                if !lyrics.synced.is_empty() {
+                    return Ok(lyrics);
+                }
+                if fallback_plain.is_none() && !lyrics.is_empty() {
+                    fallback_plain = Some(lyrics);
+                }
+            }
+        }
+    }
+
+    // NetEase Cloud Music synced LRC fallback (great coverage for V-Pop / Asian tracks)
+    if let Some(ne_lyrics) = get_netease(title, &artist, track.duration) {
+        return Ok(ne_lyrics);
+    }
+
+    Ok(fallback_plain.unwrap_or_default())
+}
+
+fn strip_netease_credits(lrc: &str) -> String {
+    let mut kept = Vec::new();
+    for line in lrc.lines() {
+        let body = line
+            .rsplit(']')
+            .next()
+            .unwrap_or(line)
+            .trim();
+        let is_credit = body.starts_with("作词")
+            || body.starts_with("作曲")
+            || body.starts_with("编曲")
+            || body.starts_with("制作人")
+            || body.starts_with("词：")
+            || body.starts_with("曲：")
+            || body.starts_with("词:")
+            || body.starts_with("曲:")
+            || body.starts_with("混音")
+            || body.starts_with("录音");
+        if !is_credit {
+            kept.push(line);
+        }
+    }
+    kept.join("\n")
+}
+
+fn search_netease_candidates(
+    query: &str,
+    duration: u32,
+    max_fetches: usize,
+) -> Result<Vec<LyricCandidate>, String> {
+    let form = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("s", query)
+        .append_pair("type", "1")
+        .append_pair("limit", "4")
+        .finish();
+    let mut resp = http_agent()
+        .post("https://music.163.com/api/search/get")
+        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+        .header("Referer", "https://music.163.com/")
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .send(form.as_str())
+        .map_err(|e| format!("NetEase search failed: {e}"))?;
+    let val: Value = resp
+        .body_mut()
+        .with_config()
+        .limit(256 * 1024)
+        .read_json()
+        .map_err(|e| format!("NetEase JSON error: {e}"))?;
+    let Some(songs) = val
+        .get("result")
+        .and_then(|r| r.get("songs"))
+        .and_then(Value::as_array)
+    else {
+        return Ok(Vec::new());
+    };
+    let q_words = word_set(query);
+    let mut ranked: Vec<(i32, i64, String, String, u32)> = songs
+        .iter()
+        .filter_map(|song| {
+            let sid = song.get("id")?.as_i64()?;
+            let name = song.get("name")?.as_str()?.to_owned();
+            let artists = song
+                .get("artists")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|a| a.get("name").and_then(Value::as_str))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_default();
+            let dur_s = (song.get("duration").and_then(Value::as_u64).unwrap_or(0) / 1000) as u32;
+            let mut score = 0i32;
+            let combined = word_set(&format!("{name} {artists}"));
+            score += (q_words.intersection(&combined).count() as i32) * 20;
+            if duration > 0 && dur_s > 0 {
+                let diff = duration.abs_diff(dur_s);
+                if diff <= 4 {
+                    score += 30;
+                } else if diff <= 12 {
+                    score += 12;
+                } else if diff > 35 {
+                    score -= 40;
+                }
+            }
+            Some((score, sid, name, artists, dur_s))
+        })
+        .collect();
+    ranked.sort_by_key(|r| std::cmp::Reverse(r.0));
+    let mut out = Vec::new();
+    for (_, sid, name, artists, dur_s) in ranked.into_iter().take(max_fetches) {
+        let lyric_url = format!("https://music.163.com/api/song/lyric?id={sid}&lv=1&tv=-1");
+        let Ok(mut lr) = http_agent()
+            .get(&lyric_url)
+            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+            .header("Referer", "https://music.163.com/")
+            .call()
+        else {
+            continue;
+        };
+        let Ok(lv) = lr.body_mut().with_config().limit(256 * 1024).read_json::<Value>() else {
+            continue;
+        };
+        let raw_lrc = lv
+            .get("lrc")
+            .and_then(|o| o.get("lyric"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let clean_lrc = strip_netease_credits(raw_lrc);
+        let lyrics = Lyrics::from_lrc(&clean_lrc, String::new(), "NetEase".into());
+        if !lyrics.synced.is_empty() {
+            let synced_count = lyrics.synced.len();
+            out.push(LyricCandidate {
+                title: name,
+                artist: artists,
+                duration: dur_s,
+                synced_count,
+                lyrics,
+            });
+        }
+    }
+    Ok(out)
+}
+
+fn get_netease(title: &str, artist: &str, duration: u32) -> Option<Lyrics> {
     let query = if artist.is_empty() {
         title.to_owned()
     } else {
         format!("{title} {artist}")
     };
-    let mut search_url = Url::parse("https://lrclib.net/api/search").expect("static LRCLIB search");
-    search_url.query_pairs_mut().append_pair("q", &query);
-    let Ok(mut response) = http_agent()
-        .get(search_url.as_str())
-        .header("User-Agent", concat!("Sora/", env!("CARGO_PKG_VERSION"), " (Spotube Vibe)"))
-        .call()
-    else {
-        return Ok(Lyrics::default());
-    };
-    let candidates: Vec<LrcLib> = response
-        .body_mut()
-        .with_config()
-        .limit(512 * 1024)
-        .read_json()
-        .unwrap_or_default();
-    let best = pick_best_lrclib(&candidates, title, &artist, track.duration);
-    Ok(best.map_or_else(Lyrics::default, |cand| {
-        Lyrics::from_lrc(
-            cand.synced_lyrics.as_deref().unwrap_or(""),
-            cand.plain_lyrics.clone().unwrap_or_default(),
-            "LRCLIB".into(),
-        )
-    }))
+    let cands = search_netease_candidates(&query, duration, 2).ok()?;
+    let t_words = word_set(title);
+    cands
+        .into_iter()
+        .find(|c| {
+            let cw = word_set(&c.title);
+            !t_words.is_empty() && t_words.intersection(&cw).count() > 0 && !c.lyrics.synced.is_empty()
+        })
+        .map(|c| c.lyrics)
 }
 
 fn word_set(s: &str) -> HashSet<String> {
@@ -308,7 +482,7 @@ fn pick_best_lrclib<'a>(
         .max_by_key(|c| {
             let mut score = 0i32;
             if c.synced_lyrics.as_deref().is_some_and(|s| !s.trim().is_empty()) {
-                score += 40;
+                score += 140;
             }
             if let Some(ct) = &c.track_name {
                 let cw = word_set(ct);
@@ -609,5 +783,31 @@ mod tests {
     fn offline_romanizer_converts_kana_and_hangul() {
         assert_eq!(romanize_offline("さくら"), "sakura");
         assert_eq!(romanize_offline("사랑"), "sa-rang");
+    }
+
+    #[test]
+    fn prefers_synced_candidate_over_plain_and_strips_netease_credits() {
+        let plain_only = LrcLib {
+            track_name: Some("Giá Như Anh Là Em".into()),
+            artist_name: Some("Lệ Quyên".into()),
+            duration: Some(260.0),
+            plain_lyrics: Some("Thêm một bước tim vỡ một chút".into()),
+            synced_lyrics: None,
+        };
+        let synced = LrcLib {
+            track_name: Some("Giá Như Anh Là Em".into()),
+            artist_name: Some("Lệ Quyên".into()),
+            duration: Some(262.0),
+            plain_lyrics: None,
+            synced_lyrics: Some("[00:15.56] Thêm một bước tim vỡ một chút".into()),
+        };
+        let list = [plain_only, synced];
+        let picked = pick_best_lrclib(&list, "Giá Như Anh Là Em", "Lệ Quyên", 260).unwrap();
+        assert!(picked.synced_lyrics.is_some());
+
+        let cleaned = strip_netease_credits(
+            "[00:00.000] 作词 : Hùng Quân\n[00:01.000] 作曲 : Hùng Quân\n[00:15.560] Thêm một bước",
+        );
+        assert_eq!(cleaned, "[00:15.560] Thêm một bước");
     }
 }
