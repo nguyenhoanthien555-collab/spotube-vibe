@@ -1,5 +1,21 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Đồng bộ trang Home YouTube Music cá nhân hóa 2 chiều PC ↔ Mobile (`homePicks` / `homeFeatured`) (`2026-12-14 19:01 (+07:00)`)
+
+- **Nguyên nhân gốc đã xác định**:
+  - Sora PC (`E:\Spotube`) đã đăng nhập cookie YouTube Music nên hiển thị đúng trang Home cá nhân hóa (`Song mixes`, `Listen again`, `Albums for you` — RPT MCK, Sơn Tùng M-TP, Joji, Đánh Đổi, J-Pop Hits 2026), nhưng `backend/sora_cloud.py` trước đây chưa đồng bộ Home lên Sora Cloud (`users/{uid}/sync/library`).
+  - Sora Mobile khi đăng nhập Google qua Sora Cloud (Firebase Auth) không có cookie `ytm_auth`, nên `youtube::home_feed()` gọi `FEmusic_home` ẩn danh và trả về bảng xếp hạng Top 100 VN ngẫu nhiên, ghi đè trang Home cả lúc mở app lẫn khi bấm Làm mới.
+- **Thay đổi đã thực hiện (giữ nguyên `firestore.rules` `schemaVersion == 1`, giữ nguyên version `1.8.0`/`0.4.0` chờ duyệt phát hành)**:
+  - **Shared Cloud Schema (`mobile/src/library.rs`, `mobile/src/sync.rs`, `mobile/app/src/sora_cloud.rs`)**: Bổ sung `home_picks` (max `40`), `home_featured` (max `20`), `home_updated_at` (`#[serde(default)]`, tương thích ngược 100% JSON cũ) với gộp LWW **không bao giờ để phía rỗng ghi đè phía có dữ liệu** và cắt gọn an toàn dưới `380 KiB`; cập nhật `library_content_eq`.
+  - **Sora PC (`backend/sora_cloud.py`, `backend/server.py`, đồng bộ sang `E:\Spotube`)**: Thêm `_collect_ytm_home()` lọc bỏ các mix riêng tư cần cookie (`LM`, `SE`, `RDTMAK*`, `RDT*` trừ `RDCLAK*`), đồng bộ `homePicks`/`homeFeatured`/`homeUpdatedAt` trong `merge_library_docs` và `sora_cloud_cache.json`; `GET /api/home` tự hẹn đồng bộ nền khi `refresh=1` và chèn gợi ý cá nhân hóa từ Sora Cloud khi máy PC chưa có cookie YTM.
+  - **Sora Mobile (`mobile/app/src/youtube.rs`, `mobile/app/src/lib.rs`)**: Thêm `personalized_home_feed(seed_ids, target_songs)` dùng `youtubei/v1/next` (`RDAMVM{id}`) ghép vòng tròn (round-robin) từ tối đa 3 bài hát hạt giống của tài khoản; ưu tiên hiển thị Home theo tài khoản (`ytm_auth` → `personalized_home` + `library.home_picks` / `library.home_featured` → `liked`/`recent` → khách); chặn `FEmusic_home` ẩn danh ghi đè khi đã đăng nhập Sora Cloud; dọn `home_picks`/`home_featured` khi đăng xuất Sora Cloud.
+- **Kiểm chứng thực tế**:
+  - **Python tests (`tests.test_sora_cloud_pc`, `tests.test_pc_playback_stability`, `tests.test_audio_stream`)**: **13/13 pass (`1.147s`)** (gồm test lọc `RDTMAK*`, LWW bảo toàn Home, và overlay `/api/home`).
+  - **Rust core tests (`sora-mobile-core`)**: **33/33 pass** (gồm `merges_home_feed_lww_and_preserves_non_empty_side`).
+  - **Live probe `youtubei/v1/next` không cookie** với seed `UyBrEfSNaik`: HTTP `200`, `50` bài đúng gu (`Nguyễn Văn Mười`, `Tìm Em`, `' NHỨC TIỀM THỨC |`).
+  - **Live sync `E:\Spotube` → `sora-vibe-cloud`**: `homePicks: 40`, `homeFeatured: 20` (`Nếu Như Ta Chẳng Còn (feat. A$AP Ướt Mi)`, `Hits of 2026`, `J-Pop Hits 2026`…), read-back xác nhận trực tiếp trên Firestore (phát hiện `E:\Spotube\Sora.exe` PID `34904` đang chạy bản cũ trong RAM từ `16:19` nên cần khởi động lại Sora PC 1 lần để nạp `sora_cloud.py` mới).
+  - **Android `x86_64` debug APK trên `Yuna_API35`**: Build sạch, `0` lỗi `AndroidRuntime`/`FATAL`/`dlopen`/`Skia`/`EGL`; sau khi bấm Làm mới, `personalized_home_feed` thay thế bảng xếp hạng ẩn danh (`v11_mobile_home.png`) bằng gợi ý khớp lịch sử nghe (`v11_mobile_home_after_refresh.png`).
+
 ### Sửa lỗi Google OAuth PC (`auth/unauthorized-domain`) & Khắc phục tận gốc xung đột vuốt ngang/dọc + lag trên Sora Mobile (`2026-12-14 16:18 (+07:00)`)
 
 - **Sora PC Google Sign-In (`sora-vibe-cloud`) — Đã sửa trực tiếp trên Firebase (hiệu lực ngay)**:

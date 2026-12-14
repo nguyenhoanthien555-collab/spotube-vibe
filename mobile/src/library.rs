@@ -29,6 +29,9 @@ pub struct OnDeviceLibrary {
     pub playlists: Vec<LocalPlaylist>,
     pub saved_albums: Vec<SavedCollection>,
     pub saved_artists: Vec<SavedCollection>,
+    pub home_picks: Vec<Track>,
+    pub home_featured: Vec<SavedCollection>,
+    pub home_updated_at: i64,
     next_seq: u64,
 }
 

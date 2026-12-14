@@ -76,6 +76,24 @@ class _FakeYTM:
     def get_library_artists(self) -> list[dict]:
         return [{"id": "UCartist001", "title": "Artist A", "subtitle": "100k subs", "thumbnail": "https://example.com/b.jpg"}]
 
+    def get_home(self, limit: int = 12, force_refresh: bool = False) -> list[dict]:
+        return [
+            {
+                "title": "Song mixes",
+                "items": [
+                    {"kind": "track", "id": "UyBrEfSNaik", "title": "Nếu Như Ta Chẳng Còn", "artist": "RPT MCK", "duration": 210, "thumbnail": "https://i.ytimg.com/vi/UyBrEfSNaik/hqdefault.jpg"},
+                    {"kind": "playlist", "id": "RDTMAK5uy_mZtXeU08kxXJOUhL0ETdAuZTh1z7aAFAo", "title": "Private Archive Mix", "subtitle": "Private"},
+                ],
+            },
+            {
+                "title": "Albums for you",
+                "items": [
+                    {"kind": "album", "id": "MPREb_60w4tGr3jy0", "title": "Đánh Đổi", "subtitle": "Obito", "thumbnail": "https://example.com/dd.jpg"},
+                    {"kind": "playlist", "id": "RDCLAK5uy_m23E_NbqbZSFVGIlXevWRi958ALEkdJKg", "title": "J-Pop Hits 2026", "subtitle": "Playlist", "thumbnail": "https://example.com/jpop.jpg"},
+                ],
+            },
+        ]
+
 
 class SoraCloudPCTests(unittest.TestCase):
     def _make_service(self, tmp_dir: Path, ytm=None) -> tuple[SoraCloudService, AppState, StatsService]:
@@ -323,6 +341,48 @@ class SoraCloudPCTests(unittest.TestCase):
             # Verify StatsService merged Mobile session
             summary = stats.get_summary("all")
             self.assertGreaterEqual(summary["totalPlays"], 2)
+
+            # Verify PC personalized YouTube Music Home mirrored into cloud_lib (private RDTMAK filtered out!)
+            self.assertEqual([t["id"] for t in cloud_lib["homePicks"]], ["UyBrEfSNaik"])
+            self.assertEqual(
+                [c["id"] for c in cloud_lib["homeFeatured"]],
+                ["MPREb_60w4tGr3jy0", "RDCLAK5uy_m23E_NbqbZSFVGIlXevWRi958ALEkdJKg"],
+            )
+            self.assertGreater(cloud_lib["homeUpdatedAt"], 0)
+            self.assertEqual(res["counts"]["homePicks"], 1)
+            self.assertEqual(res["counts"]["homeFeatured"], 2)
+
+    def test_merge_home_preserves_non_empty_and_api_home_uses_cloud_overlay_when_unauthed(self) -> None:
+        merged = merge_library_docs(
+            {"updatedAt": 500, "homePicks": [], "homeFeatured": [], "homeUpdatedAt": 500},
+            {
+                "updatedAt": 400,
+                "homePicks": [{"id": "UyBrEfSNaik", "title": "Track 1", "artist": "MCK", "duration": 200}],
+                "homeFeatured": [{"id": "MPREb_60w4tGr3jy0", "title": "Đánh Đổi", "subtitle": "Obito", "thumbnail": ""}],
+                "homeUpdatedAt": 400,
+            },
+            now_ts=600,
+        )
+        self.assertEqual([t["id"] for t in merged["homePicks"]], ["UyBrEfSNaik"])
+        self.assertEqual([c["id"] for c in merged["homeFeatured"]], ["MPREb_60w4tGr3jy0"])
+
+        from backend import server
+
+        client = TestClient(server.app)
+        fake_overlay = {
+            "homePicks": [{"id": "UyBrEfSNaik", "title": "Nếu Như Ta Chẳng Còn", "artist": "RPT MCK", "duration": 200}],
+            "homeFeatured": [{"id": "MPREb_60w4tGr3jy0", "title": "Đánh Đổi", "subtitle": "Obito", "thumbnail": ""}],
+        }
+        with patch.object(server.ytm_service, "_authenticated", False), \
+             patch.object(server.ytm_service, "get_home", return_value=[{"title": "Public", "items": []}]), \
+             patch.object(server.sora_cloud, "get_synced_library_overlay", return_value=fake_overlay):
+            resp = client.get("/api/home")
+            self.assertEqual(resp.status_code, 200)
+            secs = resp.json()["sections"]
+            self.assertEqual(secs[0]["title"], "Dành riêng cho bạn • Sora Cloud")
+            self.assertEqual(secs[0]["items"][0]["id"], "UyBrEfSNaik")
+            self.assertEqual(secs[1]["title"], "Tuyển tập từ YouTube của bạn")
+            self.assertEqual(secs[1]["items"][0]["id"], "MPREb_60w4tGr3jy0")
 
     def test_server_cloud_and_discord_endpoints(self) -> None:
         from backend import server

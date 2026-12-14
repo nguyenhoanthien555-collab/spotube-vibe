@@ -100,6 +100,8 @@ struct State {
     data_dir: PathBuf,
     catalog: Vec<Song>,
     ytm_home: Vec<Song>,
+    ytm_featured: Vec<Collection>,
+    personalized_home: Vec<Song>,
     featured_collections: Vec<Collection>,
     combined_home: Vec<Song>,
     desktop: Option<DesktopSource>,
@@ -223,19 +225,105 @@ impl State {
     fn rebuild_combined_home(&mut self) {
         let mut seen = HashSet::new();
         let mut out = Vec::new();
-        // Standalone mobile shows live YouTube Music Home picks once loaded;
-        // fallback catalog only populates before YTM responds or when offline.
-        let source_iter: Box<dyn Iterator<Item = &Song>> = if !self.ytm_home.is_empty() {
-            Box::new(self.ytm_home.iter())
+
+        if ytm_auth::is_authenticated() && !self.ytm_home.is_empty() {
+            for song in self.ytm_home.iter().cloned() {
+                if seen.insert(song.track.id.clone()) {
+                    out.push(song);
+                }
+            }
+        } else if !self.library.home_picks.is_empty() || !self.personalized_home.is_empty() {
+            // Interleave/prepend fresh account-seeded picks with PC's exact synced YouTube Music Home.
+            for song in self.personalized_home.iter().cloned() {
+                if seen.insert(song.track.id.clone()) {
+                    out.push(song);
+                }
+            }
+            for track in &self.library.home_picks {
+                if let Some(song) = home_song_from_track(track)
+                    && seen.insert(song.track.id.clone())
+                {
+                    out.push(song);
+                }
+            }
+            if out.len() < 14 {
+                for track in self.library.liked.iter().take(10) {
+                    if let Some(song) = home_song_from_track(track)
+                        && seen.insert(song.track.id.clone())
+                    {
+                        out.push(song);
+                    }
+                }
+            }
+        } else if self.sora_session.is_some()
+            && (!self.library.liked.is_empty() || !self.queue.recent().is_empty())
+        {
+            for track in self.library.liked.iter().chain(self.queue.recent().iter()) {
+                if let Some(song) = home_song_from_track(track)
+                    && seen.insert(song.track.id.clone())
+                {
+                    out.push(song);
+                }
+            }
         } else {
-            Box::new(self.catalog.iter())
-        };
-        for song in source_iter {
-            if seen.insert(song.track.id.clone()) {
-                out.push(song.clone());
+            let source_iter: Box<dyn Iterator<Item = &Song>> = if !self.ytm_home.is_empty() {
+                Box::new(self.ytm_home.iter())
+            } else {
+                Box::new(self.catalog.iter())
+            };
+            for song in source_iter.cloned() {
+                if seen.insert(song.track.id.clone()) {
+                    out.push(song);
+                }
             }
         }
         self.combined_home = out;
+
+        let mut seen_cols = HashSet::new();
+        let mut cols = Vec::new();
+        let mut push_col = |col: Collection| {
+            if !col.id.is_empty() && seen_cols.insert(col.id.clone()) {
+                cols.push(col);
+            }
+        };
+        if ytm_auth::is_authenticated() && !self.ytm_featured.is_empty() {
+            for col in self.ytm_featured.iter().cloned() {
+                push_col(col);
+            }
+        } else if !self.library.home_featured.is_empty() || !self.library.saved_albums.is_empty() {
+            for item in self
+                .library
+                .home_featured
+                .iter()
+                .chain(self.library.saved_albums.iter())
+            {
+                push_col(Collection {
+                    id: item.id.clone(),
+                    title: item.title.clone(),
+                    subtitle: item.subtitle.clone(),
+                    thumbnail: item.thumbnail.clone(),
+                });
+            }
+        } else if self.sora_session.is_some() && !self.library.playlists.is_empty() {
+            for pl in &self.library.playlists {
+                let thumb = pl
+                    .tracks
+                    .first()
+                    .map(|t| t.thumbnail.clone())
+                    .unwrap_or_default();
+                push_col(Collection {
+                    id: pl.id.clone(),
+                    title: pl.title.clone(),
+                    subtitle: format!("{} bài hát", pl.tracks.len()),
+                    thumbnail: thumb,
+                });
+            }
+        } else {
+            for col in self.ytm_featured.iter().cloned() {
+                push_col(col);
+            }
+        }
+        self.featured_collections = cols;
     }
 
     fn home(&self) -> &[Song] {
@@ -247,6 +335,8 @@ impl State {
             .iter()
             .chain(&self.visible)
             .chain(&self.library_songs)
+            .chain(&self.combined_home)
+            .chain(&self.personalized_home)
             .chain(&self.ytm_home)
             .chain(&self.catalog)
             .chain(catalog::builtin())
@@ -359,7 +449,7 @@ impl State {
 
 enum Event {
     Catalog(u64, String, Result<Vec<Song>, String>),
-    YtmHome(u64, Result<youtube::HomeFeed, String>),
+    YtmHome(u64, bool, Result<youtube::HomeFeed, String>),
     #[allow(dead_code)]
     StreamResolved(u64, String, bool, Result<stream_resolver::ResolvedStream, String>),
     DesktopConnection(u64, Result<Option<DesktopSource>, String>),
@@ -601,10 +691,44 @@ fn apply_remote_sync(
     state.library.playlists = result.library.playlists;
     state.library.saved_albums = result.library.saved_albums;
     state.library.saved_artists = result.library.saved_artists;
+    state.library.home_picks = result.library.home_picks;
+    state.library.home_featured = result.library.home_featured;
+    state.library.home_updated_at = result.library.home_updated_at;
     if let Err(error) = state.library.save(&state.library_path) {
         ui.set_status(format!("Không lưu được thư viện: {error}").into());
     }
     sync_hub_counts(ui, state);
+    state.rebuild_combined_home();
+    let home_urls: Vec<_> = state
+        .combined_home
+        .iter()
+        .take(16)
+        .map(|s| s.track.thumbnail.clone())
+        .chain(state.featured_collections.iter().take(12).map(|c| c.thumbnail.clone()))
+        .collect();
+    if !home_urls.is_empty() {
+        save_home_cache(&state.home_cache_path, &state.combined_home, &state.featured_collections);
+        request_covers(state, home_urls);
+    }
+    refresh_catalog(ui, state);
+    if !state.settings.offline
+        && !ytm_auth::is_authenticated()
+        && state.library.home_picks.is_empty()
+        && state.personalized_home.is_empty()
+    {
+        let seeds = account_seed_ids(state, false);
+        if !seeds.is_empty() {
+            let generation = state.catalog_generation;
+            let ev = events.clone();
+            std::thread::spawn(move || {
+                let picks = youtube::personalized_home_feed(&seeds, 18);
+                if !picks.is_empty() {
+                    let feed = youtube::HomeFeed { quick_picks: picks, featured: Vec::new() };
+                    let _ = ev.send(Event::YtmHome(generation, true, Ok(feed)));
+                }
+            });
+        }
+    }
 
     let endless_changed = state.queue.endless_playback() != result.settings.endless;
     state.queue.replace_recent(result.history.recent);
@@ -1326,6 +1450,61 @@ struct CachedCollectionItem {
     title: String,
     subtitle: String,
     thumbnail: String,
+}
+
+fn home_song_from_track(track: &Track) -> Option<Song> {
+    if !youtube::valid_id(&track.id) {
+        return None;
+    }
+    let url = url::Url::parse(&format!("https://music.youtube.com/watch?v={}", track.id)).ok()?;
+    let mut clean = track.clone();
+    clean.path = None;
+    if !clean.thumbnail.starts_with("https://") {
+        clean.thumbnail = format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", clean.id);
+    } else {
+        clean.thumbnail = youtube::upgrade_thumb_url(&clean.thumbnail, 544);
+    }
+    Some(Song {
+        track: clean,
+        download_url: Some(url.clone()),
+        stream_url: url,
+        format: None,
+    })
+}
+
+fn account_seed_ids(state: &State, shuffle: bool) -> Vec<String> {
+    let mut pool = Vec::new();
+    let mut seen = HashSet::new();
+    for track in state
+        .library
+        .home_picks
+        .iter()
+        .chain(state.library.liked.iter())
+        .chain(state.queue.recent().iter())
+        .chain(state.library.playlists.iter().flat_map(|pl| pl.tracks.iter()))
+    {
+        if youtube::valid_id(&track.id) && seen.insert(track.id.clone()) {
+            pool.push(track.id.clone());
+            if pool.len() >= 48 {
+                break;
+            }
+        }
+    }
+    if pool.is_empty() {
+        return pool;
+    }
+    if shuffle && pool.len() > 3 {
+        let mut chosen = Vec::with_capacity(3);
+        let start = fastrand::usize(..pool.len());
+        let step = (pool.len() / 3).max(1);
+        for k in 0..3 {
+            let idx = (start + k * step) % pool.len();
+            chosen.push(pool[idx].clone());
+        }
+        chosen
+    } else {
+        pool.into_iter().take(3).collect()
+    }
 }
 
 fn load_home_cache(path: &Path) -> Option<(Vec<Song>, Vec<Collection>)> {
@@ -2193,7 +2372,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     };
     if let Some((cached_songs, cached_featured)) = cached_home {
         initial_state.ytm_home = cached_songs;
-        initial_state.featured_collections = cached_featured;
+        initial_state.ytm_featured = cached_featured;
     }
     initial_state.rebuild_combined_home();
     let state = Rc::new(RefCell::new(initial_state));
@@ -2567,12 +2746,19 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 ui.set_account_busy(false);
             } else {
                 refresh_account(&ui, &mut state, &events);
-                if state.ytm_home.is_empty() {
+                if ytm_auth::is_authenticated() && state.ytm_home.is_empty() {
                     let generation = state.catalog_generation;
                     let ev = events.clone();
                     std::thread::spawn(move || {
                         let res = youtube::home_feed().map_err(|e| e.to_string());
-                        let _ = ev.send(Event::YtmHome(generation, res));
+                        let _ = ev.send(Event::YtmHome(generation, true, res));
+                    });
+                } else if state.sora_session.is_none() && state.library.home_picks.is_empty() && state.ytm_home.is_empty() {
+                    let generation = state.catalog_generation;
+                    let ev = events.clone();
+                    std::thread::spawn(move || {
+                        let res = youtube::home_feed().map_err(|e| e.to_string());
+                        let _ = ev.send(Event::YtmHome(generation, false, res));
                     });
                 }
             }
@@ -2687,7 +2873,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
         ui.on_refresh_home(move || {
             let Some(ui) = weak.upgrade() else { return };
-            let state_ref = state.borrow();
+            let mut state_ref = state.borrow_mut();
             if state_ref.settings.offline {
                 ui.set_status("Đang bật Offline".into());
                 return;
@@ -2696,14 +2882,30 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             let generation = state_ref.catalog_generation;
             let desktop = state_ref.desktop.clone();
             let desktop_gen = state_ref.desktop_generation;
-            let events = events.clone();
+            let events_bg = events.clone();
+            let has_ytm_auth = ytm_auth::is_authenticated();
+            let seeds = account_seed_ids(&state_ref, true);
+            let is_sora = state_ref.sora_session.is_some();
+            if is_sora && !state_ref.sora_sync_inflight {
+                trigger_sora_sync(&ui, &mut state_ref, &events);
+            }
+            drop(state_ref);
             std::thread::spawn(move || {
-                let feed = youtube::home_feed().map_err(|e| e.to_string());
-                let _ = events.send(Event::YtmHome(generation, feed));
+                if has_ytm_auth {
+                    let feed = youtube::home_feed().map_err(|e| e.to_string());
+                    let _ = events_bg.send(Event::YtmHome(generation, true, feed));
+                } else if !seeds.is_empty() {
+                    let picks = youtube::personalized_home_feed(&seeds, 18);
+                    let feed = youtube::HomeFeed { quick_picks: picks, featured: Vec::new() };
+                    let _ = events_bg.send(Event::YtmHome(generation, true, Ok(feed)));
+                } else if !is_sora {
+                    let feed = youtube::home_feed().map_err(|e| e.to_string());
+                    let _ = events_bg.send(Event::YtmHome(generation, false, feed));
+                }
                 if let Some(src) = desktop
                     && let Ok(songs) = src.home()
                 {
-                    let _ = events.send(Event::DesktopCatalog(desktop_gen, Ok(songs)));
+                    let _ = events_bg.send(Event::DesktopCatalog(desktop_gen, Ok(songs)));
                 }
             });
         });
@@ -3012,7 +3214,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             let ev = events.clone();
             std::thread::spawn(move || {
                 let feed = youtube::home_feed().map_err(|e| e.to_string());
-                let _ = ev.send(Event::YtmHome(generation, feed));
+                let _ = ev.send(Event::YtmHome(generation, true, feed));
             });
         });
     }
@@ -3064,7 +3266,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             let ev = events.clone();
             std::thread::spawn(move || {
                 let feed = youtube::home_feed().map_err(|e| e.to_string());
-                let _ = ev.send(Event::YtmHome(generation, feed));
+                let _ = ev.send(Event::YtmHome(generation, true, feed));
             });
         });
     }
@@ -3092,13 +3294,16 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             ui.set_account_busy(false);
             ui.set_account_notice("".into());
             ui.set_status("Đã đăng xuất tài khoản Google".into());
-            if !state.settings.offline {
+            if !state.settings.offline && state.sora_session.is_none() && state.library.home_picks.is_empty() {
                 let generation = state.catalog_generation;
                 let ev = events.clone();
                 std::thread::spawn(move || {
                     let feed = youtube::home_feed().map_err(|e| e.to_string());
-                    let _ = ev.send(Event::YtmHome(generation, feed));
+                    let _ = ev.send(Event::YtmHome(generation, false, feed));
                 });
+            } else {
+                state.rebuild_combined_home();
+                refresh_catalog(&ui, &state);
             }
             if matches!(ui.get_page(), 7 | 8)
                 || (ui.get_page() == 3 && matches!(ui.get_settings_return_page(), 7 | 8))
@@ -3283,7 +3488,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     {
-        let (state, weak) = (state.clone(), ui.as_weak());
+        let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
         ui.on_sora_logout(move || {
             let Some(ui) = weak.upgrade() else { return };
             let mut state = state.borrow_mut();
@@ -3291,11 +3496,26 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             state.sora_sync_inflight = false;
             state.sora_last_synced = 0;
             state.sora_local_dirty_at = None;
+            state.library.home_picks.clear();
+            state.library.home_featured.clear();
+            state.library.home_updated_at = 0;
+            state.personalized_home.clear();
+            let _ = state.library.save(&state.library_path);
             store_sora_session(&ui, &mut state, None);
+            state.rebuild_combined_home();
+            refresh_catalog(&ui, &state);
             ui.set_sora_busy(false);
             ui.set_sora_google_busy(false);
             ui.set_sora_notice("".into());
             ui.set_status("Đã đăng xuất tài khoản Sora · Nhạc đã tải vẫn được giữ nguyên".into());
+            if !state.settings.offline && !ytm_auth::is_authenticated() {
+                let generation = state.catalog_generation;
+                let ev = events.clone();
+                std::thread::spawn(move || {
+                    let feed = youtube::home_feed().map_err(|e| e.to_string());
+                    let _ = ev.send(Event::YtmHome(generation, false, feed));
+                });
+            }
         });
     }
     {
@@ -4202,7 +4422,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     let ev = bg_events.clone();
                     std::thread::spawn(move || {
                         let feed = youtube::home_feed().map_err(|e| e.to_string());
-                        let _ = ev.send(Event::YtmHome(generation, feed));
+                        let _ = ev.send(Event::YtmHome(generation, true, feed));
                     });
                 }
                 ytm_auth::LoginReturn::Invalid => {
@@ -4332,14 +4552,28 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 Event::Catalog(..) => {}
-                Event::YtmHome(generation, result) if generation == state.catalog_generation => {
+                Event::YtmHome(generation, is_personalized, result) if generation == state.catalog_generation => {
                     if let Ok(feed) = result {
-                        let song_urls: Vec<_> = feed.quick_picks.iter().take(16).map(|s| s.track.thumbnail.clone()).collect();
-                        let col_urls: Vec<_> = feed.featured.iter().take(12).map(|c| c.thumbnail.clone()).collect();
-                        state.ytm_home = feed.quick_picks;
-                        state.featured_collections = feed.featured;
-                        save_home_cache(&state.home_cache_path, &state.ytm_home, &state.featured_collections);
+                        if is_personalized {
+                            if ytm_auth::is_authenticated() {
+                                state.ytm_home = feed.quick_picks;
+                                state.ytm_featured = feed.featured;
+                            } else if !feed.quick_picks.is_empty() {
+                                state.personalized_home = feed.quick_picks;
+                            }
+                        } else if !ytm_auth::is_authenticated()
+                            && state.sora_session.is_none()
+                            && state.library.home_picks.is_empty()
+                        {
+                            state.ytm_home = feed.quick_picks;
+                            state.ytm_featured = feed.featured;
+                        } else {
+                            continue;
+                        }
                         state.rebuild_combined_home();
+                        let song_urls: Vec<_> = state.combined_home.iter().take(16).map(|s| s.track.thumbnail.clone()).collect();
+                        let col_urls: Vec<_> = state.featured_collections.iter().take(12).map(|c| c.thumbnail.clone()).collect();
+                        save_home_cache(&state.home_cache_path, &state.combined_home, &state.featured_collections);
                         request_covers(&state, song_urls.into_iter().chain(col_urls));
                         catalog_changed = true;
                         if ui.get_page() == 0 && ui.get_status().as_str().starts_with("Đang làm mới") {
@@ -5130,17 +5364,44 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         if state.borrow().sora_session.is_some() {
             trigger_sora_sync(&ui, &mut state.borrow_mut(), &events);
         }
-        if ytm_auth::is_authenticated() {
+        let is_ytm = ytm_auth::is_authenticated();
+        let is_sora = state.borrow().sora_session.is_some();
+        if is_ytm {
             refresh_account(&ui, &mut state.borrow_mut(), &events);
+            let generation = state.borrow().catalog_generation;
+            let home_ev = events.clone();
+            std::thread::Builder::new()
+                .name("sora-boot-home".into())
+                .spawn(move || {
+                    let feed = youtube::home_feed().map_err(|e| e.to_string());
+                    let _ = home_ev.send(Event::YtmHome(generation, true, feed));
+                })?;
+        } else if is_sora {
+            let needs_radio = state.borrow().library.home_picks.is_empty();
+            let seeds = account_seed_ids(&state.borrow(), false);
+            if needs_radio && !seeds.is_empty() {
+                let generation = state.borrow().catalog_generation;
+                let home_ev = events.clone();
+                std::thread::Builder::new()
+                    .name("sora-boot-home-radio".into())
+                    .spawn(move || {
+                        let picks = youtube::personalized_home_feed(&seeds, 18);
+                        if !picks.is_empty() {
+                            let feed = youtube::HomeFeed { quick_picks: picks, featured: Vec::new() };
+                            let _ = home_ev.send(Event::YtmHome(generation, true, Ok(feed)));
+                        }
+                    })?;
+            }
+        } else {
+            let generation = state.borrow().catalog_generation;
+            let home_ev = events.clone();
+            std::thread::Builder::new()
+                .name("sora-boot-home".into())
+                .spawn(move || {
+                    let feed = youtube::home_feed().map_err(|e| e.to_string());
+                    let _ = home_ev.send(Event::YtmHome(generation, false, feed));
+                })?;
         }
-        let generation = state.borrow().catalog_generation;
-        let home_ev = events.clone();
-        std::thread::Builder::new()
-            .name("sora-boot-home".into())
-            .spawn(move || {
-                let feed = youtube::home_feed().map_err(|e| e.to_string());
-                let _ = home_ev.send(Event::YtmHome(generation, feed));
-            })?;
 
         if state.borrow().settings.auto_check_updates {
             let upd_ev = events.clone();

@@ -358,6 +358,55 @@ pub fn radio_next(video_id: &str, limit: usize) -> Result<Vec<Track>, Box<dyn st
     Ok(tracks)
 }
 
+pub fn personalized_home_feed(seed_ids: &[String], target_songs: usize) -> Vec<Song> {
+    let mut seeds = Vec::new();
+    let mut seen_seeds = HashSet::new();
+    for raw in seed_ids {
+        let id = raw.trim();
+        if valid_id(id) && seen_seeds.insert(id.to_owned()) {
+            seeds.push(id.to_owned());
+            if seeds.len() >= 3 {
+                break;
+            }
+        }
+    }
+    if seeds.is_empty() || target_songs == 0 {
+        return Vec::new();
+    }
+    let mut buckets: Vec<Vec<Track>> = Vec::new();
+    for seed in seeds {
+        if let Ok(tracks) = radio_next(&seed, 10)
+            && !tracks.is_empty()
+        {
+            buckets.push(tracks);
+        }
+    }
+    let mut out = Vec::new();
+    let mut seen = seen_seeds;
+    let max_len = buckets.iter().map(Vec::len).max().unwrap_or(0);
+    for idx in 0..max_len {
+        for bucket in &buckets {
+            if out.len() >= target_songs {
+                return out;
+            }
+            if let Some(track) = bucket.get(idx)
+                && valid_id(&track.id)
+                && seen.insert(track.id.clone())
+            {
+                out.push(external_song(
+                    &track.id,
+                    &track.title,
+                    &track.artist,
+                    track.duration,
+                    &track.thumbnail,
+                    SearchScope::Music,
+                ));
+            }
+        }
+    }
+    out
+}
+
 pub fn is_watch_link(query: &str) -> bool {
     link_id(query).is_some()
 }

@@ -890,6 +890,9 @@ fn library_content_eq(a: &CloudLibraryDoc, b: &CloudLibraryDoc) -> bool {
         && a.playlists == b.playlists
         && a.saved_albums == b.saved_albums
         && a.saved_artists == b.saved_artists
+        && a.home_picks == b.home_picks
+        && a.home_featured == b.home_featured
+        && a.home_updated_at == b.home_updated_at
 }
 
 fn history_content_eq(a: &CloudHistoryDoc, b: &CloudHistoryDoc) -> bool {

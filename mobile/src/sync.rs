@@ -16,6 +16,8 @@ pub const MAX_CLOUD_PLAYLIST_TRACKS: usize = 400;
 pub const MAX_CLOUD_COLLECTIONS: usize = 400;
 pub const MAX_CLOUD_RECENT: usize = 120;
 pub const MAX_CLOUD_SESSIONS: usize = 1200;
+pub const MAX_CLOUD_HOME_PICKS: usize = 40;
+pub const MAX_CLOUD_HOME_FEATURED: usize = 20;
 
 const MAX_PLAYLIST_TITLE_CHARS: usize = 120;
 const MAX_FIRESTORE_PAYLOAD_BYTES: usize = 380 * 1024;
@@ -37,6 +39,12 @@ pub struct CloudLibraryDoc {
     pub saved_albums: Vec<SavedCollection>,
     #[serde(alias = "saved_artists")]
     pub saved_artists: Vec<SavedCollection>,
+    #[serde(default, alias = "home_picks")]
+    pub home_picks: Vec<Track>,
+    #[serde(default, alias = "home_featured")]
+    pub home_featured: Vec<SavedCollection>,
+    #[serde(default, alias = "home_updated_at")]
+    pub home_updated_at: i64,
 }
 
 impl Default for CloudLibraryDoc {
@@ -48,6 +56,9 @@ impl Default for CloudLibraryDoc {
             playlists: Vec::new(),
             saved_albums: Vec::new(),
             saved_artists: Vec::new(),
+            home_picks: Vec::new(),
+            home_featured: Vec::new(),
+            home_updated_at: 0,
         }
     }
 }
@@ -230,6 +241,14 @@ fn cap_library_doc_bytes(doc: &mut CloudLibraryDoc) {
             doc.saved_artists.truncate(keep);
             continue;
         }
+        if !doc.home_picks.is_empty() {
+            doc.home_picks.truncate(doc.home_picks.len() / 2);
+            continue;
+        }
+        if !doc.home_featured.is_empty() {
+            doc.home_featured.truncate(doc.home_featured.len() / 2);
+            continue;
+        }
         if !doc.liked.is_empty() {
             doc.liked.truncate(doc.liked.len() / 2);
         } else {
@@ -301,6 +320,9 @@ pub fn snapshot_library(local: &OnDeviceLibrary, updated_at: i64) -> CloudLibrar
         playlists,
         saved_albums: dedup_collections(local.saved_albums.iter(), MAX_CLOUD_COLLECTIONS),
         saved_artists: dedup_collections(local.saved_artists.iter(), MAX_CLOUD_COLLECTIONS),
+        home_picks: dedup_tracks(local.home_picks.iter(), MAX_CLOUD_HOME_PICKS, true),
+        home_featured: dedup_collections(local.home_featured.iter(), MAX_CLOUD_HOME_FEATURED),
+        home_updated_at: local.home_updated_at,
     };
     cap_library_doc_bytes(&mut doc);
     doc
@@ -460,6 +482,31 @@ pub fn merge_library(
         local.saved_artists.iter().chain(remote.saved_artists.iter()),
         MAX_CLOUD_COLLECTIONS,
     );
+
+    // LWW on home_updated_at without letting an empty side wipe a non-empty Home feed.
+    let remote_wins_home = remote.home_updated_at >= local.home_updated_at;
+    let pick_tracks = |first: &[Track], second: &[Track], sanitize_first: bool, sanitize_second: bool| {
+        if !first.is_empty() {
+            dedup_tracks(first.iter(), MAX_CLOUD_HOME_PICKS, sanitize_first)
+        } else {
+            dedup_tracks(second.iter(), MAX_CLOUD_HOME_PICKS, sanitize_second)
+        }
+    };
+    let pick_cols = |first: &[SavedCollection], second: &[SavedCollection]| {
+        if !first.is_empty() {
+            dedup_collections(first.iter(), MAX_CLOUD_HOME_FEATURED)
+        } else {
+            dedup_collections(second.iter(), MAX_CLOUD_HOME_FEATURED)
+        }
+    };
+    if remote_wins_home {
+        local.home_picks = pick_tracks(&remote.home_picks, &local.home_picks, true, false);
+        local.home_featured = pick_cols(&remote.home_featured, &local.home_featured);
+    } else {
+        local.home_picks = pick_tracks(&local.home_picks, &remote.home_picks, false, true);
+        local.home_featured = pick_cols(&local.home_featured, &remote.home_featured);
+    }
+    local.home_updated_at = local.home_updated_at.max(remote.home_updated_at);
 
     snapshot_library(local, merged_updated_at)
 }
@@ -673,6 +720,7 @@ mod tests {
                 make_collection("alb_2", "Album 2"),
             ],
             saved_artists: vec![make_collection("art_2", "Artist 2")],
+            ..Default::default()
         };
         let remote_bytes = serde_json::to_vec(&remote).unwrap().len();
         assert!(
@@ -860,6 +908,7 @@ mod tests {
             }],
             saved_albums: vec![make_collection("cloud_alb", "Cloud Album")],
             saved_artists: vec![],
+            ..Default::default()
         };
         let cloud_hist = CloudHistoryDoc {
             schema_version: SCHEMA_VERSION,
@@ -953,5 +1002,59 @@ mod tests {
         assert!(
             serde_json::to_vec(&merged).unwrap().len() <= MAX_FIRESTORE_PAYLOAD_BYTES
         );
+    }
+
+    #[test]
+    fn merges_home_feed_lww_and_preserves_non_empty_side() {
+        // Empty mobile must never wipe PC's personalized home picks/featured.
+        let mut mobile = OnDeviceLibrary::default();
+        let pc_remote = CloudLibraryDoc {
+            schema_version: SCHEMA_VERSION,
+            updated_at: 1000,
+            home_picks: vec![make_track("UyBrEfSNaik", "Neu Nhu Ta Chang Con")],
+            home_featured: vec![make_collection("MPREb_60w4tGr3jy0", "Danh Doi")],
+            home_updated_at: 900,
+            ..Default::default()
+        };
+        let merged = merge_library(&mut mobile, 1200, &pc_remote);
+        assert_eq!(mobile.home_picks.len(), 1);
+        assert_eq!(mobile.home_picks[0].id, "UyBrEfSNaik");
+        assert_eq!(mobile.home_featured.len(), 1);
+        assert_eq!(mobile.home_featured[0].id, "MPREb_60w4tGr3jy0");
+        assert_eq!(mobile.home_updated_at, 900);
+        assert_eq!(merged.home_picks.len(), 1);
+
+        // Newer empty remote must not wipe existing local home either.
+        let empty_newer_remote = CloudLibraryDoc {
+            schema_version: SCHEMA_VERSION,
+            updated_at: 2000,
+            home_updated_at: 1999,
+            ..Default::default()
+        };
+        let merged2 = merge_library(&mut mobile, 1500, &empty_newer_remote);
+        assert_eq!(mobile.home_picks.len(), 1);
+        assert_eq!(mobile.home_featured.len(), 1);
+        assert_eq!(merged2.home_picks.len(), 1);
+
+        // Newer non-empty remote replaces older local home cleanly.
+        let newer_remote = CloudLibraryDoc {
+            schema_version: SCHEMA_VERSION,
+            updated_at: 3000,
+            home_picks: vec![make_track("nx6EPle_ZrE", "Glimpse of Us")],
+            home_featured: vec![make_collection("RDCLAK5uy_jpop", "J-Pop Hits 2026")],
+            home_updated_at: 2500,
+            ..Default::default()
+        };
+        let _ = merge_library(&mut mobile, 1500, &newer_remote);
+        assert_eq!(mobile.home_picks[0].id, "nx6EPle_ZrE");
+        assert_eq!(mobile.home_featured[0].id, "RDCLAK5uy_jpop");
+        assert_eq!(mobile.home_updated_at, 2500);
+
+        // Legacy JSON without home fields deserializes cleanly.
+        let legacy: CloudLibraryDoc =
+            serde_json::from_str(r#"{"schemaVersion":1,"updatedAt":5,"liked":[],"playlists":[],"savedAlbums":[],"savedArtists":[]}"#).unwrap();
+        assert!(legacy.home_picks.is_empty());
+        assert!(legacy.home_featured.is_empty());
+        assert_eq!(legacy.home_updated_at, 0);
     }
 }
