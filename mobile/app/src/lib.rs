@@ -224,6 +224,8 @@ struct State {
     mood_loading_id: String,
     taste_draft_genres: [bool; 9],
     taste_draft_explore: u8,
+    last_seen_status: String,
+    status_expires_at: Option<Instant>,
 }
 
 #[derive(Clone)]
@@ -3356,7 +3358,6 @@ fn play_from(
     match downloads.playback_source(&track.id, !state.settings.offline) {
         PlaybackSource::Downloaded(path) => {
             ui.set_engine_state(1);
-            ui.set_status("Đang mở bài hát…".into());
             state.streaming = false;
             state.loaded = controls
                 .send(Command::Load(
@@ -3382,7 +3383,6 @@ fn play_from(
                 && let Some(song) = desktop.song(track.clone())
             {
                 ui.set_engine_state(1);
-                ui.set_status("Đang mở bài hát…".into());
                 state.streaming = true;
                 state.loaded = controls
                     .send(Command::Load(
@@ -3400,7 +3400,6 @@ fn play_from(
                     && let Some(cached_file) = stream_proxy::cached_audio_file(&track.id)
                 {
                     ui.set_engine_state(1);
-                    ui.set_status("Đang phát từ bộ nhớ đệm…".into());
                     state.streaming = false;
                     state.loaded = controls
                         .send(Command::Load(
@@ -3417,7 +3416,6 @@ fn play_from(
                     && let Some(standby_url) = stream_proxy::take_standby_proxy_url(&track.id)
                 {
                     ui.set_engine_state(1);
-                    ui.set_status("Đang phát tức thì…".into());
                     state.streaming = true;
                     state.loaded = controls
                         .send(Command::Load(
@@ -3445,7 +3443,6 @@ fn play_from(
                         }
                     };
                     ui.set_engine_state(1);
-                    ui.set_status("Đang phát tức thì…".into());
                     state.streaming = true;
                     state.loaded = controls
                         .send(Command::Load(
@@ -3461,11 +3458,9 @@ fn play_from(
                 } else {
                     let _ = controls.send(Command::Stop(state.playback_generation));
                     ui.set_engine_state(1);
-                    ui.set_status(if force_refresh {
-                        "Đang khôi phục luồng phát…".into()
-                    } else {
-                        "Đang tải luồng phát…".into()
-                    });
+                    if force_refresh {
+                        ui.set_status("Đang khôi phục luồng phát…".into());
+                    }
                     state.streaming = true;
                     state.opening = true;
                     let generation = state.playback_generation;
@@ -3478,7 +3473,6 @@ fn play_from(
                 }
             } else if let Some(song) = state.song(&track.id) {
                 ui.set_engine_state(1);
-                ui.set_status("Đang mở bài hát…".into());
                 state.streaming = true;
                 state.loaded = controls
                     .send(Command::Load(
@@ -7185,6 +7179,33 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
 
         // Drain playback updates & remote notifications/MediaSession controls
         drain_playback_state(&ui, &mut state, &playback, &downloads, &controls, &bg_events);
+
+        // Auto-expire top micro-pill status notifications cleanly (1.6s normal / 3.2s error)
+        let cur_status = ui.get_status().to_string();
+        if cur_status != state.last_seen_status {
+            state.last_seen_status = cur_status.clone();
+            if cur_status.is_empty() {
+                state.status_expires_at = None;
+            } else {
+                let lower = cur_status.to_lowercase();
+                let is_err = lower.contains("không ")
+                    || lower.contains("lỗi")
+                    || lower.contains("mất kết nối")
+                    || lower.contains("offline")
+                    || lower.contains("chưa sẵn sàng");
+                state.status_expires_at = Some(
+                    Instant::now() + Duration::from_millis(if is_err { 3200 } else { 1600 }),
+                );
+            }
+        } else if !cur_status.is_empty()
+            && state
+                .status_expires_at
+                .is_some_and(|exp| Instant::now() >= exp)
+        {
+            state.last_seen_status.clear();
+            state.status_expires_at = None;
+            ui.set_status("".into());
+        }
 
         // Debounced auto-sync for dirty Sora Cloud data (2.5s)
         if state.sora_session.is_some()

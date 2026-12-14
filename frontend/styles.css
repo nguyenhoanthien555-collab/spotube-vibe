@@ -1719,30 +1719,37 @@ html[data-tone="light"] .lmp-action:hover { background: rgba(15, 23, 42, 0.07); 
 
 .toast-root {
   position: fixed;
-  right: 20px;
-  bottom: calc(var(--player-h) + 16px);
-  z-index: 60;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 95;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  align-items: center;
+  gap: 6px;
   pointer-events: none;
 }
 
 .toast {
-  background: rgba(22, 22, 27, 0.96);
+  background: rgba(16, 16, 20, 0.96);
+  backdrop-filter: blur(18px);
   border: 1px solid var(--border-strong);
   color: var(--text-primary);
-  padding: 10px 14px;
-  border-radius: 10px;
-  font-size: 12.5px;
+  padding: 5px 14px;
+  border-radius: 999px;
+  font-size: 11.5px;
   font-weight: 500;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
-  animation: toastIn 200ms var(--ease-snappy);
+  max-width: min(440px, 80vw);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+  animation: toastIn 180ms var(--ease-snappy);
 }
 
 @keyframes toastIn {
-  from { opacity: 0; transform: translateY(10px); }
-  to { opacity: 1; transform: translateY(0); }
+  from { opacity: 0; transform: translateY(-8px) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
 @media (max-width: 980px) {
@@ -3861,28 +3868,37 @@ html[data-tone="light"] .chip-btn.danger-subtle { color: #dc2626; }
 }
 .mood-card {
   position: relative;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border: 1px solid var(--border-hairline);
   border-radius: 16px;
-  padding: 14px 14px 15px;
+  padding: 13px 14px 14px 16px;
   text-align: left;
-  background:
-    radial-gradient(circle at 0% 0%, color-mix(in srgb, var(--mood-a) 26%, transparent) 0%, transparent 66%),
-    radial-gradient(circle at 100% 100%, color-mix(in srgb, var(--mood-b) 16%, transparent) 0%, transparent 68%),
-    rgba(255, 255, 255, 0.035);
+  background: rgba(255, 255, 255, 0.032);
   color: var(--text-primary);
   font-family: var(--font-ui);
   cursor: pointer;
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
   transition: transform 180ms var(--ease-snappy), border-color 180ms var(--ease-snappy), background 180ms var(--ease-snappy);
   backdrop-filter: blur(12px);
 }
+.mood-card::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 14px;
+  bottom: 14px;
+  width: 3px;
+  border-radius: 999px;
+  background: var(--mood-a, var(--accent));
+  opacity: 0.78;
+}
 .mood-card:hover {
   transform: translateY(-2px);
-  border-color: color-mix(in srgb, var(--mood-a) 55%, rgba(255, 255, 255, 0.16));
+  background: rgba(255, 255, 255, 0.065);
+  border-color: var(--border-strong);
 }
 .mood-card.loading {
   opacity: 0.65;
@@ -3892,17 +3908,17 @@ html[data-tone="light"] .chip-btn.danger-subtle { color: #dc2626; }
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 4px;
+  margin-bottom: 3px;
 }
 .mood-icon-wrap {
-  width: 34px;
-  height: 34px;
-  border-radius: 11px;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
   display: grid;
   place-items: center;
-  background: color-mix(in srgb, var(--mood-a) 20%, rgba(255, 255, 255, 0.06));
-  border: 1px solid color-mix(in srgb, var(--mood-a) 38%, transparent);
-  color: color-mix(in srgb, var(--mood-a) 78%, #ffffff);
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid var(--border-hairline);
+  color: var(--text-primary);
 }
 .mood-timer-chip {
   font-family: var(--font-mono);
@@ -3910,17 +3926,27 @@ html[data-tone="light"] .chip-btn.danger-subtle { color: #dc2626; }
   font-weight: 700;
   padding: 2px 7px;
   border-radius: 999px;
-  background: rgba(129, 140, 248, 0.22);
-  border: 1px solid rgba(129, 140, 248, 0.45);
-  color: #c7d2fe;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid var(--border-hairline);
+  color: var(--text-secondary);
 }
 .mood-card-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   font-size: 13.5px;
   font-weight: 700;
   line-height: 1.25;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.mood-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--mood-a, var(--accent));
+  flex-shrink: 0;
 }
 .mood-card-sub {
   font-size: 11.2px;
@@ -3967,9 +3993,9 @@ html[data-tone="light"] .chip-btn.danger-subtle { color: #dc2626; }
   color: var(--text-primary);
 }
 .taste-genre-pill.active {
-  background: rgba(56, 189, 248, 0.18);
-  border-color: rgba(56, 189, 248, 0.65);
-  color: #e0f2fe;
+  background: var(--text-primary);
+  border-color: var(--text-primary);
+  color: var(--bg-canvas);
 }
 .taste-slider-head {
   display: flex;
@@ -3978,7 +4004,7 @@ html[data-tone="light"] .chip-btn.danger-subtle { color: #dc2626; }
 }
 .taste-range {
   width: 100%;
-  accent-color: #38bdf8;
+  accent-color: var(--text-primary);
 }
 .taste-slider-ends {
   display: flex;
@@ -4010,9 +4036,9 @@ html[data-tone="light"] .chip-btn.danger-subtle { color: #dc2626; }
   height: 28px;
   padding: 0 10px;
   border-radius: 999px;
-  border: 1px solid rgba(34, 197, 94, 0.38);
-  background: rgba(34, 197, 94, 0.12);
-  color: #bbf7d0;
+  border: 1px solid var(--border-strong);
+  background: rgba(255, 255, 255, 0.055);
+  color: var(--text-primary);
   font-family: var(--font-mono);
   font-size: 11px;
   font-weight: 700;
@@ -4025,8 +4051,8 @@ html[data-tone="light"] .chip-btn.danger-subtle { color: #dc2626; }
   transition: all 150ms ease;
 }
 .jam-player-pill:hover {
-  background: rgba(34, 197, 94, 0.22);
-  color: #ffffff;
+  background: rgba(255, 255, 255, 0.11);
+  border-color: var(--text-secondary);
 }
 .jam-pulse-dot {
   width: 6px;
@@ -4038,109 +4064,129 @@ html[data-tone="light"] .chip-btn.danger-subtle { color: #dc2626; }
 .jam-pill-count {
   padding: 0 5px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--text-secondary);
   font-size: 10px;
 }
 
-/* Lobby */
+/* Unified Editorial 1-Hub Lobby */
 .jam-lobby-wrap {
-  max-width: 860px;
-  margin: 0 auto;
+  max-width: 540px;
+  margin: 18px auto 0;
   display: flex;
   flex-direction: column;
-  gap: 18px;
-}
-.jam-lobby-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
+  align-items: center;
   gap: 16px;
 }
-.jam-id-chip {
+.jam-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+}
+.jam-hero-icon {
+  width: 52px;
+  height: 52px;
+  border-radius: 16px;
+  display: grid;
+  place-items: center;
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+  margin-bottom: 2px;
+}
+.jam-hero-title {
+  font-size: 26px;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  color: var(--text-primary);
+}
+.jam-hero-sub {
+  font-size: 13px;
+  color: var(--text-secondary);
+  max-width: 420px;
+}
+.jam-id-pill {
+  margin-top: 4px;
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 7px 13px;
+  padding: 6px 13px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.055);
-  border: 1px solid var(--border-strong);
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid var(--border-hairline);
   font-size: 12.5px;
   font-weight: 600;
   color: var(--text-primary);
-  white-space: nowrap;
+  cursor: pointer;
+  transition: all 150ms ease;
+}
+.jam-id-pill:hover {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: var(--border-strong);
 }
 .jam-id-dot {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
-  background: #38bdf8;
+  background: var(--accent-ready);
 }
-.jam-no-login-banner {
+.jam-id-edit-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+.jam-hub-card {
+  width: 100%;
+  background: rgba(255, 255, 255, 0.032);
+  border: 1px solid var(--border-hairline);
+  border-radius: 20px;
+  padding: 18px;
   display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 11px 14px;
-  border-radius: 12px;
-  background: rgba(56, 189, 248, 0.08);
-  border: 1px solid rgba(56, 189, 248, 0.28);
-  font-size: 12.8px;
+  flex-direction: column;
+  gap: 14px;
+  backdrop-filter: blur(14px);
+}
+.jam-seg-bar {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 4px;
+  padding: 4px;
+  border-radius: 13px;
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid var(--border-hairline);
+}
+.jam-seg-btn {
+  height: 34px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
   color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: all 140ms var(--ease-snappy);
 }
-.jam-no-login-banner svg { color: #38bdf8; flex-shrink: 0; }
-.jam-no-login-banner code {
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  padding: 1px 5px;
-  border-radius: 5px;
-  background: rgba(255, 255, 255, 0.08);
+.jam-seg-btn.active {
+  background: var(--bg-surface-active);
   color: var(--text-primary);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
 }
-.jam-name-row {
+.jam-nick-drawer {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-width: 360px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border-hairline);
 }
-.jam-name-row label {
-  font-size: 12px;
+.jam-nick-drawer label {
+  font-size: 11.5px;
   font-weight: 600;
   color: var(--text-secondary);
-}
-.jam-lobby-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-}
-.jam-lobby-card {
-  background: rgba(255, 255, 255, 0.035);
-  border: 1px solid var(--border-hairline);
-  border-radius: 18px;
-  padding: 20px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-.jam-lobby-card h3 {
-  font-size: 17px;
-  font-weight: 700;
-}
-.jam-card-badge {
-  align-self: flex-start;
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  padding: 3px 9px;
-  border-radius: 999px;
-  background: rgba(245, 158, 11, 0.16);
-  border: 1px solid rgba(245, 158, 11, 0.4);
-  color: #fcd34d;
-}
-.jam-card-badge.join {
-  background: rgba(56, 189, 248, 0.16);
-  border-color: rgba(56, 189, 248, 0.4);
-  color: #7dd3fc;
 }
 .jam-chk-row {
   display: flex;
@@ -4152,7 +4198,7 @@ html[data-tone="light"] .chip-btn.danger-subtle { color: #dc2626; }
 }
 .jam-code-input {
   width: 100%;
-  height: 50px;
+  height: 52px;
   border-radius: 12px;
   border: 1px solid var(--border-strong);
   background: var(--bg-surface);
@@ -4160,18 +4206,26 @@ html[data-tone="light"] .chip-btn.danger-subtle { color: #dc2626; }
   font-family: var(--font-mono);
   font-size: 24px;
   font-weight: 700;
-  letter-spacing: 0.3em;
+  letter-spacing: 0.32em;
   text-align: center;
   outline: none;
   user-select: text;
 }
 .jam-code-input:focus {
-  border-color: #38bdf8;
+  border-color: var(--text-primary);
 }
 .jam-wide-btn {
   width: 100%;
-  margin-top: auto;
   justify-content: center;
+  height: 40px;
+}
+.jam-hints-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+  font-size: 11.5px;
+  color: var(--text-muted);
 }
 
 /* Active Room */
@@ -4198,22 +4252,23 @@ html[data-tone="light"] .chip-btn.danger-subtle { color: #dc2626; }
   display: inline-flex;
   align-items: center;
   gap: 9px;
-  padding: 8px 14px;
+  padding: 7px 13px;
   border-radius: 12px;
-  background: rgba(56, 189, 248, 0.12);
-  border: 1px solid rgba(56, 189, 248, 0.38);
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid var(--border-strong);
   color: var(--text-primary);
   cursor: pointer;
   transition: all 150ms ease;
 }
 .jam-code-chip:hover {
-  background: rgba(56, 189, 248, 0.22);
+  background: rgba(255, 255, 255, 0.11);
+  border-color: var(--text-secondary);
 }
 .jam-code-lbl {
   font-size: 9.5px;
   font-weight: 700;
   letter-spacing: 0.08em;
-  color: #7dd3fc;
+  color: var(--text-secondary);
 }
 .jam-code-val {
   font-family: var(--font-mono);
@@ -4615,7 +4670,7 @@ html[data-tone="light"] .chip-btn.danger-subtle { color: #dc2626; }
   border-color: var(--border-strong);
   color: var(--text-primary);
 }
-.jam-role-item.new { color: #7dd3fc; }
+.jam-role-item.new { color: var(--text-primary); }
 .jam-role-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
 .jam-role-iname { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .jam-swatch-grid {
@@ -4731,21 +4786,29 @@ html[data-tone="light"] .chip-btn.danger-subtle { color: #dc2626; }
 
 /* Light-tone contrast overrides for Mood Flow & Sora Jam */
 html[data-tone="light"] .mood-card,
-html[data-tone="light"] .jam-lobby-card,
+html[data-tone="light"] .jam-hub-card,
 html[data-tone="light"] .jam-deck-card,
 html[data-tone="light"] .jam-panel,
 html[data-tone="light"] .jam-search-results {
-  background-color: rgba(255, 255, 255, 0.82);
+  background-color: rgba(255, 255, 255, 0.85);
   border-color: rgba(15, 23, 42, 0.12);
 }
+html[data-tone="light"] .jam-seg-bar {
+  background: rgba(15, 23, 42, 0.06);
+}
+html[data-tone="light"] .jam-seg-btn.active {
+  background: #ffffff;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+}
 html[data-tone="light"] .jam-player-pill {
-  color: #166534;
-  background: rgba(34, 197, 94, 0.16);
-  border-color: rgba(34, 197, 94, 0.45);
+  color: #0f172a;
+  background: rgba(15, 23, 42, 0.06);
+  border-color: rgba(15, 23, 42, 0.16);
 }
 html[data-tone="light"] .taste-genre-pill.active {
-  color: #0369a1;
-  background: rgba(56, 189, 248, 0.18);
+  color: #ffffff;
+  background: #0f172a;
+  border-color: #0f172a;
 }
 
 @media (max-width: 1120px) {

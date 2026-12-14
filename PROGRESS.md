@@ -1,5 +1,13 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Đổi mới toàn diện UI/UX Hub (PC + Mobile), Icon Jam riêng & Dynamic Micro-Pill (`2026-12-15 01:13 (+07:00)`)
+
+- **Đồng bộ bảng màu Sora PC (`frontend/styles.css`, `frontend/features.js`)**: Gỡ nền gradient cầu vồng/xanh neon trên Mood Flow, Taste Picker, Sora Jam Lobby & Room; đồng nhất hoàn toàn theo palette Obsidian/Velvet gốc của app (`var(--bg-canvas)`, `var(--bg-surface)`, viền `var(--border-hairline)`/`--border-strong`), thẻ Mood Flow đồng bộ `3px` viền nhấn trái + chấm màu tinh tế giống bản Mobile.
+- **Sora Jam Hub 1 khung gọn & thoáng (`mobile/app/ui/jam.slint`, `frontend/features.js`)**: Gỡ bố cục 3 hộp cồng kềnh; thay bằng hero tối giản (`Nghe chung cùng bạn bè`, chip `User-0000X · Đổi tên` bấm để mở ô biệt danh tại chỗ) + 1 card trung tâm chia 2 tab **`Vào bằng mã` | `Tạo phòng mới`**; làm gọn Active Room (bỏ hộp đen lồng bên trong, bỏ badge ping trùng lặp, gộp chip Role + người + chỉnh lệch lời, dãy reaction trong suốt và xem trước badge màu sống trong trình sửa Role Discord).
+- **Icon Sora Jam riêng (`mobile/app/ui/icons/jam.svg`, `frontend/index.html`, `mobile/app/ui/sora.slint`)**: Thay toàn bộ biểu tượng vô cực (`radio.svg`) trên Sora Jam bằng icon **Tai nghe + Sóng âm** đồng bộ PC & Mobile.
+- **Thông báo vi hạt không cản trở (`mobile/app/ui/sora.slint`, `mobile/app/src/lib.rs`, `frontend/styles.css`, `frontend/app.js`)**: Dời thanh toast đáy màn hình thành **micro-pill nhỏ phía trên cùng** (`top: 8px` trên PC / `safe-area-insets.top + 8px` trên Mobile, `pointer-events: none`), tắt spam `"Đang mở/tải bài hát…"` dư thừa và thêm bộ đếm tự ẩn `status_expires_at` (`1.6s` thường / `3.2s` lỗi).
+- **Kiểm chứng thực tế**: `tests/test_sora_jam_and_mood.py` **9/9 OK**, `sora-mobile-core` **43/43 OK (0 warnings)**, `cargo apk2 build --target x86_64-linux-android` **0 Rust warnings/errors**; kiểm chứng trực tiếp bằng ảnh chụp trên PC (`v16_pc_01`..`05`, 0 lỗi console/overflow) và `Yuna_API35` (`v16_mob_01`..`05b`, tạo/rời phòng live `NVSDRX` trên `sora-vibe-cloud`, chứng minh micro-pill tự biến mất sau `1.6s`, **0 lỗi logcat**). Giữ nguyên version dev chưa đẩy `Spotube_released`.
+
 ### Triển khai Track 1 (Tối ưu sâu) + Track 2 (Sora Jam không cần đăng nhập & Role kiểu Discord) + Track 3 (Sora Mood Flow) (`2026-12-15 00:44 (+07:00)`)
 
 - **Phiên bản (GIỮ NGUYÊN theo `AGENTS.md`, chưa nâng version / chưa push `E:\Spotube_released`)**: Sora PC `v1.8.1`, Sora Mobile `v0.5.0` (`versionCode = 7`). Toàn bộ thay đổi nằm trên nhánh dev `nguyenhoanthien555-collab/Spotube` chờ duyệt phát hành (`PC v1.9.0` / `Mobile v0.6.0`).

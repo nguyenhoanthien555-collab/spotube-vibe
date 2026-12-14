@@ -990,16 +990,16 @@ export component SoraWindow inherits Window {
                     height: 34px;
                     border-radius: 17px;
                     border-width: 1px;
-                    border-color: root.jam-in-room ? #22c55e88 : Theme.current.border;
-                    background: jam-hdr-tap.pressed ? Theme.current.active : root.jam-in-room ? #22c55e1e : Theme.current.surface;
+                    border-color: root.jam-in-room ? Theme.current.strong : Theme.current.border;
+                    background: jam-hdr-tap.pressed ? Theme.current.active : Theme.current.surface;
                     HorizontalLayout {
-                        spacing: 4px;
+                        spacing: 5px;
                         alignment: center;
-                        padding-left: 7px;
-                        padding-right: 7px;
+                        padding-left: 8px;
+                        padding-right: 8px;
                         Image {
-                            source: @image-url("icons/radio.svg");
-                            colorize: root.jam-in-room ? #22c55e : Theme.current.text;
+                            source: @image-url("icons/jam.svg");
+                            colorize: Theme.current.text;
                             width: 16px;
                             height: 16px;
                             y: (parent.height - self.height) / 2;
@@ -1009,7 +1009,7 @@ export component SoraWindow inherits Window {
                             height: 6px;
                             y: (parent.height - self.height) / 2;
                             border-radius: 3px;
-                            background: #22c55e;
+                            background: Theme.current.ready;
                         }
                         if root.jam-in-room: Text {
                             text: root.jam-member-count > 0 ? root.jam-member-count : 1;
@@ -3718,27 +3718,41 @@ export component SoraWindow inherits Window {
         }
     }
 
-    // Toast Status Banner
+    // Non-blocking Top-Center Dynamic Micro-Pill Notification (auto-clears in 1.6s)
     if root.status != "" && !root.keyboard-open: Rectangle {
-        x: shell.padding-left;
-        width: root.width - shell.padding-left - shell.padding-right;
-        y: root.page == 5 || root.page == 14
-            ? max(root.safe-area-insets.top + 52px, root.height - root.safe-area-insets.bottom - 20px - self.height)
-            : max(root.safe-area-insets.top + 52px, root.height - root.safe-area-insets.bottom - (root.playing-title != "" ? 132px : 68px) - self.height);
-        height: banner-text.preferred-height + 20px;
-        border-radius: 14px;
+        property <length> pill-w: min(root.width - 112px, toast-row.preferred-width + 24px);
+        x: (root.width - self.pill-w) / 2;
+        y: root.safe-area-insets.top + 8px;
+        width: self.pill-w;
+        height: 30px;
+        border-radius: 15px;
         border-width: 1px;
         border-color: Theme.current.strong;
-        background: Theme.current.canvas;
-        drop-shadow-blur: 18px;
-        drop-shadow-color: #000000aa;
-        banner-text := Text {
-            x: 12px; y: 10px;
-            width: parent.width - 24px;
-            text: root.status;
-            color: Theme.current.text;
-            font-size: 12px;
-            wrap: word-wrap;
+        background: Theme.current.light ? #ffffffef : #10131eec;
+        drop-shadow-blur: 14px;
+        drop-shadow-color: #00000077;
+
+        toast-row := HorizontalLayout {
+            padding-left: 11px;
+            padding-right: 12px;
+            spacing: 7px;
+            alignment: center;
+            Rectangle {
+                width: 6px;
+                height: 6px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 3px;
+                background: Theme.current.accent;
+            }
+            Text {
+                text: root.status;
+                color: Theme.current.text;
+                font-size: 11.5px;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
         }
     }
 }

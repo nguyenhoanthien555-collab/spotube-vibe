@@ -18,15 +18,17 @@ const esc = (s) =>
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
 
-function toast(msg, ms = 2800) {
+function toast(msg, ms = 1800) {
   const root = $("#toast-root");
+  if (!root) return;
+  while (root.firstChild) root.firstChild.remove();
   const el = document.createElement("div");
   el.className = "toast";
   el.textContent = msg;
   root.appendChild(el);
   setTimeout(() => {
     el.style.opacity = "0";
-    el.style.transform = "translateY(6px)";
+    el.style.transform = "translateY(-6px)";
     el.style.transition = "all 180ms ease";
     setTimeout(() => el.remove(), 200);
   }, ms);

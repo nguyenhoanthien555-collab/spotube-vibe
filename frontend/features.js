@@ -1417,7 +1417,7 @@
               <span class="mood-icon-wrap">${MOOD_ICONS[m.id] || MOOD_ICONS.daily_mix}</span>
               ${m.autoSleepMinutes ? `<span class="mood-timer-chip">${Number(m.autoSleepMinutes)}p</span>` : ""}
             </div>
-            <div class="mood-card-label">${esc(m.label)}</div>
+            <div class="mood-card-label"><span class="mood-dot"></span><span>${esc(m.label)}</span></div>
             <div class="mood-card-sub">${esc(m.subtitle)}</div>
           </button>`).join("")}
       </div>
@@ -1577,6 +1577,9 @@
     searchBusy: false,
     searchQuery: "",
     searchTimer: null,
+    lobbyTab: "join",
+    showNickEdit: false,
+    customNickname: "",
     lastSyncedTrackId: "",
     roleEditorId: null,
   };
@@ -1922,55 +1925,79 @@
     const stage = $("#main-stage");
     if (!stage) return;
     if (!jamState.inRoom || !jamState.room) {
-      const identityLabel = jamState.status.displayName || jamState.status.guestName || "Tự cấp User-0000X khi vào phòng";
+      const identityLabel = jamState.status.displayName || jamState.status.guestName || "User-0000X (tự cấp)";
+      const isJoin = jamState.lobbyTab !== "create";
+      const curTrack = appState.queue[appState.currentIndex];
       stage.innerHTML = `
         <div class="jam-lobby-wrap">
-          <div class="jam-lobby-head">
-            <div>
-              <h1 class="view-title">Sora Jam</h1>
-              <p class="view-subtitle">Nghe nhạc chung đồng bộ thời gian thực giữa Sora PC &amp; Mobile</p>
+          <div class="jam-hero">
+            <div class="jam-hero-icon">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 14v-3a9 9 0 0 1 18 0v3"/><path d="M21 15a2 2 0 0 1-2 2h-1a1.5 1.5 0 0 1-1.5-1.5v-3A1.5 1.5 0 0 1 18 11h1a2 2 0 0 1 2 2z"/><path d="M3 15a2 2 0 0 0 2 2h1a1.5 1.5 0 0 0 1.5-1.5v-3A1.5 1.5 0 0 0 6 11H5a2 2 0 0 0-2 2z"/><path d="M9.5 14v-2"/><path d="M12 15v-4"/><path d="M14.5 14v-2"/></svg>
             </div>
-            <div class="jam-id-chip">
+            <h1 class="jam-hero-title">Sora Jam</h1>
+            <p class="jam-hero-sub">Nghe nhạc đồng bộ thời gian thực cùng bạn bè — không cần đăng nhập</p>
+            <button type="button" class="jam-id-pill" id="btn-jam-toggle-nick" title="Bấm để đặt biệt danh">
               <span class="jam-id-dot"></span>
-              <span>${esc(identityLabel)}</span>
+              <span>${esc(jamState.customNickname || identityLabel)}</span>
+              <span class="jam-id-edit-hint">Đổi tên</span>
+            </button>
+          </div>
+
+          <div class="jam-hub-card">
+            ${jamState.showNickEdit ? `
+              <div class="jam-nick-drawer">
+                <label for="jam-custom-name">Biệt danh trong phòng (để trống dùng ${esc(identityLabel)})</label>
+                <input id="jam-custom-name" class="modal-input" maxlength="60" placeholder="Ví dụ: An, Linh, DJ Đêm..." value="${esc(jamState.customNickname || "")}" />
+              </div>` : ""}
+
+            <div class="jam-seg-bar">
+              <button type="button" class="jam-seg-btn ${isJoin ? "active" : ""}" data-jam-tab="join">Vào bằng mã</button>
+              <button type="button" class="jam-seg-btn ${!isJoin ? "active" : ""}" data-jam-tab="create">Tạo phòng mới</button>
             </div>
-          </div>
-          <div class="jam-no-login-banner">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-            <span><strong>Không cần đăng nhập:</strong> Nếu chưa đăng nhập Sora Cloud, hệ thống tự động cấp mã khách tuần tự (<code>User-00000</code>, <code>User-00001</code>, ...) và giữ nguyên sau khi khởi động lại.</span>
-          </div>
-          <div class="jam-name-row">
-            <label for="jam-custom-name">Tên hiển thị trong phòng (tùy chọn)</label>
-            <input id="jam-custom-name" class="modal-input" maxlength="60" placeholder="Để trống để dùng ${esc(jamState.status.displayName || jamState.status.guestName || "User-0000X")}" value="" />
-          </div>
-          <div class="jam-lobby-grid">
-            <div class="jam-lobby-card">
-              <div class="jam-card-badge">Chủ phòng</div>
-              <h3>Tạo phòng nghe chung</h3>
-              <p class="setting-desc">Khởi tạo mã phòng 6 ký tự dễ chia sẻ, quản lý quyền thành viên bằng Role kiểu Discord.</p>
-              <div class="modal-field">
-                <label for="jam-room-name">Tên phòng</label>
-                <input id="jam-room-name" class="modal-input" maxlength="60" value="Phòng nghe Sora" placeholder="Ví dụ: Chill đêm cuối tuần..." />
-              </div>
-              <label class="jam-chk-row">
-                <input type="checkbox" id="jam-share-current" ${appState.queue[appState.currentIndex] ? "checked" : "disabled"} />
-                <span>Chia sẻ ngay bài đang phát${appState.queue[appState.currentIndex] ? `: ${esc(appState.queue[appState.currentIndex].title)}` : " (chưa có)"}</span>
-              </label>
-              <button class="primary-btn jam-wide-btn" id="btn-jam-create">Tạo phòng Jam</button>
-            </div>
-            <div class="jam-lobby-card">
-              <div class="jam-card-badge join">Khách / Thành viên</div>
-              <h3>Tham gia phòng bằng mã</h3>
-              <p class="setting-desc">Nhập mã 6 ký tự bạn bè gửi (chữ in hoa &amp; số, không gồm 0, O, 1, I).</p>
+
+            ${isJoin ? `
               <div class="modal-field">
                 <label for="jam-join-code">Mã phòng (6 ký tự)</label>
                 <input id="jam-join-code" class="jam-code-input" maxlength="6" placeholder="ABCDEF" autocomplete="off" spellcheck="false" />
               </div>
-              <button class="secondary-btn jam-wide-btn" id="btn-jam-join">Tham gia ngay</button>
-            </div>
+              <button class="primary-btn jam-wide-btn" id="btn-jam-join">Vào phòng ngay</button>
+            ` : `
+              <div class="modal-field">
+                <label for="jam-room-name">Tên phòng nghe chung</label>
+                <input id="jam-room-name" class="modal-input" maxlength="60" value="Phòng nghe Sora" placeholder="Ví dụ: Chill đêm cuối tuần..." />
+              </div>
+              <label class="jam-chk-row">
+                <input type="checkbox" id="jam-share-current" ${curTrack ? "checked" : "disabled"} />
+                <span>Chia sẻ bài đang phát${curTrack ? `: ${esc(curTrack.title)}` : " (chưa có)"}</span>
+              </label>
+              <button class="primary-btn jam-wide-btn" id="btn-jam-create">Tạo phòng mới</button>
+            `}
+          </div>
+
+          <div class="jam-hints-row">
+            <span>Đồng bộ &lt; 300ms</span>
+            <span>•</span>
+            <span>Role kiểu Discord</span>
+            <span>•</span>
+            <span>Không cần tài khoản</span>
           </div>
         </div>
       `;
+
+      $("#btn-jam-toggle-nick")?.addEventListener("click", () => {
+        jamState.showNickEdit = !jamState.showNickEdit;
+        renderJamView();
+        if (jamState.showNickEdit) $("#jam-custom-name")?.focus();
+      });
+      $("#jam-custom-name")?.addEventListener("input", (e) => {
+        jamState.customNickname = e.target.value;
+      });
+      stage.querySelectorAll("[data-jam-tab]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          jamState.lobbyTab = btn.dataset.jamTab === "create" ? "create" : "join";
+          renderJamView();
+        });
+      });
 
       const codeInput = $("#jam-join-code");
       codeInput?.addEventListener("input", () => {
@@ -1980,7 +2007,7 @@
       const doCreate = async () => {
         const btn = $("#btn-jam-create");
         const roomName = $("#jam-room-name")?.value.trim() || "Phòng nghe Sora";
-        const displayName = $("#jam-custom-name")?.value.trim() || null;
+        const displayName = (jamState.customNickname || $("#jam-custom-name")?.value || "").trim() || null;
         const shareCur = !!$("#jam-share-current")?.checked;
         const cur = shareCur ? appState.queue[appState.currentIndex] : null;
         btn.disabled = true;
@@ -1999,11 +2026,11 @@
           });
           applyJamSnapshot(data, true);
           startJamPolling();
-          toast(`Đã tạo phòng ${data.room.roomCode}!`);
+          toast(`Đã tạo phòng ${data.room.roomCode}`);
         } catch (err) {
           toast("Không tạo được phòng Sora Jam");
           btn.disabled = false;
-          btn.textContent = "Tạo phòng Jam";
+          btn.textContent = "Tạo phòng mới";
         }
       };
 
@@ -2014,7 +2041,7 @@
           return;
         }
         const btn = $("#btn-jam-join");
-        const displayName = $("#jam-custom-name")?.value.trim() || null;
+        const displayName = (jamState.customNickname || $("#jam-custom-name")?.value || "").trim() || null;
         btn.disabled = true;
         btn.textContent = "Đang vào phòng...";
         try {
@@ -2025,11 +2052,11 @@
           });
           applyJamSnapshot(data, true);
           startJamPolling();
-          toast(`Đã vào phòng ${data.room.roomCode}!`);
+          toast(`Đã vào phòng ${data.room.roomCode}`);
         } catch {
           toast("Không tìm thấy phòng hoặc mã phòng không hợp lệ");
           btn.disabled = false;
-          btn.textContent = "Tham gia ngay";
+          btn.textContent = "Vào phòng ngay";
         }
       };
 
@@ -2215,6 +2242,8 @@
       jamState.room = null;
       jamState.members = [];
       jamState.me = null;
+      const rxLayer = $("#jam-reaction-layer");
+      if (rxLayer) rxLayer.innerHTML = "";
       updateJamIndicators();
       renderJamView();
       toast("Đã rời phòng Sora Jam");

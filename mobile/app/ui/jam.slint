@@ -190,12 +190,16 @@ export component JamPage inherits Rectangle {
 
     // 0 = Hàng đợi, 1 = Thành viên, 2 = Role
     private property <int> active-tab: 0;
+    // Lobby mode: 0 = Vào bằng mã, 1 = Tạo phòng mới
+    private property <int> lobby-mode: 0;
+    private property <bool> show-nickname-edit: false;
 
     // Discord-style Role editor state
     private property <bool> role-editor-open: false;
     private property <string> editing-role-id: "";
     private property <string> role-name-input: "";
     private property <string> role-color-input: "#38BDF8";
+    private property <color> role-color-preview: #38bdf8;
     private property <bool> role-perm-play: false;
     private property <bool> role-perm-add: true;
     private property <bool> role-perm-edit: false;
@@ -272,145 +276,192 @@ export component JamPage inherits Rectangle {
                 }
             }
 
-            // ===================== LOBBY STATE =====================
+            // ===================== NEW COMPACT 1-HUB LOBBY =====================
             if !root.in-room: VerticalLayout {
-                spacing: 12px;
+                spacing: 16px;
+                padding-top: 8px;
+                alignment: start;
 
-                JamCard {
+                // Frameless Editorial Hero
+                VerticalLayout {
+                    spacing: 8px;
+                    alignment: center;
+
                     HorizontalLayout {
-                        spacing: 10px;
+                        alignment: center;
                         Rectangle {
-                            width: 42px;
-                            height: 42px;
-                            border-radius: 14px;
-                            background: #22c55e24;
+                            width: 54px;
+                            height: 54px;
+                            border-radius: 18px;
                             border-width: 1px;
-                            border-color: #22c55e55;
+                            border-color: Theme.current.strong;
+                            background: Theme.current.surface;
                             Image {
-                                source: @image-url("icons/radio.svg");
-                                colorize: #22c55e;
-                                width: 20px;
-                                height: 20px;
-                                x: 11px;
-                                y: 11px;
-                            }
-                        }
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            alignment: center;
-                            spacing: 2px;
-                            Text {
-                                text: "Nghe chung thời gian thực";
-                                color: Theme.current.text;
-                                font-size: 16px;
-                                font-weight: 800;
-                                overflow: elide;
-                            }
-                            Text {
-                                text: "Không cần đăng nhập — dùng mã phòng để nghe chung ngay";
-                                color: Theme.current.secondary;
-                                font-size: 12px;
-                                wrap: word-wrap;
+                                source: @image-url("icons/jam.svg");
+                                colorize: Theme.current.text;
+                                width: 24px;
+                                height: 24px;
+                                x: 15px;
+                                y: 15px;
                             }
                         }
                     }
 
-                    Rectangle {
-                        border-radius: 12px;
-                        border-width: 1px;
-                        border-color: Theme.current.border;
-                        background: Theme.current.canvas;
-                        HorizontalLayout {
-                            padding-left: 12px;
-                            padding-right: 12px;
-                            padding-top: 9px;
-                            padding-bottom: 9px;
-                            spacing: 8px;
-                            Rectangle {
-                                width: 8px;
-                                height: 8px;
-                                y: 5px;
-                                border-radius: 4px;
-                                background: #22c55e;
+                    Text {
+                        text: "Nghe chung cùng bạn bè";
+                        color: Theme.current.text;
+                        font-size: 20px;
+                        font-weight: 800;
+                        horizontal-alignment: center;
+                    }
+                    Text {
+                        text: "Không cần đăng nhập · dùng mã phòng 6 ký tự";
+                        color: Theme.current.secondary;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+
+                    // Compact clickable identity pill (expands inline nickname input)
+                    HorizontalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 30px;
+                            preferred-width: id-pill-row.preferred-width + 22px;
+                            border-radius: 15px;
+                            border-width: 1px;
+                            border-color: root.show-nickname-edit ? Theme.current.strong : Theme.current.border;
+                            background: id-tap.pressed ? Theme.current.active : Theme.current.surface;
+                            id-pill-row := HorizontalLayout {
+                                padding-left: 11px;
+                                padding-right: 11px;
+                                spacing: 7px;
+                                alignment: center;
+                                Rectangle {
+                                    width: 6px;
+                                    height: 6px;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 3px;
+                                    background: Theme.current.ready;
+                                }
+                                Text {
+                                    text: root.nickname-input != ""
+                                        ? root.nickname-input
+                                        : (root.identity-label != "" ? root.identity-label : "User-0000X (tự cấp)");
+                                    color: Theme.current.text;
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    text: root.show-nickname-edit ? "Ẩn" : "Đổi tên";
+                                    color: Theme.current.secondary;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
                             }
-                            Text {
-                                text: "Danh tính: " + (root.identity-label != "" ? root.identity-label : "Khách (tự cấp User-0000X)");
-                                color: Theme.current.text;
-                                font-size: 12.5px;
-                                font-weight: 700;
-                                horizontal-stretch: 1;
-                                overflow: elide;
+                            id-tap := TouchArea {
+                                clicked => { root.show-nickname-edit = !root.show-nickname-edit; }
                             }
                         }
                     }
+                }
 
-                    VerticalLayout {
+                // ONE Unified Velvet Glass Action Hub Card
+                JamCard {
+                    if root.show-nickname-edit: VerticalLayout {
                         spacing: 5px;
                         Text {
-                            text: "Biệt danh (tùy chọn)";
+                            text: "Biệt danh hiển thị trong phòng";
                             color: Theme.current.secondary;
-                            font-size: 11.5px;
+                            font-size: 11px;
                             font-weight: 650;
                         }
                         LineEdit {
                             text <=> root.nickname-input;
-                            placeholder-text: "Để trống để dùng tên mặc định";
+                            placeholder-text: "Để trống để dùng tên tự cấp";
                             enabled: !root.busy && !root.offline;
                         }
                     }
+
+                    // 2-Segment Mode Switcher: Vào bằng mã | Tạo phòng mới
+                    Rectangle {
+                        height: 40px;
+                        border-radius: 13px;
+                        border-width: 1px;
+                        border-color: Theme.current.border;
+                        background: Theme.current.canvas;
+                        HorizontalLayout {
+                            padding: 3px;
+                            spacing: 4px;
+                            JamSegTab { label: "Vào bằng mã"; active: root.lobby-mode == 0; selected => { root.lobby-mode = 0; } }
+                            JamSegTab { label: "Tạo phòng mới"; active: root.lobby-mode == 1; selected => { root.lobby-mode = 1; } }
+                        }
+                    }
+
+                    if root.lobby-mode == 0: VerticalLayout {
+                        spacing: 10px;
+                        Text {
+                            text: "Nhập mã phòng 6 ký tự từ bạn bè";
+                            color: Theme.current.secondary;
+                            font-size: 12px;
+                        }
+                        LineEdit {
+                            text <=> root.room-code-input;
+                            placeholder-text: "VD: K7M9P2";
+                            enabled: !root.busy && !root.offline;
+                            accepted(v) => {
+                                dismiss-kb.focus();
+                                root.join-room(v, root.nickname-input);
+                            }
+                        }
+                        Chip {
+                            label: root.busy ? "Đang vào phòng…" : "Vào phòng ngay";
+                            accent-style: true;
+                            height: 42px;
+                            enabled: !root.busy && !root.offline && root.room-code-input != "";
+                            selected => {
+                                dismiss-kb.focus();
+                                root.join-room(root.room-code-input, root.nickname-input);
+                            }
+                        }
+                    }
+
+                    if root.lobby-mode == 1: VerticalLayout {
+                        spacing: 10px;
+                        Text {
+                            text: "Tên phòng nghe chung (tùy chọn)";
+                            color: Theme.current.secondary;
+                            font-size: 12px;
+                        }
+                        LineEdit {
+                            text <=> root.room-name-input;
+                            placeholder-text: "VD: Nhạc đêm chill";
+                            enabled: !root.busy && !root.offline;
+                        }
+                        Chip {
+                            label: root.busy ? "Đang tạo phòng…" : "Tạo phòng mới";
+                            accent-style: true;
+                            height: 42px;
+                            has-icon: true;
+                            icon: @image-url("icons/plus.svg");
+                            enabled: !root.busy && !root.offline;
+                            selected => {
+                                dismiss-kb.focus();
+                                root.create-room(root.room-name-input, root.nickname-input);
+                            }
+                        }
+                    }
                 }
 
-                JamCard {
-                    Text {
-                        text: "Vào phòng bằng mã";
-                        color: Theme.current.text;
-                        font-size: 15px;
-                        font-weight: 750;
-                    }
-                    LineEdit {
-                        text <=> root.room-code-input;
-                        placeholder-text: "Mã phòng 6 ký tự (VD: K7M9P2)";
-                        enabled: !root.busy && !root.offline;
-                        accepted(v) => {
-                            dismiss-kb.focus();
-                            root.join-room(v, root.nickname-input);
-                        }
-                    }
-                    Chip {
-                        label: root.busy ? "Đang kết nối…" : "Vào phòng";
-                        accent-style: true;
-                        height: 40px;
-                        enabled: !root.busy && !root.offline && root.room-code-input != "";
-                        selected => {
-                            dismiss-kb.focus();
-                            root.join-room(root.room-code-input, root.nickname-input);
-                        }
-                    }
-                }
-
-                JamCard {
-                    Text {
-                        text: "Hoặc mở phòng mới";
-                        color: Theme.current.text;
-                        font-size: 15px;
-                        font-weight: 750;
-                    }
-                    LineEdit {
-                        text <=> root.room-name-input;
-                        placeholder-text: "Tên phòng (VD: Nhạc đêm chill)";
-                        enabled: !root.busy && !root.offline;
-                    }
-                    Chip {
-                        label: root.busy ? "Đang tạo phòng…" : "Tạo phòng mới";
-                        height: 40px;
-                        has-icon: true;
-                        icon: @image-url("icons/plus.svg");
-                        enabled: !root.busy && !root.offline;
-                        selected => {
-                            dismiss-kb.focus();
-                            root.create-room(root.room-name-input, root.nickname-input);
-                        }
-                    }
+                // Editorial feature hint footer
+                Text {
+                    text: "Đồng bộ < 300ms · Role kiểu Discord · Thả cảm xúc trực tiếp";
+                    color: Theme.current.muted;
+                    font-size: 11px;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
                 }
             }
 
@@ -419,55 +470,54 @@ export component JamPage inherits Rectangle {
                 spacing: 10px;
                 alignment: start;
 
-                // Room code hero card
+                // Clean Cohesive Hero Card (no dark nested rectangle, no duplicate ping badge)
                 JamCard {
                     HorizontalLayout {
                         spacing: 10px;
                         alignment: start;
-                        Rectangle {
+                        VerticalLayout {
                             horizontal-stretch: 1;
-                            height: 60px;
-                            border-radius: 12px;
-                            border-width: 1px;
-                            border-color: Theme.current.strong;
-                            background: Theme.current.canvas;
-                            VerticalLayout {
-                                padding-left: 12px;
-                                padding-right: 12px;
-                                spacing: 2px;
-                                alignment: center;
+                            spacing: 3px;
+                            Text {
+                                text: root.room-name != "" ? root.room-name : "Phòng nghe chung";
+                                color: Theme.current.secondary;
+                                font-size: 11.5px;
+                                font-weight: 650;
+                                overflow: elide;
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
                                 Text {
-                                    text: root.room-name != "" ? root.room-name : "Phòng nghe chung";
-                                    color: Theme.current.secondary;
-                                    font-size: 11px;
-                                    font-weight: 650;
-                                    overflow: elide;
+                                    text: root.room-code;
+                                    color: Theme.current.text;
+                                    font-size: 24px;
+                                    font-weight: 800;
+                                    letter-spacing: 2.5px;
+                                    vertical-alignment: center;
                                 }
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    alignment: space-between;
-                                    Text {
-                                        text: root.room-code;
-                                        color: Theme.current.text;
-                                        font-size: 21px;
-                                        font-weight: 800;
-                                        letter-spacing: 2.2px;
-                                        vertical-alignment: center;
-                                    }
-                                    Text {
-                                        text: "Chạm để chép";
+                                Rectangle {
+                                    height: 24px;
+                                    y: 4px;
+                                    preferred-width: copy-txt.preferred-width + 14px;
+                                    border-radius: 12px;
+                                    border-width: 1px;
+                                    border-color: Theme.current.border;
+                                    background: copy-tap.pressed ? Theme.current.active : Theme.current.hover;
+                                    copy-txt := Text {
+                                        text: "Sao chép";
                                         color: Theme.current.accent;
                                         font-size: 10.5px;
-                                        font-weight: 650;
+                                        font-weight: 700;
+                                        horizontal-alignment: center;
                                         vertical-alignment: center;
                                     }
+                                    copy-tap := TouchArea { clicked => { root.copy-room-code(); } }
                                 }
                             }
-                            TouchArea { clicked => { root.copy-room-code(); } }
                         }
                         VerticalLayout {
                             alignment: center;
-                            spacing: 4px;
                             Chip {
                                 label: "Rời phòng";
                                 height: 34px;
@@ -477,117 +527,116 @@ export component JamPage inherits Rectangle {
                         }
                     }
 
-                    // Role badge + member count + latency indicator
+                    // Role badge + member count + inline Lyric Offset Stepper
                     HorizontalLayout {
                         spacing: 6px;
-                        alignment: start;
-                        Rectangle {
-                            height: 22px;
-                            preferred-width: my-role-txt.preferred-width + 16px;
-                            border-radius: 11px;
-                            border-width: 1px;
-                            border-color: root.self-role-color;
-                            background: Theme.current.canvas;
-                            my-role-txt := Text {
-                                text: root.self-role-name;
-                                color: root.self-role-color;
-                                font-size: 10.5px;
-                                font-weight: 750;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
+                        alignment: space-between;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+                            Rectangle {
+                                height: 22px;
+                                y: 3px;
+                                preferred-width: my-role-txt.preferred-width + 14px;
+                                border-radius: 11px;
+                                border-width: 1px;
+                                border-color: root.self-role-color;
+                                background: transparent;
+                                my-role-txt := Text {
+                                    text: root.self-role-name;
+                                    color: root.self-role-color;
+                                    font-size: 10.5px;
+                                    font-weight: 750;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            Rectangle {
+                                height: 22px;
+                                y: 3px;
+                                preferred-width: mem-txt.preferred-width + 14px;
+                                border-radius: 11px;
+                                background: Theme.current.hover;
+                                border-width: 1px;
+                                border-color: Theme.current.border;
+                                mem-txt := Text {
+                                    text: root.member-count + " người";
+                                    color: Theme.current.secondary;
+                                    font-size: 10.5px;
+                                    font-weight: 650;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
                             }
                         }
-                        Rectangle {
-                            height: 22px;
-                            preferred-width: mem-txt.preferred-width + 14px;
-                            border-radius: 11px;
-                            background: Theme.current.canvas;
-                            border-width: 1px;
-                            border-color: Theme.current.border;
-                            mem-txt := Text {
-                                text: root.member-count + " người";
-                                color: Theme.current.secondary;
-                                font-size: 10.5px;
-                                font-weight: 650;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
+
+                        HorizontalLayout {
+                            spacing: 4px;
+                            alignment: end;
+                            Rectangle {
+                                height: 28px;
+                                width: 32px;
+                                border-radius: 9px;
+                                border-width: 1px;
+                                border-color: Theme.current.border;
+                                background: om-tap.pressed ? Theme.current.active : Theme.current.hover;
+                                opacity: root.can-control-playback && !root.busy ? 1.0 : 0.45;
+                                Text { text: "−"; color: Theme.current.text; font-size: 14px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                                om-tap := TouchArea {
+                                    enabled: root.can-control-playback && !root.busy;
+                                    clicked => { root.adjust-room-lyric-offset(-200); }
+                                }
                             }
-                        }
-                        if root.sync-label != "": Rectangle {
-                            height: 22px;
-                            preferred-width: lat-txt.preferred-width + 14px;
-                            border-radius: 11px;
-                            background: root.latency-ms > 0 && root.latency-ms <= 300 ? #22c55e24 : #f59e0b22;
-                            lat-txt := Text {
-                                text: root.sync-label;
-                                color: root.latency-ms > 0 && root.latency-ms <= 300 ? #22c55e : #f59e0b;
-                                font-size: 10.5px;
-                                font-weight: 750;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
+                            Rectangle {
+                                height: 28px;
+                                width: 52px;
+                                border-radius: 9px;
+                                border-width: 1px;
+                                border-color: Theme.current.border;
+                                background: Theme.current.canvas;
+                                Text {
+                                    text: root.lyric-offset-label;
+                                    color: Theme.current.text;
+                                    font-size: 11px;
+                                    font-weight: 750;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            Rectangle {
+                                height: 28px;
+                                width: 32px;
+                                border-radius: 9px;
+                                border-width: 1px;
+                                border-color: Theme.current.border;
+                                background: op-tap.pressed ? Theme.current.active : Theme.current.hover;
+                                opacity: root.can-control-playback && !root.busy ? 1.0 : 0.45;
+                                Text { text: "+"; color: Theme.current.text; font-size: 14px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                                op-tap := TouchArea {
+                                    enabled: root.can-control-playback && !root.busy;
+                                    clicked => { root.adjust-room-lyric-offset(200); }
+                                }
                             }
                         }
                     }
 
-                    // Compact Reaction Quick-Bar
+                    // Slim translucent Reaction Quick-Bar (no heavy black blocks)
                     HorizontalLayout {
                         spacing: 6px;
                         for emoji in ["🔥", "❤️", "✨", "😭", "🎧"]: Rectangle {
-                            height: 36px;
+                            height: 34px;
                             horizontal-stretch: 1;
-                            border-radius: 12px;
+                            border-radius: 17px;
                             border-width: 1px;
                             border-color: Theme.current.border;
-                            background: rx-tap.pressed ? Theme.current.active : Theme.current.canvas;
+                            background: rx-tap.pressed ? Theme.current.active : Theme.current.hover;
                             Text {
                                 text: emoji;
-                                font-size: 17px;
+                                font-size: 16px;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
                             }
                             rx-tap := TouchArea { clicked => { root.send-reaction(emoji); } }
-                        }
-                    }
-
-                    // Lyric Offset Stepper (-0.2s / +0.2s)
-                    HorizontalLayout {
-                        spacing: 6px;
-                        alignment: space-between;
-                        Text {
-                            text: "Lệch lời phòng";
-                            color: Theme.current.secondary;
-                            font-size: 12px;
-                            font-weight: 650;
-                            vertical-alignment: center;
-                            horizontal-stretch: 1;
-                        }
-                        Chip {
-                            label: "-0.2s";
-                            height: 30px;
-                            enabled: root.can-control-playback && !root.busy;
-                            selected => { root.adjust-room-lyric-offset(-200); }
-                        }
-                        Rectangle {
-                            width: 58px;
-                            height: 30px;
-                            border-radius: 10px;
-                            border-width: 1px;
-                            border-color: Theme.current.border;
-                            background: Theme.current.canvas;
-                            Text {
-                                text: root.lyric-offset-label;
-                                color: Theme.current.text;
-                                font-size: 11.5px;
-                                font-weight: 750;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-                        }
-                        Chip {
-                            label: "+0.2s";
-                            height: 30px;
-                            enabled: root.can-control-playback && !root.busy;
-                            selected => { root.adjust-room-lyric-offset(200); }
                         }
                     }
                 }
@@ -867,6 +916,7 @@ export component JamPage inherits Rectangle {
                                     root.editing-role-id = "";
                                     root.role-name-input = "";
                                     root.role-color-input = "#38BDF8";
+                                    root.role-color-preview = #38bdf8;
                                     root.role-perm-play = false;
                                     root.role-perm-add = true;
                                     root.role-perm-edit = false;
@@ -940,6 +990,7 @@ export component JamPage inherits Rectangle {
                                             root.editing-role-id = role.id;
                                             root.role-name-input = role.name;
                                             root.role-color-input = role.color-hex;
+                                            root.role-color-preview = role.role-color;
                                             root.role-perm-play = role.can-control-playback;
                                             root.role-perm-add = role.can-add-queue;
                                             root.role-perm-edit = role.can-edit-queue;
@@ -977,11 +1028,32 @@ export component JamPage inherits Rectangle {
                             enabled: !root.busy;
                         }
 
-                        Text {
-                            text: "Màu hiển thị";
-                            color: Theme.current.secondary;
-                            font-size: 11.5px;
-                            font-weight: 650;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: space-between;
+                            Text {
+                                text: "Màu hiển thị";
+                                color: Theme.current.secondary;
+                                font-size: 11.5px;
+                                font-weight: 650;
+                                vertical-alignment: center;
+                            }
+                            Rectangle {
+                                height: 22px;
+                                preferred-width: prev-role-lbl.preferred-width + 16px;
+                                border-radius: 11px;
+                                border-width: 1px;
+                                border-color: root.role-color-preview;
+                                background: transparent;
+                                prev-role-lbl := Text {
+                                    text: root.role-name-input != "" ? root.role-name-input : "Xem trước";
+                                    color: root.role-color-preview;
+                                    font-size: 10.5px;
+                                    font-weight: 750;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
                         }
 
                         // 12 Discord color swatches in 2x6 circular grid
@@ -1008,7 +1080,10 @@ export component JamPage inherits Rectangle {
                                         y: 9px;
                                     }
                                     TouchArea {
-                                        clicked => { root.role-color-input = root.palette-hex[swatch.sw-idx]; }
+                                        clicked => {
+                                            root.role-color-input = root.palette-hex[swatch.sw-idx];
+                                            root.role-color-preview = root.palette-colors[swatch.sw-idx];
+                                        }
                                     }
                                 }
                             }
