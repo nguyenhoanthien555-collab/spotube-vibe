@@ -85,8 +85,19 @@ impl JamConfig {
         )
     }
 
+    fn firestore_batch_get_url(&self) -> String {
+        format!("{}:batchGet", self.firestore_base_url())
+    }
+
     fn firestore_commit_url(&self) -> String {
         format!("{}:commit", self.firestore_base_url())
+    }
+
+    fn doc_full_name(&self, doc_subpath: &str) -> String {
+        format!(
+            "projects/{}/databases/(default)/documents/{doc_subpath}",
+            self.project_id.trim()
+        )
     }
 
     fn counter_doc_name(&self) -> String {
@@ -388,8 +399,60 @@ fn list_members(cfg: &JamConfig, id_token: &str, room_code: &str) -> Result<Vec<
     Ok(members)
 }
 
-/// Calibrates `clock` using 2 lightweight HTTP `Date` probes against Firestore (RTT/2).
-pub fn calibrate_clock(clock: &mut ClockSync) -> Result<(), String> {
+/// Fetches a Firestore document via `:batchGet` along with microsecond `readTime` and client RTT bounds.
+pub fn batch_get_doc(
+    cfg: &JamConfig,
+    id_token: &str,
+    doc_subpath: &str,
+) -> Result<(Option<Value>, Option<String>, i64, i64), String> {
+    let url = cfg.firestore_batch_get_url();
+    let full_name = cfg.doc_full_name(doc_subpath);
+    let send_ms = local_now_ms();
+    let resp = agent()
+        .post(&url)
+        .header("Authorization", &format!("Bearer {id_token}"))
+        .send_json(&json!({ "documents": [full_name] }))
+        .map_err(|e| format!("Không tải được dữ liệu Sora Jam: {e}"))?;
+    let recv_ms = local_now_ms();
+    let reply = read_reply(resp)?;
+    if !(200..300).contains(&reply.status) {
+        return Err(parse_firebase_error(reply.status, &reply.body));
+    }
+    let items: Vec<Value> = serde_json::from_str(&reply.body)
+        .map_err(|e| format!("Dữ liệu batchGet Sora Jam không hợp lệ: {e}"))?;
+    let first = items.into_iter().next().unwrap_or(Value::Null);
+    let read_time = first["readTime"].as_str().map(str::to_owned);
+    let found = first.get("found").filter(|v| v.is_object()).cloned();
+    Ok((found, read_time, send_ms, recv_ms))
+}
+
+/// Calibrates `clock` using 4 warm `:batchGet` microsecond `readTime` probes against Firestore (lowest RTT wins),
+/// falling back to coarse HTTP `Date` headers only if `:batchGet` is unavailable.
+pub fn calibrate_clock(cfg: &JamConfig, id_token: &str, clock: &mut ClockSync) -> Result<(), String> {
+    let mut best_precise: Option<(u64, i64, i64, String)> = None;
+    if !id_token.trim().is_empty() {
+        for _ in 0..4 {
+            if let Ok((_, Some(read_time), send_ms, recv_ms)) =
+                batch_get_doc(cfg, id_token, COUNTER_DOC_SUBPATH)
+            {
+                let rtt = (recv_ms - send_ms).max(0) as u64;
+                if best_precise
+                    .as_ref()
+                    .is_none_or(|(best_rtt, ..)| rtt < *best_rtt)
+                {
+                    best_precise = Some((rtt, send_ms, recv_ms, read_time));
+                }
+            }
+        }
+    }
+    if let Some((_, send_ms, recv_ms, read_time)) = best_precise {
+        let mut fresh = ClockSync::default();
+        if fresh.update_from_rfc3339(send_ms, recv_ms, &read_time) {
+            *clock = fresh;
+            return Ok(());
+        }
+    }
+
     let mut best: Option<(u64, i64, i64, String)> = None;
     for _ in 0..2 {
         let send_ms = local_now_ms();
@@ -588,7 +651,7 @@ pub fn create_room(
     clock: &mut ClockSync,
 ) -> Result<JamRoom, String> {
     if clock.needs_resync(local_now_ms()) {
-        let _ = calibrate_clock(clock);
+        let _ = calibrate_clock(cfg, &identity.id_token, clock);
     }
     let now_server = clock.server_now_ms(local_now_ms()).max(0);
     let clean_name = clamp_room_name(room_name);
@@ -662,13 +725,10 @@ pub fn join_room(
     clock: &mut ClockSync,
 ) -> Result<JamRoom, String> {
     let room_code = validate_room_code(raw_room_code)?;
-    let send_ms = local_now_ms();
-    let (room_doc_opt, date_hdr) = get_doc(&room_doc_url(cfg, &room_code), &identity.id_token)?;
-    let recv_ms = local_now_ms();
-    if let Some(date) = date_hdr
-        && clock.needs_resync(recv_ms)
-    {
-        clock.update_from_server_date(send_ms, recv_ms, &date);
+    let (room_doc_opt, read_time, send_ms, recv_ms) =
+        batch_get_doc(cfg, &identity.id_token, &format!("jam_rooms/{room_code}"))?;
+    if let Some(rt) = read_time {
+        clock.update_from_rfc3339(send_ms, recv_ms, &rt);
     }
     let Some(room_doc) = room_doc_opt else {
         return Err("Không tìm thấy phòng Jam với mã này.".into());
@@ -722,26 +782,36 @@ pub fn leave_room(
     delete_ignore_404(&url, &identity.id_token)
 }
 
+pub fn fetch_room_state_fast(
+    cfg: &JamConfig,
+    id_token: &str,
+    raw_room_code: &str,
+    clock: &mut ClockSync,
+    cached_members: Option<&[JamMember]>,
+) -> Result<JamRoom, String> {
+    let room_code = validate_room_code(raw_room_code)?;
+    let (room_doc_opt, read_time, send_ms, recv_ms) =
+        batch_get_doc(cfg, id_token, &format!("jam_rooms/{room_code}"))?;
+    if let Some(rt) = read_time {
+        clock.update_from_rfc3339(send_ms, recv_ms, &rt);
+    }
+    let Some(room_doc) = room_doc_opt else {
+        return Err("Phòng Jam đã đóng hoặc không tồn tại.".into());
+    };
+    let members = match cached_members {
+        Some(cached) if !cached.is_empty() => cached.to_vec(),
+        _ => list_members(cfg, id_token, &room_code)?,
+    };
+    decode_room_doc(&room_doc, members)
+}
+
 pub fn fetch_room_state(
     cfg: &JamConfig,
     id_token: &str,
     raw_room_code: &str,
     clock: &mut ClockSync,
 ) -> Result<JamRoom, String> {
-    let room_code = validate_room_code(raw_room_code)?;
-    let send_ms = local_now_ms();
-    let (room_doc_opt, date_hdr) = get_doc(&room_doc_url(cfg, &room_code), id_token)?;
-    let recv_ms = local_now_ms();
-    if let Some(date) = date_hdr
-        && clock.needs_resync(recv_ms)
-    {
-        clock.update_from_server_date(send_ms, recv_ms, &date);
-    }
-    let Some(room_doc) = room_doc_opt else {
-        return Err("Phòng Jam đã đóng hoặc không tồn tại.".into());
-    };
-    let members = list_members(cfg, id_token, &room_code)?;
-    decode_room_doc(&room_doc, members)
+    fetch_room_state_fast(cfg, id_token, raw_room_code, clock, None)
 }
 
 pub fn heartbeat_member(

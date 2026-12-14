@@ -13,6 +13,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -430,6 +431,11 @@ def delete_role_in_state(state: dict[str, Any], role_id: str) -> None:
 
 
 # --- Clock sync & 3-tier drift pure helpers ---
+DRIFT_IGNORE_MS = 40
+DRIFT_NUDGE_MAX_MS = 900
+DRIFT_SEEK_LEAD_MS = 100
+
+
 def parse_http_date_ms(date_header: str | None) -> int | None:
     if not date_header:
         return None
@@ -442,11 +448,66 @@ def parse_http_date_ms(date_header: str | None) -> int | None:
         return None
 
 
+def parse_iso_timestamp_ms(ts: str | None) -> int | None:
+    raw = str(ts or "").strip()
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        return int(round(dt.timestamp() * 1000))
+    except Exception:
+        return None
+
+
 @dataclass
 class ClockSync:
     offset_ms: int = 0
     rtt_ms: int = 0
     last_sync_ms: int = 0
+    precise: bool = False
+
+    def update_from_server_ms(
+        self,
+        client_send_ms: int,
+        client_recv_ms: int,
+        server_ms: int | None,
+        *,
+        precise: bool = True,
+    ) -> bool:
+        if server_ms is None:
+            return False
+        if not precise and self.precise:
+            # Never overwrite a microsecond readTime clock with 1-second HTTP Date truncation
+            return False
+        rtt = max(0, int(client_recv_ms) - int(client_send_ms))
+        est_local_mid = int(client_send_ms) + rtt // 2
+        sample_offset = int(server_ms - est_local_mid)
+        if precise:
+            if (
+                not self.precise
+                or self.last_sync_ms <= 0
+                or self.needs_refresh(client_recv_ms)
+                or rtt <= self.rtt_ms + 25
+            ):
+                if (
+                    self.precise
+                    and self.last_sync_ms > 0
+                    and not self.needs_refresh(client_recv_ms)
+                    and abs(sample_offset - self.offset_ms) <= 150
+                ):
+                    self.offset_ms = int(round(self.offset_ms * 0.65 + sample_offset * 0.35))
+                    self.rtt_ms = int(round(min(self.rtt_ms, rtt) * 0.5 + rtt * 0.5))
+                else:
+                    self.offset_ms = sample_offset
+                    self.rtt_ms = rtt
+                self.last_sync_ms = int(client_recv_ms)
+                self.precise = True
+            return True
+        self.offset_ms = sample_offset
+        self.rtt_ms = rtt
+        self.last_sync_ms = int(client_recv_ms)
+        self.precise = False
+        return True
 
     def update_from_server_date(
         self,
@@ -455,14 +516,7 @@ class ClockSync:
         date_header: str | None,
     ) -> bool:
         server_ms = parse_http_date_ms(date_header)
-        if server_ms is None:
-            return False
-        rtt = max(0, int(client_recv_ms) - int(client_send_ms))
-        est_local_mid = int(client_send_ms) + rtt // 2
-        self.offset_ms = int(server_ms - est_local_mid)
-        self.rtt_ms = rtt
-        self.last_sync_ms = int(client_recv_ms)
-        return True
+        return self.update_from_server_ms(client_send_ms, client_recv_ms, server_ms, precise=False)
 
     def server_now_ms(self, local_now_ms: int | None = None) -> int:
         base = int(local_now_ms if local_now_ms is not None else _now_ms())
@@ -491,20 +545,22 @@ def compute_target_ms(playback: dict[str, Any], local_now_ms: int, clock_offset_
 def compute_drift_action(target_ms: int, actual_ms: int) -> dict[str, Any]:
     d = int(target_ms) - int(actual_ms)
     ad = abs(d)
-    if ad <= 300:
+    if ad <= DRIFT_IGNORE_MS:
         return {"action": "none", "driftMs": d, "rate": 1.0, "seekMs": None}
-    if ad <= 1500:
+    if ad <= DRIFT_NUDGE_MAX_MS:
+        delta = min(0.06, max(0.015, ad / 1800.0))
+        rate = round(1.0 + delta if d > 0 else 1.0 - delta, 3)
         return {
             "action": "nudge",
             "driftMs": d,
-            "rate": 1.04 if d > 0 else 0.96,
+            "rate": rate,
             "seekMs": None,
         }
     return {
         "action": "seek",
         "driftMs": d,
         "rate": 1.0,
-        "seekMs": max(0, int(target_ms) + 180),
+        "seekMs": max(0, int(target_ms) + DRIFT_SEEK_LEAD_MS),
     }
 
 
@@ -637,7 +693,16 @@ class SoraJamService:
         self._clock = ClockSync()
         self._active_room_code: str = ""
         self._last_heartbeat_ms: int = 0
+        self._cached_members: list[dict[str, Any]] = []
+        self._cached_members_at_ms: int = 0
+        self._cached_members_room: str = ""
         self._load_guest()
+
+    def _invalidate_members_cache(self) -> None:
+        with self._lock:
+            self._cached_members = []
+            self._cached_members_at_ms = 0
+            self._cached_members_room = ""
 
     def _load_guest(self) -> None:
         if not self.guest_path.exists():
@@ -812,40 +877,83 @@ class SoraJamService:
             "platform": "pc",
         }
 
-    # --- Clock Calibration (HTTP Date + RTT/2) ---
+    # --- Clock Calibration (Firestore :batchGet microsecond readTime + RTT/2) ---
     def _record_date_header(self, send_ms: int, recv_ms: int, resp: requests.Response) -> None:
         date_hdr = resp.headers.get("Date") or resp.headers.get("date")
         if date_hdr:
             with self._lock:
-                self._clock.update_from_server_date(send_ms, recv_ms, date_hdr)
+                if not self._clock.precise:
+                    self._clock.update_from_server_date(send_ms, recv_ms, date_hdr)
 
-    def calibrate_clock(self, id_token: str | None = None, samples: int = 2) -> dict[str, int]:
+    def _fs_batch_get_doc(
+        self, path: str, id_token: str
+    ) -> tuple[dict[str, Any] | None, int | None, int, int]:
+        url = f"{self.firestore_base}:batchGet"
+        full_name = f"projects/{self.project_id}/databases/(default)/documents/{path}"
+        send_ms = _now_ms()
+        resp = self._http.post(
+            url,
+            headers={"Authorization": f"Bearer {id_token}"},
+            json={"documents": [full_name]},
+            timeout=(8, 12),
+        )
+        recv_ms = _now_ms()
+        if not (200 <= resp.status_code < 300):
+            raise RuntimeError(_translate_firebase_error(resp.status_code, resp.text))
+        items = resp.json() if resp.text else []
+        first = items[0] if isinstance(items, list) and items and isinstance(items[0], dict) else {}
+        read_ms = parse_iso_timestamp_ms(first.get("readTime"))
+        found = first.get("found")
+        doc = found if isinstance(found, dict) else None
+        return doc, read_ms, send_ms, recv_ms
+
+    def calibrate_clock(self, id_token: str | None = None, samples: int = 4) -> dict[str, int]:
         best_rtt: int | None = None
         best_offset = self._clock.offset_ms
         best_ts = self._clock.last_sync_ms
-        headers = {"Authorization": f"Bearer {id_token}"} if id_token else {}
-        probe_url = f"{self.firestore_base}/jam_meta/guest_counter"
-        for _ in range(max(1, samples)):
-            send_ms = _now_ms()
-            try:
-                resp = self._http.get(probe_url, headers=headers, timeout=(5, 8))
-                recv_ms = _now_ms()
-                date_hdr = resp.headers.get("Date") or resp.headers.get("date")
-                srv_ms = parse_http_date_ms(date_hdr)
-                if srv_ms is not None:
-                    rtt = max(0, recv_ms - send_ms)
-                    offset = int(srv_ms - (send_ms + rtt // 2))
-                    if best_rtt is None or rtt < best_rtt:
-                        best_rtt = rtt
-                        best_offset = offset
-                        best_ts = recv_ms
-            except Exception:
-                continue
+        best_precise = False
+
+        if id_token:
+            for _ in range(max(3, samples)):
+                try:
+                    _, read_ms, send_ms, recv_ms = self._fs_batch_get_doc("jam_meta/guest_counter", id_token)
+                    if read_ms is not None:
+                        rtt = max(0, recv_ms - send_ms)
+                        offset = int(read_ms - (send_ms + rtt // 2))
+                        if best_rtt is None or rtt < best_rtt:
+                            best_rtt = rtt
+                            best_offset = offset
+                            best_ts = recv_ms
+                            best_precise = True
+                except Exception:
+                    continue
+
+        if best_rtt is None:
+            headers = {"Authorization": f"Bearer {id_token}"} if id_token else {}
+            probe_url = f"{self.firestore_base}/jam_meta/guest_counter"
+            for _ in range(max(1, samples)):
+                send_ms = _now_ms()
+                try:
+                    resp = self._http.get(probe_url, headers=headers, timeout=(5, 8))
+                    recv_ms = _now_ms()
+                    date_hdr = resp.headers.get("Date") or resp.headers.get("date")
+                    srv_ms = parse_http_date_ms(date_hdr)
+                    if srv_ms is not None:
+                        rtt = max(0, recv_ms - send_ms)
+                        offset = int(srv_ms - (send_ms + rtt // 2))
+                        if best_rtt is None or rtt < best_rtt:
+                            best_rtt = rtt
+                            best_offset = offset
+                            best_ts = recv_ms
+                except Exception:
+                    continue
+
         if best_rtt is not None:
             with self._lock:
                 self._clock.offset_ms = best_offset
                 self._clock.rtt_ms = best_rtt
                 self._clock.last_sync_ms = best_ts
+                self._clock.precise = best_precise
         with self._lock:
             return {
                 "clockOffsetMs": self._clock.offset_ms,
@@ -1097,6 +1205,10 @@ class SoraJamService:
                 update_time=room.get("_updateTime") or "",
             )
             if 200 <= status_code < 300:
+                with self._lock:
+                    self._cached_members = list(members)
+                    self._cached_members_at_ms = _now_ms()
+                    self._cached_members_room = room_code
                 return self._build_snapshot(room, members, ident)
             if status_code in (409, 412) and attempt < max_retries - 1:
                 time.sleep(0.08 * (attempt + 1))
@@ -1115,7 +1227,7 @@ class SoraJamService:
         is_playing: bool = False,
     ) -> dict[str, Any]:
         ident = self._ensure_identity(display_name)
-        self.calibrate_clock(ident["idToken"], samples=2)
+        self.calibrate_clock(ident["idToken"], samples=4)
         srv_now = self._server_now_ms()
         clean_name = sanitize_room_name(name)
         state = default_jam_state(srv_now)
@@ -1179,14 +1291,18 @@ class SoraJamService:
         with self._lock:
             self._active_room_code = room_code
             self._last_heartbeat_ms = _now_ms()
-        return self._build_snapshot(room_obj, [decode_member_doc({"fields": m_fields})], ident)
+            host_member = decode_member_doc({"fields": m_fields})
+            self._cached_members = [host_member]
+            self._cached_members_at_ms = _now_ms()
+            self._cached_members_room = room_code
+        return self._build_snapshot(room_obj, [host_member], ident)
 
     def join_room(self, room_code: str, *, display_name: str | None = None) -> dict[str, Any]:
         code = normalize_room_code(room_code)
         if not is_valid_room_code(code):
             raise ValueError("Mã phòng phải gồm 6 ký tự hợp lệ (không chứa 0, O, 1, I).")
         ident = self._ensure_identity(display_name)
-        self.calibrate_clock(ident["idToken"], samples=2)
+        self.calibrate_clock(ident["idToken"], samples=4)
         raw_room = self._fs_get(f"jam_rooms/{code}", ident["idToken"])
         if not raw_room:
             raise LookupError(f"Không tìm thấy phòng {code}.")
@@ -1237,6 +1353,9 @@ class SoraJamService:
         with self._lock:
             self._active_room_code = code
             self._last_heartbeat_ms = _now_ms()
+            self._cached_members = list(members)
+            self._cached_members_at_ms = _now_ms()
+            self._cached_members_room = code
         return self._build_snapshot(room, members, ident)
 
     def leave_room(self, *, delete_room: bool = False) -> dict[str, Any]:
@@ -1244,6 +1363,7 @@ class SoraJamService:
             code = self._active_room_code
             self._active_room_code = ""
             self._last_heartbeat_ms = 0
+        self._invalidate_members_cache()
         if code and is_valid_room_code(code):
             try:
                 ident = self._ensure_identity()
@@ -1268,18 +1388,23 @@ class SoraJamService:
         with self._lock:
             should_sync_clock = self._clock.needs_refresh()
         if should_sync_clock:
-            self.calibrate_clock(ident["idToken"], samples=1)
+            self.calibrate_clock(ident["idToken"], samples=3)
 
-        raw_room = self._fs_get(f"jam_rooms/{code}", ident["idToken"])
+        raw_room, read_ms, send_ms, recv_ms = self._fs_batch_get_doc(f"jam_rooms/{code}", ident["idToken"])
+        if read_ms is not None:
+            with self._lock:
+                self._clock.update_from_server_ms(send_ms, recv_ms, read_ms, precise=True)
         if not raw_room:
             with self._lock:
                 self._active_room_code = ""
+            self._invalidate_members_cache()
             return {"inRoom": False, "kicked": False, "closed": True, "room": None, "members": [], "me": None, "status": self.status()}
 
         room = decode_room_doc(raw_room)
         if ident["uid"] in (room["state"].get("kickedUids") or []):
             with self._lock:
                 self._active_room_code = ""
+            self._invalidate_members_cache()
             try:
                 self._fs_delete(f"jam_rooms/{code}/members/{ident['uid']}", ident["idToken"])
             except Exception:
@@ -1289,8 +1414,22 @@ class SoraJamService:
         now_local = _now_ms()
         with self._lock:
             do_hb = (now_local - self._last_heartbeat_ms) >= HEARTBEAT_INTERVAL_MS
-        raw_members = self._fs_list(f"jam_rooms/{code}/members", ident["idToken"])
-        members = [decode_member_doc(d) for d in raw_members]
+            need_members = (
+                not self._cached_members
+                or self._cached_members_room != code
+                or do_hb
+                or (now_local - self._cached_members_at_ms) >= 5_000
+            )
+            members = list(self._cached_members) if not need_members else []
+
+        if need_members:
+            raw_members = self._fs_list(f"jam_rooms/{code}/members", ident["idToken"])
+            members = [decode_member_doc(d) for d in raw_members]
+            with self._lock:
+                self._cached_members = list(members)
+                self._cached_members_at_ms = _now_ms()
+                self._cached_members_room = code
+
         me_doc = next((m for m in members if m["uid"] == ident["uid"]), None)
         if do_hb and me_doc is not None:
             srv_now = self._server_now_ms()
@@ -1312,6 +1451,7 @@ class SoraJamService:
                 me_doc["lastSeenMs"] = srv_now
                 with self._lock:
                     self._last_heartbeat_ms = now_local
+                    self._cached_members = list(members)
         return self._build_snapshot(room, members, ident)
 
     # --- Playback, Queue, Roles & Reactions ---
@@ -1328,15 +1468,18 @@ class SoraJamService:
         act = str(action or "").strip().lower()
         if act not in ("play", "pause", "seek", "set_track", "set_offset", "set_rate", "next", "sync"):
             raise ValueError(f"Hành động playback không hợp lệ: {act}")
+        captured_local_ms = _now_ms()
 
         def _apply(room: dict[str, Any], members: list[dict[str, Any]], me: dict[str, Any], st: dict[str, Any]) -> None:
             if not member_has_permission(st, room["hostUid"], me["uid"], me["roleId"], "canControlPlayback"):
                 raise PermissionError("Role của bạn chưa có quyền điều khiển phát nhạc.")
             pb = dict(st.get("playback") or default_playback())
-            srv_now = self._server_now_ms()
+            now_local = _now_ms()
+            write_lag_ms = max(0, now_local - captured_local_ms)
             with self._lock:
                 cur_offset = self._clock.offset_ms
-            live_pos = compute_target_ms(pb, _now_ms(), cur_offset)
+            srv_now = int(now_local + cur_offset)
+            live_pos = compute_target_ms(pb, now_local, cur_offset)
 
             if act == "play":
                 if track is not None:
@@ -1344,23 +1487,29 @@ class SoraJamService:
                     if clean is not None:
                         pb["track"] = clean
                 pb["isPlaying"] = True
-                pb["anchorPositionMs"] = max(0, int(position_ms if position_ms is not None else live_pos))
+                pb["anchorPositionMs"] = max(
+                    0,
+                    int(position_ms) + write_lag_ms if position_ms is not None else live_pos,
+                )
                 pb["anchorServerMs"] = srv_now
             elif act == "pause":
                 pb["isPlaying"] = False
                 pb["anchorPositionMs"] = max(0, int(position_ms if position_ms is not None else live_pos))
                 pb["anchorServerMs"] = srv_now
             elif act == "seek":
-                pb["anchorPositionMs"] = max(0, int(position_ms or 0))
+                base_seek = max(0, int(position_ms or 0))
+                pb["anchorPositionMs"] = base_seek + write_lag_ms if pb.get("isPlaying") else base_seek
                 pb["anchorServerMs"] = srv_now
             elif act == "set_track":
                 clean = sanitize_jam_track(track)
                 if clean is None:
                     raise ValueError("Bài hát không hợp lệ (không hỗ trợ file cục bộ trong Sora Jam).")
                 pb["track"] = clean
-                pb["anchorPositionMs"] = max(0, int(position_ms or 0))
+                next_playing = True if is_playing is None else bool(is_playing)
+                base_pos = max(0, int(position_ms or 0))
+                pb["anchorPositionMs"] = base_pos + write_lag_ms if (next_playing and position_ms is not None) else base_pos
                 pb["anchorServerMs"] = srv_now
-                pb["isPlaying"] = True if is_playing is None else bool(is_playing)
+                pb["isPlaying"] = next_playing
             elif act == "next":
                 queue = list(st.get("queue") or [])
                 if not queue:
@@ -1389,7 +1538,8 @@ class SoraJamService:
                 if is_playing is not None:
                     pb["isPlaying"] = bool(is_playing)
                 if position_ms is not None:
-                    pb["anchorPositionMs"] = max(0, int(position_ms))
+                    base_pos = max(0, int(position_ms))
+                    pb["anchorPositionMs"] = base_pos + write_lag_ms if pb.get("isPlaying") else base_pos
                 pb["anchorServerMs"] = srv_now
                 if playback_rate is not None:
                     pb["playbackRate"] = round(max(0.5, min(2.0, float(playback_rate))), 3)
@@ -1501,6 +1651,7 @@ class SoraJamService:
                         m["roleId"] = "member"
                     except Exception:
                         pass
+            self._invalidate_members_cache()
             return self.get_state()
         return snap
 
@@ -1541,6 +1692,7 @@ class SoraJamService:
         )
         if not (200 <= code < 300):
             raise RuntimeError(_translate_firebase_error(code, err))
+        self._invalidate_members_cache()
         return self.get_state()
 
     def kick_member(self, target_uid: str) -> dict[str, Any]:
@@ -1568,6 +1720,7 @@ class SoraJamService:
                 self._fs_delete(f"jam_rooms/{room_code}/members/{tuid}", ident["idToken"])
             except Exception:
                 pass
+            self._invalidate_members_cache()
             return self.get_state()
         return snap
 

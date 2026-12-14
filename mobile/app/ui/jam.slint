@@ -174,6 +174,7 @@ export component JamPage inherits Rectangle {
     in property <int> latency-ms;
     in property <string> sync-label;
     in property <string> lyric-offset-label: "+0.0s";
+    in property <string> audio-offset-label: "+0ms";
     in property <string> self-role-name: "Thành viên";
     in property <color> self-role-color: #94a3b8;
     in property <bool> can-control-playback;
@@ -221,6 +222,7 @@ export component JamPage inherits Rectangle {
     callback copy-room-code();
     callback send-reaction(string);
     callback adjust-room-lyric-offset(int);
+    callback adjust-room-audio-offset(int);
     callback add-current-to-jam();
     callback play-jam-queue(string);
     callback remove-jam-queue(string);
@@ -527,24 +529,85 @@ export component JamPage inherits Rectangle {
                         }
                     }
 
-                    // Role badge + member count + inline Lyric Offset Stepper
+                    // Role badge + member count
                     HorizontalLayout {
                         spacing: 6px;
+                        alignment: start;
+                        Rectangle {
+                            height: 22px;
+                            y: 2px;
+                            preferred-width: my-role-txt.preferred-width + 14px;
+                            border-radius: 11px;
+                            border-width: 1px;
+                            border-color: root.self-role-color;
+                            background: transparent;
+                            my-role-txt := Text {
+                                text: root.self-role-name;
+                                color: root.self-role-color;
+                                font-size: 10.5px;
+                                font-weight: 750;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                        Rectangle {
+                            height: 22px;
+                            y: 2px;
+                            preferred-width: mem-txt.preferred-width + 14px;
+                            border-radius: 11px;
+                            background: Theme.current.hover;
+                            border-width: 1px;
+                            border-color: Theme.current.border;
+                            mem-txt := Text {
+                                text: root.member-count + " người";
+                                color: Theme.current.secondary;
+                                font-size: 10.5px;
+                                font-weight: 650;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    // Compact steppers: Shared Lyric Offset + Local Speaker Delay (Trễ loa)
+                    HorizontalLayout {
+                        spacing: 8px;
                         alignment: space-between;
+
                         HorizontalLayout {
-                            spacing: 6px;
+                            spacing: 4px;
                             alignment: start;
+                            Text {
+                                text: "Lời";
+                                color: Theme.current.secondary;
+                                font-size: 11px;
+                                font-weight: 650;
+                                vertical-alignment: center;
+                            }
                             Rectangle {
-                                height: 22px;
-                                y: 3px;
-                                preferred-width: my-role-txt.preferred-width + 14px;
-                                border-radius: 11px;
+                                height: 26px;
+                                width: 28px;
+                                border-radius: 8px;
                                 border-width: 1px;
-                                border-color: root.self-role-color;
-                                background: transparent;
-                                my-role-txt := Text {
-                                    text: root.self-role-name;
-                                    color: root.self-role-color;
+                                border-color: Theme.current.border;
+                                background: om-tap.pressed ? Theme.current.active : Theme.current.hover;
+                                opacity: root.can-control-playback && !root.busy ? 1.0 : 0.45;
+                                Text { text: "−"; color: Theme.current.text; font-size: 13px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                                om-tap := TouchArea {
+                                    enabled: root.can-control-playback && !root.busy;
+                                    clicked => { root.adjust-room-lyric-offset(-200); }
+                                }
+                            }
+                            Rectangle {
+                                height: 26px;
+                                width: 46px;
+                                border-radius: 8px;
+                                border-width: 1px;
+                                border-color: Theme.current.border;
+                                background: Theme.current.canvas;
+                                Text {
+                                    text: root.lyric-offset-label;
+                                    color: Theme.current.text;
                                     font-size: 10.5px;
                                     font-weight: 750;
                                     horizontal-alignment: center;
@@ -552,20 +615,17 @@ export component JamPage inherits Rectangle {
                                 }
                             }
                             Rectangle {
-                                height: 22px;
-                                y: 3px;
-                                preferred-width: mem-txt.preferred-width + 14px;
-                                border-radius: 11px;
-                                background: Theme.current.hover;
+                                height: 26px;
+                                width: 28px;
+                                border-radius: 8px;
                                 border-width: 1px;
                                 border-color: Theme.current.border;
-                                mem-txt := Text {
-                                    text: root.member-count + " người";
-                                    color: Theme.current.secondary;
-                                    font-size: 10.5px;
-                                    font-weight: 650;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
+                                background: op-tap.pressed ? Theme.current.active : Theme.current.hover;
+                                opacity: root.can-control-playback && !root.busy ? 1.0 : 0.45;
+                                Text { text: "+"; color: Theme.current.text; font-size: 13px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                                op-tap := TouchArea {
+                                    enabled: root.can-control-playback && !root.busy;
+                                    clicked => { root.adjust-room-lyric-offset(200); }
                                 }
                             }
                         }
@@ -573,48 +633,51 @@ export component JamPage inherits Rectangle {
                         HorizontalLayout {
                             spacing: 4px;
                             alignment: end;
+                            Text {
+                                text: "Trễ loa";
+                                color: Theme.current.secondary;
+                                font-size: 11px;
+                                font-weight: 650;
+                                vertical-alignment: center;
+                            }
                             Rectangle {
-                                height: 28px;
-                                width: 32px;
-                                border-radius: 9px;
+                                height: 26px;
+                                width: 28px;
+                                border-radius: 8px;
                                 border-width: 1px;
                                 border-color: Theme.current.border;
-                                background: om-tap.pressed ? Theme.current.active : Theme.current.hover;
-                                opacity: root.can-control-playback && !root.busy ? 1.0 : 0.45;
-                                Text { text: "−"; color: Theme.current.text; font-size: 14px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-                                om-tap := TouchArea {
-                                    enabled: root.can-control-playback && !root.busy;
-                                    clicked => { root.adjust-room-lyric-offset(-200); }
+                                background: aom-tap.pressed ? Theme.current.active : Theme.current.hover;
+                                Text { text: "−"; color: Theme.current.text; font-size: 13px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                                aom-tap := TouchArea {
+                                    clicked => { root.adjust-room-audio-offset(-25); }
                                 }
                             }
                             Rectangle {
-                                height: 28px;
+                                height: 26px;
                                 width: 52px;
-                                border-radius: 9px;
+                                border-radius: 8px;
                                 border-width: 1px;
                                 border-color: Theme.current.border;
                                 background: Theme.current.canvas;
                                 Text {
-                                    text: root.lyric-offset-label;
+                                    text: root.audio-offset-label;
                                     color: Theme.current.text;
-                                    font-size: 11px;
+                                    font-size: 10.5px;
                                     font-weight: 750;
                                     horizontal-alignment: center;
                                     vertical-alignment: center;
                                 }
                             }
                             Rectangle {
-                                height: 28px;
-                                width: 32px;
-                                border-radius: 9px;
+                                height: 26px;
+                                width: 28px;
+                                border-radius: 8px;
                                 border-width: 1px;
                                 border-color: Theme.current.border;
-                                background: op-tap.pressed ? Theme.current.active : Theme.current.hover;
-                                opacity: root.can-control-playback && !root.busy ? 1.0 : 0.45;
-                                Text { text: "+"; color: Theme.current.text; font-size: 14px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-                                op-tap := TouchArea {
-                                    enabled: root.can-control-playback && !root.busy;
-                                    clicked => { root.adjust-room-lyric-offset(200); }
+                                background: aop-tap.pressed ? Theme.current.active : Theme.current.hover;
+                                Text { text: "+"; color: Theme.current.text; font-size: 13px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                                aop-tap := TouchArea {
+                                    clicked => { root.adjust-room-audio-offset(25); }
                                 }
                             }
                         }

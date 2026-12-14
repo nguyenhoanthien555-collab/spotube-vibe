@@ -52,6 +52,7 @@ from backend.sora_jam import (
     is_valid_room_code,
     member_has_permission,
     normalize_room_code,
+    parse_iso_timestamp_ms,
     update_role_in_state,
     validate_role_color,
 )
@@ -115,6 +116,23 @@ class _FakeFirebaseWorld:
             tok = f"tok_{uid}_r{self.version}"
             self.tokens[tok] = uid
             return _FakeResp(200, {"id_token": tok, "refresh_token": ref, "expires_in": "3600"}, self._date_hdr())
+        if ":batchGet" in url:
+            uid = self._uid_from_auth(headers)
+            if not uid:
+                return _FakeResp(403, {"error": {"message": "PERMISSION_DENIED"}})
+            now_dt = datetime.now(timezone.utc)
+            read_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+            out = []
+            for doc_name in (json or {}).get("documents") or []:
+                rel = self._rel_path(str(doc_name))
+                if rel == "jam_meta/guest_counter":
+                    out.append({"found": {"name": doc_name, "fields": {"nextSeq": {"integerValue": str(self.next_seq)}}}, "readTime": read_iso})
+                elif rel in self.docs:
+                    d = self.docs[rel]
+                    out.append({"found": {"name": doc_name, "fields": d["fields"], "updateTime": d["updateTime"]}, "readTime": read_iso})
+                else:
+                    out.append({"missing": doc_name, "readTime": read_iso})
+            return _FakeResp(200, out, self._date_hdr())
         if ":commit" in url:
             uid = self._uid_from_auth(headers)
             if not uid:
@@ -228,24 +246,36 @@ class SoraJamAndMoodTests(unittest.TestCase):
         local_send = (server_sec - 2) * 1000
         local_recv = local_send + 200
         self.assertTrue(cs.update_from_server_date(local_send, local_recv, date_hdr))
+        self.assertFalse(cs.precise)
         self.assertEqual(cs.rtt_ms, 200)
         self.assertEqual(cs.offset_ms, 1900)
         self.assertEqual(cs.server_now_ms(local_recv), server_sec * 1000 + 100)
         self.assertFalse(cs.needs_refresh(local_recv + 60_000))
         self.assertTrue(cs.needs_refresh(local_recv + 5 * 60 * 1000 + 1))
 
+        # Microsecond readTime upgrades clock and prevents HTTP Date regression
+        iso_ms = parse_iso_timestamp_ms("2026-12-14T19:05:21.480000Z")
+        self.assertIsNotNone(iso_ms)
+        micro = ClockSync()
+        assert iso_ms is not None
+        self.assertTrue(micro.update_from_server_ms(10_000, 10_060, iso_ms, precise=True))
+        self.assertTrue(micro.precise)
+        saved_offset = micro.offset_ms
+        self.assertFalse(micro.update_from_server_date(10_000, 10_100, date_hdr))
+        self.assertEqual(micro.offset_ms, saved_offset)
+
         pb = {"isPlaying": True, "anchorPositionMs": 10_000, "anchorServerMs": 50_000, "playbackRate": 1.0}
         self.assertEqual(compute_target_ms(pb, local_now_ms=52_000, clock_offset_ms=500), 12_500)
         self.assertEqual(compute_target_ms({**pb, "isPlaying": False}, local_now_ms=99_000, clock_offset_ms=500), 10_000)
 
-        self.assertEqual(compute_drift_action(10_000, 9_750)["action"], "none")
-        self.assertEqual(compute_drift_action(10_000, 10_250)["rate"], 1.0)
-        nudge_fwd = compute_drift_action(10_000, 9_200)
-        self.assertEqual((nudge_fwd["action"], nudge_fwd["rate"]), ("nudge", 1.04))
-        nudge_bck = compute_drift_action(10_000, 10_800)
-        self.assertEqual((nudge_bck["action"], nudge_bck["rate"]), ("nudge", 0.96))
+        self.assertEqual(compute_drift_action(10_000, 9_965)["action"], "none")
+        self.assertEqual(compute_drift_action(10_000, 10_040)["rate"], 1.0)
+        nudge_fwd = compute_drift_action(10_000, 9_820)
+        self.assertEqual((nudge_fwd["action"], nudge_fwd["rate"]), ("nudge", 1.06))
+        nudge_bck = compute_drift_action(10_000, 10_054)
+        self.assertEqual((nudge_bck["action"], nudge_bck["rate"]), ("nudge", 0.97))
         seek_res = compute_drift_action(20_000, 15_000)
-        self.assertEqual((seek_res["action"], seek_res["seekMs"]), ("seek", 20_180))
+        self.assertEqual((seek_res["action"], seek_res["seekMs"]), ("seek", 20_100))
 
     def test_role_crud_limits_permissions_and_reactions(self) -> None:
         st = default_jam_state(1000)

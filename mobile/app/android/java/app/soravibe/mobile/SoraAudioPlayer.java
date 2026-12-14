@@ -424,7 +424,11 @@ public final class SoraAudioPlayer {
                     targetSeek = durationMs - 2_000;
                 }
                 try {
-                    player.seekTo(targetSeek, MediaPlayer.SEEK_CLOSEST_SYNC);
+                    if (Build.VERSION.SDK_INT >= 26) {
+                        player.seekTo(targetSeek, MediaPlayer.SEEK_CLOSEST);
+                    } else {
+                        player.seekTo(targetSeek);
+                    }
                     lastPositionMs = targetSeek;
                 } catch (RuntimeException ignored) {
                 }
@@ -579,7 +583,11 @@ public final class SoraAudioPlayer {
             }
             if (state == STATE_PLAYING || state == STATE_PAUSED || state == STATE_COMPLETED) {
                 try {
-                    mp.seekTo(clamped);
+                    if (Build.VERSION.SDK_INT >= 26) {
+                        mp.seekTo(clamped, MediaPlayer.SEEK_CLOSEST);
+                    } else {
+                        mp.seekTo(clamped);
+                    }
                     pendingSeekMs = clamped;
                     lastPositionMs = clamped;
                     preparedAt = SystemClock.elapsedRealtime();

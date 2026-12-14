@@ -865,6 +865,7 @@ class DualDeckEngine {
       this.applyVolume();
       this.dsp.applyConfig(appState.audioDsp);
       onTrackChanged(track);
+      window.__jamOnLocalTrackChange?.(track, autoplay);
       if (autoplay) {
         try {
           await newDeck.play();
@@ -883,6 +884,7 @@ class DualDeckEngine {
     this.standby.pause();
     this.isLoading = autoplay;
     onTrackChanged(track);
+    window.__jamOnLocalTrackChange?.(track, autoplay);
     updateTransportUI();
 
     const deck = this.active;

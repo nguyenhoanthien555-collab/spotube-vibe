@@ -1,5 +1,24 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Tối ưu đồng bộ Sora Jam `< 40ms` (Microsecond Clock, 250ms PLL, `SEEK_CLOSEST` & Trễ loa) (`2026-12-15 02:42 (+07:00)`)
+
+- **Phiên bản (GIỮ NGUYÊN theo `AGENTS.md`, chưa nâng version / chưa push `E:\Spotube_released`)**: Sora PC `v1.9.0`, Sora Mobile `v0.6.0` (`versionCode = 8`). Mọi thay đổi được đẩy lên nhánh dev `nguyenhoanthien555-collab/Spotube` chờ anh test & duyệt phát hành (`PC v1.9.1` / `Mobile v0.6.1`).
+- **Xử lý triệt để 7 nguyên nhân gây trễ / lệch nhịp giữa PC ↔ Mobile**:
+  1. **Đồng hồ chính xác tới từng microsecond (`backend/sora_jam.py`, `mobile/src/jam.rs`, `mobile/app/src/jam_client.rs`)**: Chuyển `calibrate_clock` (4 mẫu lấy RTT thấp nhất) và `get_state` / `fetch_room_state_fast` sang Firestore `:batchGet` lấy `readTime` chuẩn microsecond; khóa cờ `precise = true` chống HTTP `Date` (làm tròn giây ±999ms) ghi đè ngược vào offset. Kết quả đo live với `sora-vibe-cloud`: **jitter giảm từ ~1,000ms xuống còn `3ms`** across 6 poll liên tiếp (`RTT ~55–71ms`).
+  2. **Bù độ trễ ghi Firebase (anchor write-lag)**: Chụp mốc thời gian trước `_mutate_room` (`captured_local_ms` trên PC & Mobile) và cộng bù `write_lag_ms` đúng vào `anchorPositionMs` lúc đóng dấu `anchorServerMs`.
+  3. **PLL 250ms siêu mượt giữ nguyên cao độ (`frontend/features.js`, `mobile/app/src/lib.rs`)**: Siết vùng dung sai từ `300ms` xuống **`≤ 40ms`**, dải chỉnh tốc độ mượt **`40–900ms`** tỷ lệ thuận **`0.94x..1.06x`** (bật `preservesPitch` trên PC) chạy mỗi **`250ms`** cục bộ; rút chu kỳ poll khi đang phát xuống **`1000ms`** và cache danh sách thành viên `5s` để mỗi nhịp poll chỉ tốn **1 HTTP POST duy nhất**.
+  4. **Seek chính xác tới frame trên Android (`SoraAudioPlayer.java`)**: Nâng cấp `MediaPlayer.seekTo` từ `SEEK_CLOSEST_SYNC` (nhảy theo keyframe cách `0.5–2s`) sang **`MediaPlayer.SEEK_CLOSEST`** (API 26+).
+  5. **Sửa kẹt loading quay mãi `00:00` + bỏ lỡ đổi bài cục bộ (`frontend/features.js`, `frontend/app.js`, `mobile/app/src/lib.rs`)**: Khắc phục lỗi deck PC chưa nạp `src` bị bỏ qua `loadAndPlay`, thêm pre-warm `/api/prefetch` + `fetchLyricsFor` ngay khi nhận bài, thêm hook `__jamOnLocalTrackChange` khi chọn bài từ Home/Search, thay cờ boolean `jam_suppress_broadcast` bằng cửa sổ chống echo theo thời gian `jam_suppress_broadcast_until` + reset cooldown ngay khi `Update::Playing` vừa mở luồng xong (`just_opened`).
+  6. **Nút `Trễ loa` riêng từng máy (`±25ms`, `-500..+500ms`)**: Thêm stepper gọn ngay cạnh `Lệch lời` trên PC (`localStorage`) và Mobile (`jam_audio_offset.txt`) để người dùng cân chỉnh tức thì phần cứng Bluetooth / loa ngoài mà không ảnh hưởng người khác.
+- **Kiểm chứng thực tế**:
+  - `node --check frontend/app.js` & `frontend/features.js`: exit `0`.
+  - `E:\Spotube\.venv\Scripts\python.exe -m unittest tests.test_sora_jam_and_mood -v`: **9/9 OK** (`0.784s`), gồm kiểm thử `:batchGet`, khóa `precise`, PLL tỷ lệ `40ms / 900ms` và vô hiệu hóa member cache khi xóa role.
+  - `cargo test --manifest-path mobile\Cargo.toml --target-dir E:\sora_cargo_target`: **43/43 OK (0 warnings)**.
+  - Live benchmark Firestore `:batchGet`: `precise=True`, `clockOffsetMs=122`, `Offset jitter = 3ms`.
+  - Build Android `x86_64` debug APK: **0 Rust warnings / 0 errors**, `SoraAudioPlayer.java` (`SEEK_CLOSEST`) biên dịch sạch.
+  - Playwright PC (`v17_pc_jam_precision_sync.png`): tự nạp deck rỗng sang `39.54s` (`Khớp 34ms • RTT 42ms`, `echoPosts=0`), tự kéo lệch `-350ms` + `+25ms Trễ loa` về **`Khớp 54ms`** mượt mà không giật.
+  - Emulator `Yuna_API35` (`v17_mob_jam_precision_sync.png`, `v17_mob_jam_playing_sync.png`): tạo phòng live `WUA8YN`, phát nhạc `MediaSession PLAYING`, `Trễ loa +25ms`, badge xanh `54ms`, **0 lỗi logcat**.
+
 ### Phát hành chính thức **Sora PC v1.9.0** & **Sora Mobile v0.6.0 (`versionCode = 8`)** (`2026-12-15 01:30 (+07:00)`)
 
 - **Sora PC `v1.9.0`**:

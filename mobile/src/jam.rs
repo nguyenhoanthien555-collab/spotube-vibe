@@ -35,11 +35,11 @@ pub const MAX_DISPLAY_NAME_CHARS: usize = 60;
 pub const MAX_ROLE_NAME_CHARS: usize = 32;
 pub const MAX_STATE_JSON_BYTES: usize = 220_000;
 
-pub const DRIFT_IGNORE_MS: u64 = 300;
-pub const DRIFT_NUDGE_MAX_MS: u64 = 1500;
-pub const DRIFT_SEEK_LEAD_MS: u64 = 180;
-pub const DRIFT_NUDGE_FAST: f64 = 1.04;
-pub const DRIFT_NUDGE_SLOW: f64 = 0.96;
+pub const DRIFT_IGNORE_MS: u64 = 40;
+pub const DRIFT_NUDGE_MAX_MS: u64 = 900;
+pub const DRIFT_SEEK_LEAD_MS: u64 = 120;
+pub const DRIFT_NUDGE_MIN: f64 = 0.015;
+pub const DRIFT_NUDGE_MAX: f64 = 0.06;
 pub const CLOCK_RESYNC_INTERVAL_MS: i64 = 5 * 60 * 1000;
 
 static ENTROPY_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -618,9 +618,65 @@ pub struct ClockSync {
     pub offset_ms: i64,
     pub rtt_ms: u64,
     pub last_sync_ms: i64,
+    pub precise: bool,
 }
 
 impl ClockSync {
+    pub fn update_from_server_ms(
+        &mut self,
+        client_send_ms: i64,
+        client_recv_ms: i64,
+        server_ms: i64,
+        precise: bool,
+    ) -> bool {
+        if !precise && self.precise {
+            return false;
+        }
+        let rtt = (client_recv_ms - client_send_ms).max(0) as u64;
+        let midpoint = client_send_ms.saturating_add((rtt / 2) as i64);
+        let sample_offset = server_ms.saturating_sub(midpoint);
+        if precise {
+            if !self.precise
+                || self.last_sync_ms <= 0
+                || self.needs_resync(client_recv_ms)
+                || rtt <= self.rtt_ms.saturating_add(25)
+            {
+                if self.precise
+                    && self.last_sync_ms > 0
+                    && !self.needs_resync(client_recv_ms)
+                    && (sample_offset - self.offset_ms).abs() <= 150
+                {
+                    let blended = (self.offset_ms as f64) * 0.65 + (sample_offset as f64) * 0.35;
+                    self.offset_ms = blended.round() as i64;
+                    self.rtt_ms = ((self.rtt_ms.min(rtt) + rtt) / 2).max(0);
+                } else {
+                    self.offset_ms = sample_offset;
+                    self.rtt_ms = rtt;
+                }
+                self.last_sync_ms = client_recv_ms;
+                self.precise = true;
+            }
+            return true;
+        }
+        self.offset_ms = sample_offset;
+        self.rtt_ms = rtt;
+        self.last_sync_ms = client_recv_ms;
+        self.precise = false;
+        true
+    }
+
+    pub fn update_from_rfc3339(
+        &mut self,
+        client_send_ms: i64,
+        client_recv_ms: i64,
+        rfc3339: &str,
+    ) -> bool {
+        let Ok(server_dt) = DateTime::parse_from_rfc3339(rfc3339.trim()) else {
+            return false;
+        };
+        self.update_from_server_ms(client_send_ms, client_recv_ms, server_dt.timestamp_millis(), true)
+    }
+
     pub fn update_from_server_date(
         &mut self,
         client_send_ms: i64,
@@ -630,13 +686,7 @@ impl ClockSync {
         let Ok(server_dt) = DateTime::parse_from_rfc2822(http_date_rfc2822.trim()) else {
             return false;
         };
-        let server_ms = server_dt.timestamp_millis();
-        let rtt = (client_recv_ms - client_send_ms).max(0) as u64;
-        let midpoint = client_send_ms.saturating_add((rtt / 2) as i64);
-        self.offset_ms = server_ms.saturating_sub(midpoint);
-        self.rtt_ms = rtt;
-        self.last_sync_ms = client_recv_ms;
-        true
+        self.update_from_server_ms(client_send_ms, client_recv_ms, server_dt.timestamp_millis(), false)
     }
 
     pub fn server_now_ms(&self, local_now_ms: i64) -> i64 {
@@ -678,11 +728,10 @@ pub fn compute_drift_action(target_ms: u64, actual_ms: u64) -> DriftAction {
     if abs_diff <= u128::from(DRIFT_IGNORE_MS) {
         DriftAction::None
     } else if abs_diff <= u128::from(DRIFT_NUDGE_MAX_MS) {
-        if diff > 0 {
-            DriftAction::NudgeSpeed(DRIFT_NUDGE_FAST)
-        } else {
-            DriftAction::NudgeSpeed(DRIFT_NUDGE_SLOW)
-        }
+        let delta = ((abs_diff as f64) / 1800.0).clamp(DRIFT_NUDGE_MIN, DRIFT_NUDGE_MAX);
+        let raw = if diff > 0 { 1.0 + delta } else { 1.0 - delta };
+        let rounded = (raw * 1000.0).round() / 1000.0;
+        DriftAction::NudgeSpeed(rounded)
     } else {
         DriftAction::Seek(target_ms.saturating_add(DRIFT_SEEK_LEAD_MS))
     }
@@ -845,12 +894,30 @@ mod tests {
         let send_ms = 1_699_999_999_000i64;
         let recv_ms = 1_699_999_999_200i64; // RTT 200ms, midpoint = ...999_100
         assert!(sync.update_from_server_date(send_ms, recv_ms, "Tue, 14 Nov 2023 22:13:20 GMT"));
+        assert!(!sync.precise);
         assert_eq!(sync.rtt_ms, 200);
         assert_eq!(sync.offset_ms, 900);
         assert_eq!(sync.server_now_ms(10_000), 10_900);
         assert!(!sync.needs_resync(recv_ms + 60_000));
         assert!(sync.needs_resync(recv_ms + CLOCK_RESYNC_INTERVAL_MS));
         assert!(!sync.update_from_server_date(0, 100, "not-a-date"));
+
+        // Microsecond RFC 3339 readTime upgrades precision and ignores subsequent coarse HTTP Date
+        let mut micro = ClockSync::default();
+        assert!(micro.update_from_rfc3339(
+            1_700_000_000_000,
+            1_700_000_000_060,
+            "2023-11-14T22:13:20.480000Z"
+        ));
+        assert!(micro.precise);
+        assert_eq!(micro.rtt_ms, 60);
+        assert_eq!(micro.offset_ms, 450);
+        assert!(!micro.update_from_server_date(
+            1_700_000_000_000,
+            1_700_000_000_100,
+            "Tue, 14 Nov 2023 22:13:20 GMT"
+        ));
+        assert_eq!(micro.offset_ms, 450);
     }
 
     #[test]
@@ -874,27 +941,27 @@ mod tests {
         };
         assert_eq!(compute_target_ms(&paused, 120_000, 500), 10_000);
 
-        // Tier 1: <= 300ms ignored
+        // Tier 1: <= 40ms ignored (tight unison lock)
         assert_eq!(compute_drift_action(10_000, 10_000), DriftAction::None);
-        assert_eq!(compute_drift_action(10_300, 10_000), DriftAction::None);
-        assert_eq!(compute_drift_action(10_000, 10_300), DriftAction::None);
-        // Tier 2: 300 < |d| <= 1500ms nudged
+        assert_eq!(compute_drift_action(10_040, 10_000), DriftAction::None);
+        assert_eq!(compute_drift_action(10_000, 10_040), DriftAction::None);
+        // Tier 2: 40 < |d| <= 900ms proportional PLL nudge (1.5%..6.0%)
         assert_eq!(
-            compute_drift_action(10_500, 10_000),
-            DriftAction::NudgeSpeed(1.04)
+            compute_drift_action(10_180, 10_000),
+            DriftAction::NudgeSpeed(1.06)
         );
         assert_eq!(
-            compute_drift_action(10_000, 11_500),
-            DriftAction::NudgeSpeed(0.96)
+            compute_drift_action(10_000, 10_054),
+            DriftAction::NudgeSpeed(0.97)
         );
-        // Tier 3: > 1500ms hard seek with +180ms lead
+        // Tier 3: > 900ms hard seek with +120ms lead
         assert_eq!(
             compute_drift_action(12_000, 10_000),
-            DriftAction::Seek(12_180)
+            DriftAction::Seek(12_120)
         );
         assert_eq!(
             compute_drift_action(10_000, 12_000),
-            DriftAction::Seek(10_180)
+            DriftAction::Seek(10_120)
         );
     }
 

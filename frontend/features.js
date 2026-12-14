@@ -1557,6 +1557,19 @@
   ];
   const JAM_REACTIONS = ["🔥", "❤️", "✨", "😭", "🎧"];
 
+  function clampAudioOffsetMs(v) {
+    const n = Math.round(Number(v) || 0);
+    return Math.max(-500, Math.min(500, n));
+  }
+
+  function loadStoredAudioOffsetMs() {
+    try {
+      return clampAudioOffsetMs(localStorage.getItem("sora_jam_audio_offset_ms") || 0);
+    } catch {
+      return 0;
+    }
+  }
+
   const jamState = {
     inRoom: false,
     room: null,
@@ -1568,8 +1581,15 @@
     lastDriftMs: 0,
     lastDriftAction: "none",
     pollTimer: null,
+    driftTimer: null,
     polling: false,
     applyingRemote: false,
+    suppressBroadcastUntil: 0,
+    loadingTrackId: "",
+    prefetchedTrackId: "",
+    lastDriftSeekAt: 0,
+    lastRenderKey: "",
+    audioOffsetMs: loadStoredAudioOffsetMs(),
     seenReactionIds: new Set(),
     reactionsPrimed: false,
     prebufferedTrackId: "",
@@ -1588,6 +1608,24 @@
     if (!jamState.inRoom || !jamState.me) return false;
     if (jamState.me.isHost) return true;
     return !!(jamState.me.permissions && jamState.me.permissions[perm]);
+  }
+
+  function isJamSuppressed() {
+    return jamState.applyingRemote || Date.now() < jamState.suppressBroadcastUntil;
+  }
+
+  function suppressJamBroadcast(ms = 2800) {
+    jamState.suppressBroadcastUntil = Math.max(jamState.suppressBroadcastUntil, Date.now() + Math.max(0, ms));
+  }
+
+  function resetJamTransientState() {
+    jamState.loadingTrackId = "";
+    jamState.prefetchedTrackId = "";
+    jamState.lastDriftSeekAt = 0;
+    jamState.suppressBroadcastUntil = 0;
+    jamState.lastRenderKey = "";
+    jamState.lastDriftMs = 0;
+    jamState.lastDriftAction = "none";
   }
 
   function updateJamIndicators() {
@@ -1653,6 +1691,7 @@
       jamState.me = null;
       jamState.reactionsPrimed = false;
       jamState.seenReactionIds.clear();
+      resetJamTransientState();
       updateJamIndicators();
       toast("Bạn đã bị mời rời khỏi phòng Sora Jam");
       if (appState.view === "jam") renderJamView();
@@ -1667,6 +1706,7 @@
       jamState.me = null;
       jamState.reactionsPrimed = false;
       jamState.seenReactionIds.clear();
+      resetJamTransientState();
       updateJamIndicators();
       if (wasIn && data.closed) toast("Phòng Sora Jam đã đóng");
       if (appState.view === "jam") renderJamView();
@@ -1699,32 +1739,131 @@
 
     syncJamAudioAndLyrics();
     updateJamIndicators();
-    if (appState.view === "jam" && document.activeElement?.id !== "jam-search-input") renderJamView();
+    if (appState.view === "jam" && document.activeElement?.id !== "jam-search-input") {
+      const mSig = jamState.members
+        .map((m) => `${m.uid}:${m.roleId}:${m.online ? 1 : 0}:${m.displayName || ""}`)
+        .join(",");
+      const nextKey = `${jamState.room?.roomCode || ""}|${jamState.room?.revision || 0}|${mSig}|${jamState.me?.roleId || ""}`;
+      if (jamState.lastRenderKey !== nextKey || !$("#jam-sync-badge-el")) {
+        jamState.lastRenderKey = nextKey;
+        renderJamView();
+      } else {
+        updateJamSyncBadgeDom();
+      }
+    }
   }
 
-  function computeJamTargetMs(pb) {
+  function computeJamTargetMs(pb, includeLocalOffset = true) {
     if (!pb) return 0;
     const anchorPos = Math.max(0, Number(pb.anchorPositionMs || 0));
     if (!pb.isPlaying) return anchorPos;
     const anchorSrv = Number(pb.anchorServerMs || 0);
     const rate = Math.max(0.5, Math.min(2.0, Number(pb.playbackRate || 1.0)));
     const srvNow = Date.now() + Number(jamState.clockOffsetMs || 0);
-    return Math.max(0, Math.round(anchorPos + (srvNow - anchorSrv) * rate));
+    const localOff = includeLocalOffset ? Number(jamState.audioOffsetMs || 0) : 0;
+    return Math.max(0, Math.round(anchorPos + (srvNow - anchorSrv) * rate + localOff));
   }
 
   function computeJamDriftAction(targetMs, actualMs) {
     const d = Math.round(targetMs - actualMs);
     const ad = Math.abs(d);
-    if (ad <= 300) return { action: "none", driftMs: d, rate: 1.0, seekMs: null };
-    if (ad <= 1500) return { action: "nudge", driftMs: d, rate: d > 0 ? 1.04 : 0.96, seekMs: null };
-    return { action: "seek", driftMs: d, rate: 1.0, seekMs: Math.max(0, targetMs + 180) };
+    if (ad <= 40) return { action: "none", driftMs: d, rate: 1.0, seekMs: null };
+    if (ad <= 900) {
+      const delta = Math.min(0.06, Math.max(0.015, ad / 1800));
+      const rate = Number((d > 0 ? 1.0 + delta : 1.0 - delta).toFixed(3));
+      return { action: "nudge", driftMs: d, rate, seekMs: null };
+    }
+    return { action: "seek", driftMs: d, rate: 1.0, seekMs: Math.max(0, targetMs + 60) };
+  }
+
+  function updateJamSyncBadgeDom() {
+    const el = $("#jam-sync-badge-el");
+    if (!el) return;
+    const lat = latencyBadgeInfo();
+    el.className = `jam-sync-badge ${lat.cls}`;
+    el.innerHTML = `<span class="jam-sync-dot"></span>${esc(lat.text)}`;
+  }
+
+  function setDeckPreservesPitch(deck) {
+    if (!deck) return;
+    try {
+      if ("preservesPitch" in deck) deck.preservesPitch = true;
+      if ("mozPreservesPitch" in deck) deck.mozPreservesPitch = true;
+      if ("webkitPreservesPitch" in deck) deck.webkitPreservesPitch = true;
+    } catch {}
+  }
+
+  function runJamDriftLock() {
+    if (!jamState.inRoom || !jamState.room) return;
+    const pb = jamState.room.state?.playback;
+    const track = pb?.track;
+    const curTrack = appState.queue[appState.currentIndex];
+    const deck = player.active;
+    if (!track || !track.id || !curTrack || curTrack.id !== track.id || !deck) {
+      updateJamSyncBadgeDom();
+      return;
+    }
+    if (player.isLoading || deck.readyState < 2 || !isFinite(deck.duration) || deck.duration <= 0) {
+      jamState.lastDriftAction = pb.isPlaying ? "loading" : "none";
+      updateJamSyncBadgeDom();
+      return;
+    }
+    jamState.loadingTrackId = "";
+    const baseRate = Math.max(0.5, Math.min(2.0, Number(pb.playbackRate || 1.0)));
+    const shouldPlay = !!pb.isPlaying;
+    setDeckPreservesPitch(deck);
+
+    const targetMs = computeJamTargetMs(pb, true);
+    const actualMs = (deck.currentTime || 0) * 1000;
+    const corr = computeJamDriftAction(targetMs, actualMs);
+    jamState.lastDriftMs = corr.driftMs;
+    jamState.lastDriftAction = corr.action;
+
+    if (shouldPlay) {
+      if (corr.action === "seek" && corr.seekMs != null && Date.now() - jamState.lastDriftSeekAt >= 2500) {
+        suppressJamBroadcast(1800);
+        try {
+          deck.currentTime = Math.max(0, Math.min(deck.duration - 0.1, corr.seekMs / 1000));
+        } catch {}
+        deck.playbackRate = baseRate;
+        jamState.lastDriftSeekAt = Date.now();
+        updateTransportUI();
+      } else if (corr.action === "nudge") {
+        const wantRate = Number((baseRate * corr.rate).toFixed(3));
+        if (Math.abs(deck.playbackRate - wantRate) >= 0.004) deck.playbackRate = wantRate;
+      } else if (corr.action === "none") {
+        if (Math.abs(deck.playbackRate - baseRate) >= 0.004) deck.playbackRate = baseRate;
+      }
+    } else {
+      if (Math.abs(deck.playbackRate - baseRate) >= 0.004) deck.playbackRate = baseRate;
+      if (Math.abs(corr.driftMs) > 900 && Date.now() - jamState.lastDriftSeekAt >= 2500) {
+        suppressJamBroadcast(1800);
+        try {
+          deck.currentTime = Math.max(0, Math.min(deck.duration - 0.1, targetMs / 1000));
+        } catch {}
+        jamState.lastDriftSeekAt = Date.now();
+        updateTransportUI();
+      }
+    }
+    updateJamSyncBadgeDom();
+  }
+
+  function startJamDriftLoop() {
+    stopJamDriftLoop();
+    jamState.driftTimer = setInterval(runJamDriftLock, 250);
+  }
+
+  function stopJamDriftLoop() {
+    if (jamState.driftTimer) {
+      clearInterval(jamState.driftTimer);
+      jamState.driftTimer = null;
+    }
   }
 
   function syncJamAudioAndLyrics() {
     if (!jamState.inRoom || !jamState.room) return;
     const st = jamState.room.state || {};
     const pb = st.playback || {};
-    const baseRate = Math.max(0.5, Math.min(2.0, Number(pb.playbackRate || 1.0)));
     const jamOffsetSec = Math.max(-2, Math.min(2, Number(pb.lyricOffsetMs || 0) / 1000));
     if (appState.lyricsData && Math.abs((appState.lyricsData.offset || 0) - jamOffsetSec) >= 0.05) {
       appState.lyricsData.offset = jamOffsetSec;
@@ -1733,61 +1872,111 @@
     const track = pb.track;
     if (!track || !track.id) return;
 
+    // Immediately pre-warm audio head-chunk and synced lyrics once per track
+    if (jamState.prefetchedTrackId !== track.id) {
+      jamState.prefetchedTrackId = track.id;
+      fetch("/api/prefetch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: [track.id] }),
+      }).catch(() => {});
+      if (appState.lyricsTrackId !== track.id && typeof fetchLyricsFor === "function") {
+        fetchLyricsFor(track);
+      }
+    }
+
     // Keep Sora PC queue aligned with Jam track + upcoming shared queue
     const upcomingTracks = (st.queue || []).map((q) => q.track).filter(Boolean);
     jamState.applyingRemote = true;
     try {
+      const deck = player.active;
       const curTrack = appState.queue[appState.currentIndex];
-      if (!curTrack || curTrack.id !== track.id) {
+      const shouldPlay = !!pb.isPlaying;
+      const trackChanged = !curTrack || curTrack.id !== track.id;
+      const deckUnloaded = !deck.src || !!deck.error || deck.readyState === 0;
+
+      if (player.isLoading && jamState.loadingTrackId === track.id && !trackChanged) {
+        if (!shouldPlay && !deck.paused) {
+          suppressJamBroadcast(2000);
+          player.isPlayingIntent = false;
+          deck.pause();
+        }
+        jamState.lastDriftAction = shouldPlay ? "loading" : "none";
+        updateJamSyncBadgeDom();
+        updateTransportUI();
+        return;
+      }
+
+      if (trackChanged || (shouldPlay && deckUnloaded)) {
         appState.queue = [track, ...upcomingTracks];
         appState.currentIndex = 0;
         jamState.lastSyncedTrackId = track.id;
+        jamState.loadingTrackId = track.id;
         jamState.prebufferedTrackId = "";
-        player.loadAndPlay(0, { autoplay: !!pb.isPlaying });
-        const initTarget = computeJamTargetMs(pb);
-        if (initTarget > 1500) {
-          const deckForJoin = player.active;
-          const doJoinSeek = () => {
-            if (!jamState.inRoom || appState.queue[appState.currentIndex]?.id !== track.id) return;
-            const liveTarget = computeJamTargetMs(pb);
-            jamState.applyingRemote = true;
+        suppressJamBroadcast(3500);
+        player.loadAndPlay(0, { autoplay: shouldPlay });
+        const loadToken = player.playToken;
+        const targetDeck = player.active;
+        const doJoinSeek = () => {
+          if (!jamState.inRoom || player.playToken !== loadToken || appState.queue[appState.currentIndex]?.id !== track.id) return;
+          jamState.loadingTrackId = "";
+          const livePb = jamState.room?.state?.playback || pb;
+          const liveTarget = computeJamTargetMs(livePb, true);
+          if (liveTarget > 400 && isFinite(targetDeck.duration) && targetDeck.duration > 0) {
+            suppressJamBroadcast(2500);
             try {
-              const dur = isFinite(deckForJoin.duration) && deckForJoin.duration > 0 ? deckForJoin.duration : 9999;
-              deckForJoin.currentTime = Math.max(0, Math.min(dur - 0.1, (liveTarget + 180) / 1000));
+              targetDeck.currentTime = Math.max(
+                0,
+                Math.min(targetDeck.duration - 0.1, (liveTarget + (livePb.isPlaying ? 60 : 0)) / 1000)
+              );
+              jamState.lastDriftSeekAt = Date.now();
+              jamState.lastDriftMs = 0;
+              jamState.lastDriftAction = "none";
             } catch {}
-            jamState.applyingRemote = false;
-          };
-          if (deckForJoin.readyState >= 1) setTimeout(doJoinSeek, 120);
-          else deckForJoin.addEventListener("loadedmetadata", doJoinSeek, { once: true });
+          }
+          runJamDriftLock();
+        };
+        const clearLoading = () => {
+          if (player.playToken === loadToken && jamState.loadingTrackId === track.id) {
+            jamState.loadingTrackId = "";
+          }
+        };
+        if (targetDeck.readyState >= 2) doJoinSeek();
+        else {
+          targetDeck.addEventListener("canplay", doJoinSeek, { once: true });
+          targetDeck.addEventListener("error", clearLoading, { once: true });
         }
         return;
       }
 
+      if (player.isLoading || deck.readyState < 2) {
+        if (!shouldPlay && !deck.paused) {
+          suppressJamBroadcast(2000);
+          player.isPlayingIntent = false;
+          deck.pause();
+        }
+        jamState.lastDriftAction = shouldPlay ? "loading" : "none";
+        updateJamSyncBadgeDom();
+        updateTransportUI();
+        return;
+      }
+
       // Sync play / pause intent
-      const deck = player.active;
-      const shouldPlay = !!pb.isPlaying;
+      jamState.loadingTrackId = "";
       if (shouldPlay && deck.paused) {
+        suppressJamBroadcast(2000);
         player.isPlayingIntent = true;
         deck.play().catch(() => {});
       } else if (!shouldPlay && !deck.paused) {
+        suppressJamBroadcast(2000);
         player.isPlayingIntent = false;
         deck.pause();
       }
-
-      // 3-tier drift correction
-      const targetMs = computeJamTargetMs(pb);
-      const actualMs = (deck.currentTime || 0) * 1000;
-      const corr = computeJamDriftAction(targetMs, actualMs);
-      jamState.lastDriftMs = corr.driftMs;
-      jamState.lastDriftAction = corr.action;
-      if (corr.action === "seek" && corr.seekMs != null && isFinite(deck.duration) && deck.duration > 0) {
-        deck.currentTime = Math.max(0, Math.min(deck.duration - 0.1, corr.seekMs / 1000));
-        deck.playbackRate = baseRate;
-      } else if (corr.action === "nudge" && shouldPlay) {
-        deck.playbackRate = Number((baseRate * corr.rate).toFixed(3));
-      } else {
-        deck.playbackRate = baseRate;
+      if (appState.lyricsTrackId !== track.id && typeof fetchLyricsFor === "function") {
+        fetchLyricsFor(track);
       }
+
+      runJamDriftLock();
       updateTransportUI();
     } finally {
       jamState.applyingRemote = false;
@@ -1823,8 +2012,9 @@
   };
 
   window.__jamOnLocalPlayback = async (action, posMs) => {
-    if (!jamState.inRoom || jamState.applyingRemote || !jamCan("canControlPlayback")) return;
+    if (!jamState.inRoom || isJamSuppressed() || !jamCan("canControlPlayback")) return;
     try {
+      suppressJamBroadcast(1200);
       const data = await api("/api/jam/playback", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1834,8 +2024,29 @@
     } catch {}
   };
 
+  window.__jamOnLocalTrackChange = async (track, isPlaying) => {
+    if (!jamState.inRoom || isJamSuppressed() || !jamCan("canControlPlayback")) return;
+    if (!track || !track.id || track.source === "local") return;
+    jamState.lastSyncedTrackId = track.id;
+    jamState.prefetchedTrackId = track.id;
+    try {
+      suppressJamBroadcast(1800);
+      const data = await api("/api/jam/playback", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "set_track",
+          track,
+          isPlaying: !!isPlaying,
+          positionMs: 0,
+        }),
+      });
+      applyJamSnapshot(data);
+    } catch {}
+  };
+
   window.__jamTryNext = () => {
-    if (!jamState.inRoom || jamState.applyingRemote) return false;
+    if (!jamState.inRoom || isJamSuppressed()) return false;
     if (!jamCan("canControlPlayback")) {
       toast("Role của bạn chưa có quyền chuyển bài trong phòng Jam");
       return true;
@@ -1857,6 +2068,7 @@
 
   function startJamPolling() {
     stopJamPolling();
+    startJamDriftLoop();
     const loop = async () => {
       if (!jamState.inRoom) return;
       if (!jamState.polling) {
@@ -1869,13 +2081,16 @@
         }
       }
       if (jamState.inRoom) {
-        jamState.pollTimer = setTimeout(loop, appState.view === "jam" ? 2000 : 3500);
+        const isPlay = !!jamState.room?.state?.playback?.isPlaying;
+        const interval = isPlay ? 1000 : 2200;
+        jamState.pollTimer = setTimeout(loop, interval);
       }
     };
-    jamState.pollTimer = setTimeout(loop, 2000);
+    jamState.pollTimer = setTimeout(loop, 1000);
   }
 
   function stopJamPolling() {
+    stopJamDriftLoop();
     if (jamState.pollTimer) {
       clearTimeout(jamState.pollTimer);
       jamState.pollTimer = null;
@@ -1916,8 +2131,13 @@
   function latencyBadgeInfo() {
     const absD = Math.abs(jamState.lastDriftMs || 0);
     const rtt = Number(jamState.rttMs || 0);
-    if (absD <= 300) return { cls: "ok", text: `Khớp ${absD}ms • RTT ${rtt}ms` };
-    if (absD <= 1500) return { cls: "warn", text: `Tinh chỉnh ${absD}ms • RTT ${rtt}ms` };
+    const pb = jamState.room?.state?.playback;
+    const isBuf =
+      jamState.lastDriftAction === "loading" ||
+      (!!pb?.isPlaying && (player.isLoading || !player.active?.src || player.active?.readyState < 2));
+    if (isBuf) return { cls: "warn", text: `Đang tải nhạc… • RTT ${rtt}ms` };
+    if (absD <= 60) return { cls: "ok", text: `Khớp ${absD}ms • RTT ${rtt}ms` };
+    if (absD <= 900) return { cls: "warn", text: `Tinh chỉnh ${absD}ms • RTT ${rtt}ms` };
     return { cls: "lag", text: `Đang tua ${absD}ms • RTT ${rtt}ms` };
   }
 
@@ -2098,7 +2318,7 @@
             </div>
           </div>
           <div class="jam-room-head-right">
-            <span class="jam-sync-badge ${lat.cls}"><span class="jam-sync-dot"></span>${esc(lat.text)}</span>
+            <span id="jam-sync-badge-el" class="jam-sync-badge ${lat.cls}"><span class="jam-sync-dot"></span>${esc(lat.text)}</span>
             <button class="danger-btn jam-leave-btn" id="btn-jam-leave">Rời phòng</button>
           </div>
         </div>
@@ -2128,11 +2348,19 @@
               </div>
 
               <div class="jam-deck-tools">
-                <div class="jam-offset-stepper" title="Chỉnh lệch nhịp lời hát đồng bộ (-2.0s .. +2.0s)">
-                  <span class="jam-tool-lbl">Lệch lời</span>
-                  <button class="jam-step-btn" id="btn-jam-off-minus" ${!canCtrl ? "disabled" : ""}>−</button>
-                  <span class="jam-step-val">${Number(pb.lyricOffsetMs || 0) >= 0 ? "+" : ""}${offsetSec}s</span>
-                  <button class="jam-step-btn" id="btn-jam-off-plus" ${!canCtrl ? "disabled" : ""}>+</button>
+                <div class="jam-steppers-group">
+                  <div class="jam-offset-stepper" title="Chỉnh lệch nhịp lời hát đồng bộ (-2.0s .. +2.0s)">
+                    <span class="jam-tool-lbl">Lệch lời</span>
+                    <button class="jam-step-btn" id="btn-jam-off-minus" ${!canCtrl ? "disabled" : ""}>−</button>
+                    <span class="jam-step-val">${Number(pb.lyricOffsetMs || 0) >= 0 ? "+" : ""}${offsetSec}s</span>
+                    <button class="jam-step-btn" id="btn-jam-off-plus" ${!canCtrl ? "disabled" : ""}>+</button>
+                  </div>
+                  <div class="jam-offset-stepper" title="Tinh chỉnh độ trễ loa/Bluetooth riêng máy này (-500ms .. +500ms)">
+                    <span class="jam-tool-lbl">Trễ loa</span>
+                    <button class="jam-step-btn" id="btn-jam-aoff-minus">−</button>
+                    <span class="jam-step-val" id="jam-aoff-val">${jamState.audioOffsetMs >= 0 ? "+" : ""}${jamState.audioOffsetMs}ms</span>
+                    <button class="jam-step-btn" id="btn-jam-aoff-plus">+</button>
+                  </div>
                 </div>
                 <div class="jam-rx-bar">
                   ${JAM_REACTIONS.map((em) => `<button class="jam-rx-btn" data-jrx="${em}" title="Thả cảm xúc ${em}">${em}</button>`).join("")}
@@ -2242,6 +2470,7 @@
       jamState.room = null;
       jamState.members = [];
       jamState.me = null;
+      resetJamTransientState();
       const rxLayer = $("#jam-reaction-layer");
       if (rxLayer) rxLayer.innerHTML = "";
       updateJamIndicators();
@@ -2278,6 +2507,18 @@
     };
     $("#btn-jam-off-minus")?.addEventListener("click", () => stepOffset(-200));
     $("#btn-jam-off-plus")?.addEventListener("click", () => stepOffset(200));
+
+    const stepAudioOffset = (deltaMs) => {
+      jamState.audioOffsetMs = clampAudioOffsetMs(Number(jamState.audioOffsetMs || 0) + deltaMs);
+      try {
+        localStorage.setItem("sora_jam_audio_offset_ms", String(jamState.audioOffsetMs));
+      } catch {}
+      const valEl = $("#jam-aoff-val");
+      if (valEl) valEl.textContent = `${jamState.audioOffsetMs >= 0 ? "+" : ""}${jamState.audioOffsetMs}ms`;
+      runJamDriftLock();
+    };
+    $("#btn-jam-aoff-minus")?.addEventListener("click", () => stepAudioOffset(-25));
+    $("#btn-jam-aoff-plus")?.addEventListener("click", () => stepAudioOffset(25));
 
     stage.querySelectorAll(".jam-rx-btn[data-jrx]").forEach((b) => {
       b.addEventListener("click", () => sendJamReaction(b.dataset.jrx));

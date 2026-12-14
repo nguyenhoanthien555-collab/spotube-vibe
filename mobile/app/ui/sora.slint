@@ -644,6 +644,7 @@ export component SoraWindow inherits Window {
     in property <int> jam-latency-ms;
     in property <string> jam-sync-label;
     in property <string> jam-lyric-offset-label: "+0.0s";
+    in property <string> jam-audio-offset-label: "+0ms";
     in property <string> jam-self-role-name: "Thành viên";
     in property <color> jam-self-role-color: #94a3b8;
     in property <bool> jam-can-control-playback;
@@ -761,6 +762,7 @@ export component SoraWindow inherits Window {
     callback jam-copy-code();
     callback jam-send-reaction(string);
     callback jam-adjust-lyric-offset(int);
+    callback jam-adjust-audio-offset(int);
     callback jam-add-current();
     callback jam-play-queue(string);
     callback jam-remove-queue(string);
@@ -970,7 +972,7 @@ export component SoraWindow inherits Window {
                 background: root.jam-latency-ms > 0 && root.jam-latency-ms <= 300 ? #22c55e22 : #f59e0b22;
                 hdr-lat := Text {
                     text: root.jam-sync-label;
-                    color: root.jam-latency-ms > 0 && root.jam-latency-ms <= 300 ? #22c55e : #f59e0b;
+                    color: root.jam-latency-ms >= 0 && root.jam-latency-ms <= 60 ? #22c55e : #f59e0b;
                     font-size: 11px;
                     font-weight: 750;
                     horizontal-alignment: center;
@@ -1258,6 +1260,7 @@ export component SoraWindow inherits Window {
             latency-ms: root.jam-latency-ms;
             sync-label: root.jam-sync-label;
             lyric-offset-label: root.jam-lyric-offset-label;
+            audio-offset-label: root.jam-audio-offset-label;
             self-role-name: root.jam-self-role-name;
             self-role-color: root.jam-self-role-color;
             can-control-playback: root.jam-can-control-playback;
@@ -1277,6 +1280,7 @@ export component SoraWindow inherits Window {
             copy-room-code => { root.jam-copy-code(); }
             send-reaction(emoji) => { root.jam-send-reaction(emoji); }
             adjust-room-lyric-offset(delta) => { root.jam-adjust-lyric-offset(delta); }
+            adjust-room-audio-offset(delta) => { root.jam-adjust-audio-offset(delta); }
             add-current-to-jam => { root.jam-add-current(); }
             play-jam-queue(qid) => { root.jam-play-queue(qid); }
             remove-jam-queue(qid) => { root.jam-remove-queue(qid); }
