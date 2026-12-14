@@ -48,6 +48,38 @@ GOOGLE_FLOW_TTL_SEC = 600
 
 _VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 _SAFE_TRANSLATION = {"off", "vi", "roman", "en"}
+VALID_TASTE_GENRES = (
+    "vpop",
+    "ballad",
+    "rap_viet",
+    "indie",
+    "jpop_anime",
+    "us_uk",
+    "lofi",
+    "rnb",
+    "bolero",
+)
+_VALID_TASTE_GENRES_SET = set(VALID_TASTE_GENRES)
+
+
+def _sanitize_taste_genres(raw: Any) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        gid = str(item or "").strip().lower()
+        if gid in _VALID_TASTE_GENRES_SET and gid not in seen:
+            seen.add(gid)
+            out.append(gid)
+    return out
+
+
+def _sanitize_taste_explore(raw: Any, default: int = 35) -> int:
+    try:
+        return max(0, min(100, int(raw)))
+    except (TypeError, ValueError):
+        return default
 _EQ_PRESET_BANDS = {
     "flat": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     "bass": [7, 6, 5, 2, 0, 0, 1, 1, 2, 2],
@@ -1145,6 +1177,8 @@ class SoraCloudService:
             "lyricsTranslation": trans,
             "searchHistory": [],
             "endless": bool(st.get("endlessPlayback", True)),
+            "tasteGenres": _sanitize_taste_genres(st.get("tasteGenres")),
+            "tasteExplore": _sanitize_taste_explore(st.get("tasteExplore"), 35),
         }
 
     def _apply_merged_library(self, merged: dict[str, Any]) -> None:
@@ -1228,12 +1262,19 @@ class SoraCloudService:
         trans = str(winner.get("lyricsTranslation") or "off").lower()
         if trans not in _SAFE_TRANSLATION:
             trans = "off"
-        self.state_store.update({
+        patch: dict[str, Any] = {
             "theme": str(winner.get("theme") or st.get("theme") or "obsidian"),
             "audioDsp": cur_dsp,
             "lyricsBilingual": trans,
             "endlessPlayback": bool(winner.get("endless", True)),
-        })
+        }
+        if "tasteGenres" in winner or "taste_genres" in winner:
+            raw_genres = winner["tasteGenres"] if "tasteGenres" in winner else winner["taste_genres"]
+            patch["tasteGenres"] = _sanitize_taste_genres(raw_genres)
+        if "tasteExplore" in winner or "taste_explore" in winner:
+            raw_explore = winner["tasteExplore"] if "tasteExplore" in winner else winner["taste_explore"]
+            patch["tasteExplore"] = _sanitize_taste_explore(raw_explore, int(st.get("tasteExplore", 35)))
+        self.state_store.update(patch)
 
     def note_settings_changed(self) -> None:
         with self._lock:

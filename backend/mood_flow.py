@@ -1,0 +1,583 @@
+"""Sora Mood Flow — Taste Profile, Contextual Scoring & Discovery Interleaving Engine.
+
+Matches Sora Mobile (`mobile/src/mood_flow.rs`) shared IDs and behavior.
+Zero new pip dependencies (stdlib only).
+"""
+from __future__ import annotations
+
+import concurrent.futures
+import time
+import unicodedata
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+
+MOOD_PRESETS: list[dict[str, Any]] = [
+    {
+        "id": "night_drive",
+        "label": "Chạy xe đêm",
+        "subtitle": "Synthwave, city pop & indie lướt phố",
+        "accent": "#6366F1",
+        "accent2": "#A855F7",
+        "autoSleepMinutes": None,
+        "preferredHours": [20, 21, 22, 23, 0, 1, 2],
+        "keywords": ["night", "drive", "dem", "đêm", "midnight", "city", "synth", "neon", "highway", "late", "khuya", "pho", "phố"],
+        "discoveryQueries": ["synthwave night drive music", "vietnamese indie chill night"],
+    },
+    {
+        "id": "deep_focus",
+        "label": "Code tập trung",
+        "subtitle": "Lo-fi, instrumental & nhịp ổn định",
+        "accent": "#06B6D4",
+        "accent2": "#10B981",
+        "autoSleepMinutes": None,
+        "preferredHours": [9, 10, 11, 13, 14, 15, 16, 20, 21, 22],
+        "keywords": ["lofi", "lo-fi", "study", "focus", "code", "coding", "ambient", "piano", "instrumental", "beats", "chillhop", "work"],
+        "discoveryQueries": ["lofi hip hop coding focus beats", "instrumental ambient study music"],
+    },
+    {
+        "id": "rainy_chill",
+        "label": "Mưa buồn nhẹ",
+        "subtitle": "Ballad, acoustic & indie dịu êm",
+        "accent": "#38BDF8",
+        "accent2": "#64748B",
+        "autoSleepMinutes": None,
+        "preferredHours": [15, 16, 17, 18, 21, 22, 23],
+        "keywords": ["rain", "mua", "mưa", "buon", "buồn", "sad", "ballad", "acoustic", "chill", "nhẹ", "nhe", "alone", "lonely", "ost", "memory"],
+        "discoveryQueries": ["nhac buon ngay mua ballad indie", "rainy day acoustic chill songs"],
+    },
+    {
+        "id": "energy_boost",
+        "label": "Tăng năng lượng",
+        "subtitle": "Pop sôi động, rap & nhịp nhanh",
+        "accent": "#F59E0B",
+        "accent2": "#EF4444",
+        "autoSleepMinutes": None,
+        "preferredHours": [6, 7, 8, 9, 10, 16, 17, 18],
+        "keywords": ["workout", "gym", "energy", "hype", "remix", "edm", "dance", "party", "power", "fire", "upbeat", "rap", "rock", "trap", "run"],
+        "discoveryQueries": ["upbeat energy workout pop hits", "rap viet soi dong vpop dance"],
+    },
+    {
+        "id": "deep_sleep",
+        "label": "Ngủ sâu",
+        "subtitle": "Âm sắc êm dịu • Tự hẹn giờ tắt 30p",
+        "accent": "#818CF8",
+        "accent2": "#312E81",
+        "autoSleepMinutes": 30,
+        "preferredHours": [22, 23, 0, 1, 2, 3, 4],
+        "keywords": ["sleep", "ngu", "ngủ", "lullaby", "soft", "piano", "calm", "meditation", "dream", "peaceful", "slowed", "healing", "relax"],
+        "discoveryQueries": ["deep sleep soft piano ambient", "nhac nhe de ngu thu gian"],
+    },
+    {
+        "id": "daily_mix",
+        "label": "Gu của bạn",
+        "subtitle": "Pha trộn bài quen & khám phá hợp gu",
+        "accent": "#EC4899",
+        "accent2": "#38BDF8",
+        "autoSleepMinutes": None,
+        "preferredHours": list(range(24)),
+        "keywords": [],
+        "discoveryQueries": ["top trending music mix", "nhac hay chon loc"],
+    },
+]
+
+GENRE_OPTIONS: list[dict[str, Any]] = [
+    {"id": "vpop", "label": "V-Pop", "query": "vpop hits vietnam", "keywords": ["vpop", "v-pop", "viet", "việt", "sơn tùng", "son tung", "tlinh", "mono", "hieuthuhai", "hoàng thùy linh"]},
+    {"id": "ballad", "label": "Ballad", "query": "nhac ballad viet hay nhat", "keywords": ["ballad", "bản tình ca", "tình yêu", "tinh yeu", "nhớ", "thương", "yêu", "chia tay"]},
+    {"id": "rap_viet", "label": "Rap Việt", "query": "rap viet hip hop hay", "keywords": ["rap", "hip hop", "hiphop", "mc", "lil", "den", "đenvâu", "đen vâu", "binz", "karik", "b ray", "mck", "obito", "wxrdie"]},
+    {"id": "indie", "label": "Indie", "query": "indie vietnam chill", "keywords": ["indie", "acoustic", "ngọt", "ngot", "vũ.", "vu.", "chillies", "cá hồi hoang", "đá số tới", "thắng"]},
+    {"id": "jpop_anime", "label": "J-Pop / Anime", "query": "jpop anime opening ost hits", "keywords": ["anime", "ost", "op", "ed", "jpop", "j-pop", "yoasobi", "ado", "kenshi", "radwimps", "eve", "aimyon", "lisa", "vaundy"]},
+    {"id": "us_uk", "label": "US-UK", "query": "us uk pop hits billboard", "keywords": ["pop", "taylor", "weeknd", "billie", "bruno", "dua lipa", "ed sheeran", "ariana", "justin", "drake", "sza"]},
+    {"id": "lofi", "label": "Lo-fi", "query": "lofi chill beats study", "keywords": ["lofi", "lo-fi", "chillhop", "beats", "study", "instrumental", "relax"]},
+    {"id": "rnb", "label": "R&B", "query": "rnb soul chill vibes", "keywords": ["rnb", "r&b", "soul", "groove", "vibe", "neo soul", "smooth"]},
+    {"id": "bolero", "label": "Bolero", "query": "nhac bolero tru tinh hay nhat", "keywords": ["bolero", "trữ tình", "tru tinh", "quê hương", "que huong", "dân ca", "xưa"]},
+]
+
+_MOOD_MAP: dict[str, dict[str, Any]] = {m["id"]: m for m in MOOD_PRESETS}
+_GENRE_MAP: dict[str, dict[str, Any]] = {g["id"]: g for g in GENRE_OPTIONS}
+
+EARLY_SKIP_SEC = 25.0
+REPEAT_COOLDOWN_SEC = 2 * 3600
+
+
+def _fold(text: str) -> str:
+    raw = (text or "").lower().replace("đ", "d")
+    norm = unicodedata.normalize("NFKD", raw)
+    return "".join(ch for ch in norm if not unicodedata.combining(ch))
+
+
+def primary_artist(artist: str) -> str:
+    s = str(artist or "").strip()
+    if not s:
+        return "unknown"
+    head = s.split(",", 1)[0].split("&", 1)[0].split("feat.", 1)[0].split("ft.", 1)[0].strip()
+    return _fold(head) or "unknown"
+
+
+def sanitize_genres(raw: Any) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        gid = str(item or "").strip().lower()
+        if gid in _GENRE_MAP and gid not in seen:
+            seen.add(gid)
+            out.append(gid)
+    return out
+
+
+def get_mood_preset(mood_id: str) -> dict[str, Any]:
+    return _MOOD_MAP.get(str(mood_id or "").strip().lower(), _MOOD_MAP["daily_mix"])
+
+
+def list_mood_presets() -> list[dict[str, Any]]:
+    return [
+        {
+            "id": m["id"],
+            "label": m["label"],
+            "subtitle": m["subtitle"],
+            "accent": m["accent"],
+            "accent2": m["accent2"],
+            "autoSleepMinutes": m["autoSleepMinutes"],
+        }
+        for m in MOOD_PRESETS
+    ]
+
+
+def list_genre_options() -> list[dict[str, Any]]:
+    return [{"id": g["id"], "label": g["label"]} for g in GENRE_OPTIONS]
+
+
+@dataclass
+class TasteProfile:
+    selected_genres: list[str] = field(default_factory=list)
+    explore_ratio: int = 35
+
+    @classmethod
+    def from_state(cls, state: dict[str, Any] | None) -> "TasteProfile":
+        st = state if isinstance(state, dict) else {}
+        try:
+            ratio = max(0, min(100, int(st.get("tasteExplore", 35))))
+        except (TypeError, ValueError):
+            ratio = 35
+        return cls(
+            selected_genres=sanitize_genres(st.get("tasteGenres")),
+            explore_ratio=ratio,
+        )
+
+
+def _clean_track(track: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(track, dict):
+        return None
+    tid = str(track.get("id") or "").strip()
+    title = str(track.get("title") or "").strip()
+    if not tid or not title:
+        return None
+    out = {
+        "id": tid,
+        "title": title,
+        "artist": str(track.get("artist") or "Unknown Artist"),
+        "album": str(track.get("album") or ""),
+        "duration": int(track.get("duration") or 0),
+        "thumbnail": str(track.get("thumbnail") or ""),
+        "source": str(track.get("source") or "ytm"),
+    }
+    if track.get("path"):
+        out["path"] = str(track["path"])
+    return out
+
+
+def _hour_distance(h1: int, h2: int) -> int:
+    diff = abs((h1 % 24) - (h2 % 24))
+    return min(diff, 24 - diff)
+
+
+def build_mood_plan(
+    *,
+    mood_id: str,
+    taste: TasteProfile,
+    events: list[dict[str, Any]] | None = None,
+    liked_tracks: list[dict[str, Any]] | None = None,
+    recent_tracks: list[dict[str, Any]] | None = None,
+    catalog_tracks: list[dict[str, Any]] | None = None,
+    top_artists: list[str] | None = None,
+    now_ts: int | None = None,
+    current_hour: int | None = None,
+    target_size: int = 22,
+) -> dict[str, Any]:
+    """Score familiar catalog and derive seeds + discovery queries deterministically."""
+    mood = get_mood_preset(mood_id)
+    now = int(now_ts if now_ts is not None else time.time())
+    hour = int(current_hour if current_hour is not None else datetime.fromtimestamp(now).hour) % 24
+    clamped_size = max(20, min(25, int(target_size or 22)))
+
+    # Assemble candidate catalog & aggregate event statistics
+    catalog: dict[str, dict[str, Any]] = {}
+    liked_ids: set[str] = set()
+    recent_order: dict[str, int] = {}
+
+    for t in liked_tracks or []:
+        c = _clean_track(t)
+        if c:
+            catalog.setdefault(c["id"], c)
+            liked_ids.add(c["id"])
+    for idx, t in enumerate(recent_tracks or []):
+        c = _clean_track(t)
+        if c:
+            catalog.setdefault(c["id"], c)
+            recent_order.setdefault(c["id"], idx)
+    for t in catalog_tracks or []:
+        c = _clean_track(t)
+        if c:
+            catalog.setdefault(c["id"], c)
+
+    stats_by_id: dict[str, dict[str, Any]] = {}
+    artist_plays: dict[str, int] = {}
+    for ev in events or []:
+        if not isinstance(ev, dict):
+            continue
+        c = _clean_track(ev.get("track") if isinstance(ev.get("track"), dict) else ev)
+        if not c:
+            continue
+        catalog.setdefault(c["id"], c)
+        tid = c["id"]
+        ts = int(ev.get("ts") or ev.get("timestamp") or 0)
+        sec = float(ev.get("sec") if ev.get("sec") is not None else (float(ev.get("milliseconds") or 0) / 1000.0))
+        completed = bool(ev.get("completed")) or (c["duration"] > 0 and sec >= c["duration"] * 0.85)
+        st = stats_by_id.setdefault(
+            tid,
+            {"plays": 0, "completed": 0, "early_skips": 0, "last_ts": 0, "hours": []},
+        )
+        st["plays"] += 1
+        if completed:
+            st["completed"] += 1
+        elif 0.0 < sec < EARLY_SKIP_SEC:
+            st["early_skips"] += 1
+        if ts > st["last_ts"]:
+            st["last_ts"] = ts
+        if ts > 0:
+            st["hours"].append(datetime.fromtimestamp(ts).hour)
+        art_k = primary_artist(c["artist"])
+        if art_k != "unknown" and sec >= EARLY_SKIP_SEC:
+            artist_plays[art_k] = artist_plays.get(art_k, 0) + 1
+
+    # Top artist affinity set
+    fav_artists: set[str] = {primary_artist(a) for a in (top_artists or []) if primary_artist(a) != "unknown"}
+    for ak, cnt in sorted(artist_plays.items(), key=lambda kv: kv[1], reverse=True)[:10]:
+        fav_artists.add(ak)
+
+    mood_kw = [_fold(k) for k in mood.get("keywords") or []]
+    genre_kw: list[str] = []
+    for gid in taste.selected_genres:
+        g = _GENRE_MAP.get(gid)
+        if g:
+            genre_kw.extend(_fold(k) for k in g.get("keywords") or [])
+
+    scored: list[tuple[float, int, str, dict[str, Any]]] = []
+    for tid, tr in catalog.items():
+        score = 0.0
+        st = stats_by_id.get(tid)
+        last_ts = int(st["last_ts"]) if st else 0
+        if st:
+            score += min(st["plays"], 12) * 1.4
+            score += min(st["completed"], 8) * 1.0
+            # Early-skip penalty (< 25s and not completed)
+            if st["early_skips"] > 0:
+                score -= min(st["early_skips"] * 4.5, 16.0)
+            # Time-of-day match (played within +/- 2 hours of current hour)
+            if any(_hour_distance(h, hour) <= 2 for h in st["hours"]):
+                score += 2.2
+        if tid in liked_ids:
+            score += 3.0
+        if tid in recent_order:
+            score += max(0.2, 1.8 - recent_order[tid] * 0.08)
+
+        art_k = primary_artist(tr["artist"])
+        if art_k in fav_artists:
+            score += 1.4
+
+        hay = _fold(f"{tr['title']} {tr['artist']} {tr['album']}")
+        kw_hits = sum(1 for kw in mood_kw if kw and kw in hay)
+        score += min(kw_hits * 2.5, 7.5)
+        if hour in (mood.get("preferredHours") or []) and kw_hits > 0:
+            score += 1.2
+
+        if genre_kw:
+            g_hits = sum(1 for kw in genre_kw if kw and kw in hay)
+            score += min(g_hits * 1.8, 5.4)
+
+        # 2-hour repeat cooldown penalty so songs played just now rotate out
+        in_cooldown = last_ts > 0 and (now - last_ts) < REPEAT_COOLDOWN_SEC
+        if in_cooldown:
+            score -= 10.0
+
+        scored.append((score, 1 if in_cooldown else 0, tid, tr))
+
+    # Non-cooldown & higher score come first; tie-break deterministically by tid
+    scored.sort(key=lambda item: (-item[0], item[1], item[2]))
+    familiar_ranked = [item[3] for item in scored]
+    # Pick top non-local YTM seeds for Radio
+    seeds = [t for t in familiar_ranked if not str(t["id"]).startswith("local::") and t.get("source") != "local"][:3]
+
+    # Build discovery queries when explore_ratio > 20 OR catalog is empty
+    discovery_queries: list[str] = []
+    if taste.explore_ratio > 20 or len(familiar_ranked) < 6:
+        for gid in taste.selected_genres[:2]:
+            g = _GENRE_MAP.get(gid)
+            if g:
+                if mood["id"] == "daily_mix":
+                    discovery_queries.append(g["query"])
+                else:
+                    discovery_queries.append(f"{g['query']} {mood['discoveryQueries'][0].split()[0]}")
+        for dq in mood.get("discoveryQueries") or []:
+            if dq not in discovery_queries:
+                discovery_queries.append(dq)
+        discovery_queries = discovery_queries[:3]
+
+    return {
+        "mood": mood["id"],
+        "label": mood["label"],
+        "subtitle": mood["subtitle"],
+        "autoSleepMinutes": mood["autoSleepMinutes"],
+        "exploreRatio": taste.explore_ratio,
+        "selectedGenres": list(taste.selected_genres),
+        "targetSize": clamped_size,
+        "seeds": seeds,
+        "discoveryQueries": discovery_queries,
+        "familiarRanked": familiar_ranked,
+        "scoredDebug": [
+            {"id": tid, "score": round(sc, 2), "cooldown": bool(cd)}
+            for sc, cd, tid, _ in scored[:30]
+        ],
+    }
+
+
+def _pop_next_avoiding_artist(pool: list[dict[str, Any]], seen_ids: set[str], last_artist: str) -> dict[str, Any] | None:
+    fallback_idx = -1
+    for idx, tr in enumerate(pool):
+        tid = str(tr.get("id") or "")
+        if not tid or tid in seen_ids:
+            continue
+        art = primary_artist(tr.get("artist") or "")
+        if not last_artist or art != last_artist:
+            return pool.pop(idx)
+        if fallback_idx < 0:
+            fallback_idx = idx
+    if fallback_idx >= 0:
+        return pool.pop(fallback_idx)
+    return None
+
+
+def interleave_mood_queue(
+    familiar: list[dict[str, Any]],
+    radio_tracks: list[dict[str, Any]],
+    discovery_tracks: list[dict[str, Any]],
+    explore_ratio: int = 35,
+    target_size: int = 22,
+) -> tuple[list[dict[str, Any]], int, int]:
+    """Interleave familiar and explore tracks respecting ratio and avoiding back-to-back artists."""
+    limit = max(1, min(30, int(target_size or 22)))
+    ratio = max(0.0, min(1.0, float(explore_ratio) / 100.0))
+
+    fam_pool = [c for c in (_clean_track(t) for t in familiar or []) if c]
+    exp_pool: list[dict[str, Any]] = []
+    # Alternate radio & discovery so explore pool stays diverse
+    rad_clean = [c for c in (_clean_track(t) for t in radio_tracks or []) if c]
+    disc_clean = [c for c in (_clean_track(t) for t in discovery_tracks or []) if c]
+    i = j = 0
+    while i < len(rad_clean) or j < len(disc_clean):
+        if i < len(rad_clean):
+            exp_pool.append(rad_clean[i])
+            i += 1
+        if j < len(disc_clean):
+            exp_pool.append(disc_clean[j])
+            j += 1
+
+    # Remove IDs already present in familiar from explore pool if we have plenty of unique tracks
+    result: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    fam_count = 0
+    exp_count = 0
+    last_artist = ""
+
+    while len(result) < limit:
+        total_so_far = fam_count + exp_count
+        desired_exp = (total_so_far + 1) * ratio
+        prefer_explore = exp_count < desired_exp
+
+        pick = None
+        if prefer_explore:
+            pick = _pop_next_avoiding_artist(exp_pool, seen_ids, last_artist)
+            if pick is not None:
+                exp_count += 1
+            else:
+                pick = _pop_next_avoiding_artist(fam_pool, seen_ids, last_artist)
+                if pick is not None:
+                    fam_count += 1
+        else:
+            pick = _pop_next_avoiding_artist(fam_pool, seen_ids, last_artist)
+            if pick is not None:
+                fam_count += 1
+            else:
+                pick = _pop_next_avoiding_artist(exp_pool, seen_ids, last_artist)
+                if pick is not None:
+                    exp_count += 1
+
+        if pick is None:
+            break
+        seen_ids.add(pick["id"])
+        last_artist = primary_artist(pick.get("artist") or "")
+        result.append(pick)
+
+    return result, fam_count, exp_count
+
+
+class MoodFlowService:
+    """Orchestrates local TasteProfile analysis with YTM Radio & Discovery fetches."""
+
+    def __init__(
+        self,
+        *,
+        state_store: Any,
+        stats_service: Any,
+        ytm_service: Any,
+        sora_cloud: Any = None,
+    ) -> None:
+        self.state_store = state_store
+        self.stats_service = stats_service
+        self.ytm_service = ytm_service
+        self.sora_cloud = sora_cloud
+
+    def get_taste(self) -> dict[str, Any]:
+        st = self.state_store.get()
+        profile = TasteProfile.from_state(st)
+        return {
+            "tasteGenres": profile.selected_genres,
+            "tasteExplore": profile.explore_ratio,
+            "genres": list_genre_options(),
+        }
+
+    def save_taste(self, taste_genres: list[str] | None = None, taste_explore: int | None = None) -> dict[str, Any]:
+        patch: dict[str, Any] = {}
+        if taste_genres is not None:
+            patch["tasteGenres"] = sanitize_genres(taste_genres)
+        if taste_explore is not None:
+            try:
+                patch["tasteExplore"] = max(0, min(100, int(taste_explore)))
+            except (TypeError, ValueError):
+                raise ValueError("tasteExplore phải là số nguyên từ 0 đến 100.")
+        if patch:
+            self.state_store.update(patch)
+            if self.sora_cloud is not None:
+                try:
+                    self.sora_cloud.note_settings_changed()
+                except Exception:
+                    pass
+        return self.get_taste()
+
+    def _collect_local_inputs(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], list[str]]:
+        st = self.state_store.get()
+        events: list[dict[str, Any]] = []
+        if self.stats_service is not None:
+            try:
+                raw_ev = getattr(self.stats_service, "_events", None)
+                lock = getattr(self.stats_service, "_lock", None)
+                if isinstance(raw_ev, list):
+                    if lock is not None:
+                        with lock:
+                            events = list(raw_ev[-2000:])
+                    else:
+                        events = list(raw_ev[-2000:])
+            except Exception:
+                events = []
+
+        overlay: dict[str, Any] = {}
+        if self.sora_cloud is not None:
+            try:
+                overlay = self.sora_cloud.get_synced_library_overlay() or {}
+            except Exception:
+                overlay = {}
+
+        liked_ids = set(st.get("likedIds") or [])
+        liked_tracks: list[dict[str, Any]] = list(overlay.get("likedTracks") or [])
+        recent_tracks: list[dict[str, Any]] = list(st.get("recentTracks") or [])
+        catalog_tracks: list[dict[str, Any]] = list(st.get("queue") or []) + list(overlay.get("homePicks") or [])
+        for pl in st.get("localPlaylists") or []:
+            catalog_tracks.extend(pl.get("tracks") or [])
+        for tr in catalog_tracks + recent_tracks:
+            if isinstance(tr, dict) and tr.get("id") in liked_ids:
+                liked_tracks.append(tr)
+        top_artists = [str(a.get("title") or a.get("name") or "") for a in (overlay.get("savedArtists") or []) if isinstance(a, dict)]
+        return events, liked_tracks, recent_tracks, catalog_tracks, top_artists
+
+    def start_mood(self, mood_id: str, *, hour: int | None = None, target_size: int = 22) -> dict[str, Any]:
+        st = self.state_store.get()
+        taste = TasteProfile.from_state(st)
+        events, liked_tracks, recent_tracks, catalog_tracks, top_artists = self._collect_local_inputs()
+        plan = build_mood_plan(
+            mood_id=mood_id,
+            taste=taste,
+            events=events,
+            liked_tracks=liked_tracks,
+            recent_tracks=recent_tracks,
+            catalog_tracks=catalog_tracks,
+            top_artists=top_artists,
+            current_hour=hour,
+            target_size=target_size,
+        )
+
+        radio_tracks: list[dict[str, Any]] = []
+        discovery_tracks: list[dict[str, Any]] = []
+        should_fetch_remote = (
+            self.ytm_service is not None
+            and (taste.explore_ratio > 20 or len(plan["familiarRanked"]) < 10)
+        )
+        if should_fetch_remote:
+            tasks: list[tuple[str, str]] = []
+            for seed in plan["seeds"][:2]:
+                tasks.append(("radio", seed["id"]))
+            for q in plan["discoveryQueries"][:2]:
+                tasks.append(("search", q))
+
+            def _run_task(kind: str, val: str) -> tuple[str, list[dict[str, Any]]]:
+                try:
+                    if kind == "radio":
+                        return kind, list(self.ytm_service.get_radio_tracks(val, limit=18) or [])
+                    return kind, list(self.ytm_service.search(val, filter_type="songs", limit=15) or [])
+                except Exception:
+                    return kind, []
+
+            if tasks:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(tasks))) as pool:
+                    futs = [pool.submit(_run_task, k, v) for k, v in tasks]
+                    for fut in concurrent.futures.as_completed(futs):
+                        kind, res = fut.result()
+                        if kind == "radio":
+                            radio_tracks.extend(res)
+                        else:
+                            discovery_tracks.extend(res)
+
+        tracks, fam_count, exp_count = interleave_mood_queue(
+            plan["familiarRanked"],
+            radio_tracks,
+            discovery_tracks,
+            explore_ratio=taste.explore_ratio,
+            target_size=plan["targetSize"],
+        )
+        return {
+            "ok": True,
+            "mood": plan["mood"],
+            "label": plan["label"],
+            "subtitle": plan["subtitle"],
+            "autoSleepMinutes": plan["autoSleepMinutes"],
+            "exploreRatio": plan["exploreRatio"],
+            "selectedGenres": plan["selectedGenres"],
+            "seedTrackIds": [s["id"] for s in plan["seeds"]],
+            "tracks": tracks,
+            "stats": {
+                "familiarCount": fam_count,
+                "exploreCount": exp_count,
+                "totalCount": len(tracks),
+            },
+        }

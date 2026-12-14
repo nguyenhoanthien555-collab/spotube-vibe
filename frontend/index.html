@@ -91,6 +91,11 @@
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
             <span>Search</span>
           </button>
+          <button class="nav-item nav-item-jam" data-view="jam">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="9" r="3"/><circle cx="17" cy="11" r="2.5"/><path d="M3.5 19c0-3 2.5-5 5.5-5s5.5 2 5.5 5"/><path d="M15 19c.2-2.1 1.6-3.5 3.6-3.5 1.4 0 2.6.8 2.9 2.3"/></svg>
+            <span>Sora Jam</span>
+            <span id="nav-jam-dot" class="nav-live-dot" style="display:none"></span>
+          </button>
         </div>
 
         <div class="nav-section-label">Library</div>
@@ -229,6 +234,11 @@
 
     <!-- Right: Tools & Volume -->
     <div class="player-right">
+      <button id="jam-player-pill" class="jam-player-pill" style="display:none" title="Đang nghe chung trong phòng Sora Jam — bấm để mở phòng">
+        <span class="jam-pulse-dot"></span>
+        <span id="jam-player-pill-code">JAM</span>
+        <span id="jam-player-pill-count" class="jam-pill-count">1</span>
+      </button>
       <div class="sleep-wrap">
         <button id="btn-sleep" class="icon-btn subtle sleep-trigger-btn" title="Hẹn giờ tắt nhạc (Sleep Timer)">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
@@ -315,6 +325,9 @@
 
   <!-- Toast notification stack -->
   <div id="toast-root" class="toast-root"></div>
+
+  <!-- Hardware-accelerated Floating Emoji Reactions Layer (Sora Jam) -->
+  <div id="jam-reaction-layer" class="jam-reaction-layer" aria-hidden="true"></div>
 
   <!-- Dual-deck Gapless Audio Elements -->
   <audio id="deck-a" preload="auto" crossorigin="anonymous"></audio>
