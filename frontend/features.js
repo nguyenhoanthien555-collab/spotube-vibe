@@ -617,13 +617,7 @@
           openAddToPlaylistModal(track);
         } else if (act === "like") {
           const nextLiked = !appState.likedIds.has(track.id);
-          if (nextLiked) appState.likedIds.add(track.id); else appState.likedIds.delete(track.id);
-          updateLikeButton();
-          fetch("/api/rate", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ id: track.id, liked: nextLiked }),
-          }).catch(() => {});
+          setTrackLiked(track, nextLiked);
           toast(nextLiked ? `Đã thích "${track.title}"` : `Đã bỏ thích "${track.title}"`);
         } else if (act === "download") {
           triggerDownload(track);
@@ -1011,6 +1005,10 @@
                 ${tracks.length ? `<button class="primary-btn" id="btn-play-all-offline">Phát tất cả Offline</button>` : ""}
               </div>
             </div>
+            ${tracks.length ? `<div style="margin-top:10px;display:flex;gap:8px;align-items:center">
+              <input id="offline-search-input" class="modal-input" style="flex:1;height:36px" placeholder="Lọc nhanh bài hát hoặc nghệ sĩ trong cache offline..." />
+              <span id="offline-match-count" class="muted-mono" style="font-size:12px;white-space:nowrap">${tracks.length} bài</span>
+            </div>` : ""}
           </div>
           <div id="offline-tracks-table"></div>
         `;
@@ -1019,8 +1017,23 @@
           tracks.forEach((t) => { appState.prefetchStatuses[t.id] = "ready"; });
           playTracksList(tracks, 0);
         });
-        if (tracks.length) renderTrackTable($("#offline-tracks-table"), tracks);
-        else $("#offline-tracks-table").innerHTML = `<div class="empty-state">Chưa có bài hát nào trong bộ nhớ cache offline.</div>`;
+        const tableHost = $("#offline-tracks-table");
+        if (tracks.length) {
+          renderTrackTable(tableHost, tracks);
+          const filterInp = $("#offline-search-input");
+          const countLbl = $("#offline-match-count");
+          filterInp?.addEventListener("input", () => {
+            const q = (filterInp.value || "").trim().toLowerCase();
+            const filtered = q
+              ? tracks.filter((t) => `${t.title || ""} ${t.artist || ""} ${t.album || ""}`.toLowerCase().includes(q))
+              : tracks;
+            if (countLbl) countLbl.textContent = `${filtered.length}/${tracks.length} bài`;
+            if (filtered.length) renderTrackTable(tableHost, filtered);
+            else tableHost.innerHTML = `<div class="empty-state">Không tìm thấy bài phù hợp với "${esc(q)}".</div>`;
+          });
+        } else {
+          tableHost.innerHTML = `<div class="empty-state">Chưa có bài hát nào trong bộ nhớ cache offline.</div>`;
+        }
       } catch {
         $("#dl-tab-body").innerHTML = `<div class="empty-state">Không đọc được danh sách cache offline.</div>`;
       }

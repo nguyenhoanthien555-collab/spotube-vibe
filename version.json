@@ -1,7 +1,7 @@
 {
-  "version": "1.7.0",
+  "version": "1.8.0",
   "repo": "nguyenhoanthien555-collab/spotube-vibe",
   "releaseRepo": "nguyenhoanthien555-collab/Spotube_released",
   "branch": "main",
-  "changelog": "Chính thức đổi tên thành Sora (native Sora.exe hiển thị chuẩn Task Manager & 1 icon Taskbar), bổ sung Audio Pro 10-Band EQ / Crossfade / Auto-Normalize / Slowed + Reverb / Visualizer, lời bài hát Song ngữ & Phiên âm, kéo thả Queue + Context Menu, tạo/sửa Playlist Local & YouTube Music, Nghe gần đây, Hẹn giờ tắt nhạc, Mini-Player không khung 2 dòng lời, Khay hệ thống im lặng, Chế độ Offline thông minh, Tải cả Playlist kèm Tag/Cover, Mini Wrapped và Discord Rich Presence."
+  "changelog": "Đồng bộ Sora Cloud 2 chiều PC ↔ Mobile (Email/Mật khẩu + Google 1 chạm, tự động đồng bộ thư viện YouTube Music), thanh chỉnh lệch lời (Lyric Offset) trực tiếp trên Now Playing, tìm kiếm & tải theo đợt cho Cache Offline, nút kiểm tra kết nối Discord RPC cùng hàng loạt cải tiến ổn định phát nhạc (Discord IPC & SMTC)."
 }

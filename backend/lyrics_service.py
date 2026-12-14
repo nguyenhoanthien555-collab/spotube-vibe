@@ -304,6 +304,22 @@ _TTL_PLAIN = 2 * 86400
 _TTL_NONE = 6 * 3600
 
 
+class _NullYdlLogger:
+    """Suppress expected yt-dlp subtitle fallback chatter from filling sora.log."""
+
+    def debug(self, msg: str) -> None:
+        pass
+
+    def warning(self, msg: str) -> None:
+        pass
+
+    def error(self, msg: str) -> None:
+        pass
+
+
+_NULL_YDL_LOGGER = _NullYdlLogger()
+
+
 def parse_json3_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     lines: list[dict[str, Any]] = []
     for ev in events or []:
@@ -376,6 +392,7 @@ class LyricsService:
                 opts: dict[str, Any] = {
                     "quiet": True,
                     "no_warnings": True,
+                    "logger": _NULL_YDL_LOGGER,
                     "skip_download": True,
                     "writesubtitles": True,
                     "noplaylist": True,
@@ -906,7 +923,7 @@ class LyricsService:
 
     def _extract_yt_json3_subs(self, video_id: str) -> list[dict[str, Any]]:
         subs: dict[str, Any] = {}
-        for client_args in (None, {"youtube": {"player_client": ["android_music"]}}):
+        for client_args in ({"youtube": {"player_client": ["android_music"]}}, None):
             lock, ydl = self._get_subs_ydl(client_args)
             try:
                 with lock:

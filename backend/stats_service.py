@@ -93,6 +93,100 @@ class StatsService:
             self._events = []
             self._save_unlocked()
 
+    def export_sessions(self, limit: int = 1200) -> list[dict[str, Any]]:
+        """Export listening events in exact Sora Mobile CloudHistoryDoc Session format."""
+        with self._lock:
+            events = self._events[-max(1, int(limit)):]
+        out: list[dict[str, Any]] = []
+        for e in events:
+            tid = str(e.get("id") or "").strip()
+            title = str(e.get("title") or "").strip()
+            ts = int(e.get("ts") or 0)
+            sec = float(e.get("sec") or 0.0)
+            if not tid or not title or ts <= 0 or sec < 8.0:
+                continue
+            sid = str(e.get("sessionId") or f"{tid}:{ts}")
+            out.append(
+                {
+                    "id": sid,
+                    "track": {
+                        "id": tid,
+                        "title": title,
+                        "artist": str(e.get("artist") or "Unknown Artist"),
+                        "album": str(e.get("album") or ""),
+                        "duration": int(e.get("duration") or 0),
+                        "thumbnail": str(e.get("thumbnail") or ""),
+                        "source": str(e.get("source") or "ytm"),
+                    },
+                    "timestamp": ts,
+                    "milliseconds": int(round(max(0.0, min(7200.0, sec)) * 1000)),
+                }
+            )
+        return out
+
+    def merge_cloud_sessions(self, sessions: list[dict[str, Any]]) -> int:
+        """Merge remote Mobile/Cloud sessions into local listening log without duplicates."""
+        if not sessions:
+            return 0
+        added_or_updated = 0
+        with self._lock:
+            index_by_key: dict[str, int] = {}
+            for idx, ev in enumerate(self._events):
+                tid = str(ev.get("id") or "")
+                ts = int(ev.get("ts") or 0)
+                sid = str(ev.get("sessionId") or f"{tid}:{ts}")
+                index_by_key[sid] = idx
+                if tid and ts > 0:
+                    index_by_key[f"{tid}:{ts}"] = idx
+
+            for s in sessions:
+                if not isinstance(s, dict):
+                    continue
+                tr = s.get("track") or {}
+                if not isinstance(tr, dict):
+                    continue
+                tid = str(tr.get("id") or "").strip()
+                title = str(tr.get("title") or "").strip()
+                ts = int(s.get("timestamp") or 0)
+                ms = int(s.get("milliseconds") or 0)
+                sec = round(max(0.0, min(7200.0, ms / 1000.0)), 1)
+                if not tid or not title or ts <= 0 or sec < 8.0:
+                    continue
+                sid = str(s.get("id") or f"{tid}:{ts}").strip() or f"{tid}:{ts}"
+                existing_idx = index_by_key.get(sid)
+                if existing_idx is None:
+                    existing_idx = index_by_key.get(f"{tid}:{ts}")
+                if existing_idx is not None:
+                    cur = self._events[existing_idx]
+                    if sec > float(cur.get("sec") or 0.0):
+                        cur["sec"] = sec
+                        added_or_updated += 1
+                    continue
+                new_ev = {
+                    "ts": ts,
+                    "id": tid,
+                    "sessionId": sid,
+                    "title": title,
+                    "artist": str(tr.get("artist") or "Unknown Artist"),
+                    "album": str(tr.get("album") or ""),
+                    "thumbnail": str(tr.get("thumbnail") or ""),
+                    "duration": int(tr.get("duration") or 0),
+                    "source": str(tr.get("source") or "ytm"),
+                    "sec": sec,
+                    "completed": bool(tr.get("duration") and sec >= int(tr["duration"]) * 0.85),
+                }
+                index_by_key[sid] = len(self._events)
+                index_by_key[f"{tid}:{ts}"] = len(self._events)
+                self._events.append(new_ev)
+                added_or_updated += 1
+
+            if added_or_updated:
+                self._events.sort(key=lambda e: int(e.get("ts") or 0))
+                if len(self._events) > MAX_EVENTS:
+                    self._events = self._events[-MAX_EVENTS:]
+                self._save_unlocked()
+        return added_or_updated
+
     def get_summary(self, period: str = "week") -> dict[str, Any]:
         now_dt = datetime.now()
         if period == "week":

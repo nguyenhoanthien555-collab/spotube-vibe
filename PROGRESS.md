@@ -1,6 +1,367 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Phát hành chính thức Sora PC v1.8.0 & Sora Mobile v0.4.0 (`versionCode = 5`) (`2026-12-14 15:52 (+07:00)`)
+
+- **Sora PC `v1.8.0`** (`version.json` `1.8.0`, cache-bust `?v=19` trên `frontend/index.html` & `main.py`, `appVersion: "1.8.0"` trong `frontend/app.js`):
+  - Đồng bộ có chọn lọc lên `E:\Spotube` (không kéo `mobile_bridge.py` / `mobile_google.py`, giữ nguyên 100% `data/state.json` — xác thực `STATE_UNTOUCHED=True`).
+  - Kiểm thử `TestClient` trên `E:\Spotube\backend\server.py`: `/api/health` (`200`, `1.8.0`), `/api/cloud/status` (`200`, `sora-vibe-cloud`), `/api/cloud/google/start?open=0` (`200`), `/api/discord/test` (`200`), `/api/library/{liked,albums,artists}` (`200`).
+  - Đóng gói `E:\Spotube_released\Sora_Setup.exe` (`25974272` bytes / `24.77 MB`, SHA-256 `7ad89796b64b2f02fee63681b0568d89ba42ced88872969b13df5e05f9550924`); kiểm tra Reflection `.NET` xác nhận resource `version.json` = `1.8.0`, có `backend/sora_cloud.py`, và `data/` hoàn toàn rỗng (không rò rỉ dữ liệu cá nhân).
+- **Sora Mobile `v0.4.0` (`versionCode = 5`)** (`mobile/app/Cargo.toml` `0.4.0`, `mobile/app/android/AndroidManifest.xml` `versionCode="5"` / `versionName="0.4.0"`):
+  - Build `--release` (`aarch64-linux-android`, `NDK 30.0.16248370`, Skia cache `E:\sora_skia_cache\0.157.0`) và ký bằng `debug.keystore` đúng chứng chỉ phát hành trước đó (`SHA-1: 1aad3c31ea6fc6a924fa8992ce69f88fca1a3610` — hỗ trợ cập nhật đè trực tiếp trên máy người dùng và giữ nguyên đăng nhập Google Firebase).
+  - Kiểm chứng `aapt2 dump badging`: `package='app.soravibe.mobile'`, `versionCode='5'`, `versionName='0.4.0'`, `minSdkVersion: 26`, `targetSdkVersion: 35`, `native-code: 'arm64-v8a'`; `llvm-nm -u`: **0** symbol `hash_memory` thiếu.
+  - Xuất `E:\Spotube_released\Sora-Android-ARM64.apk` (`14377604` bytes, SHA-256 `a432c8594c2fc523784cb753ae5556b57e4959ff15e64926d7b397afa300d274`) và cập nhật `E:\Spotube_released\mobile_version.json` (UTF-8 không BOM).
+
+### Nâng cấp độ mượt & tính năng Sora Mobile + Đồng bộ thống nhất Google / Sora Cloud PC ↔ Mobile + Nâng cấp Sora PC (`2026-12-14 15:13 (+07:00)`)
+
+- **Sora Mobile — Độ mượt 60 FPS, phát 0ms & tính năng mới** (giữ nguyên `mobile/app/Cargo.toml` `0.3.0` chờ duyệt phát hành):
+  - **UI & Animations 60 FPS**: Nâng cấp `VisualizerBars` (`mobile/app/ui/controls.slint`) chạy trực tiếp bằng Slint `animation-tick()` ở 60 FPS không phụ thuộc timer Rust 90ms; thêm `animate width` mượt cho `SeekTrack`, `animate content-y` & chuyển màu cho `lyrics-scroll`, bỏ `viz-phase` thừa khỏi các `TrackRow`, đổi card Home sang nền đặc `Theme.current.surface` giảm overdraw FemtoVG, thêm Skeleton shimmer trên Home & Search (`mobile/app/ui/sora.slint`), đổi vòng lặp UI sang `180ms`.
+  - **Cover Cache, Home Cache & Audio Cache 300 MB**: Pre-resize JPEG thumbnail (`256px`/`720px`) trước khi lưu đĩa kèm counter `AtomicUsize` dọn cache mỗi 32 lần ghi & cập nhật ảnh theo đúng trang đang mở (`cover_cache.rs`, `lib.rs`); thêm `home_cache.json` stale-while-revalidate mở Home tức thì; thêm **300 MB LRU Disk Audio Cache** (`.head` 512 KB + `.full` atomic + hiển thị/xóa trong `settings.slint`), tự pre-resolve & prefetch 512 KB bài kế tiếp (`stream_proxy.rs`), và standby `MediaPlayer` preload pool (`SoraAudioPlayer.java` `prepareNext`/`tryAdoptStandby`).
+  - **Cử chỉ, Haptics, Queue, Lời & Màn hình khóa**: Thêm cử chỉ Mini-Player (vuốt lên mở Now Playing, vuốt trái bài tiếp, vuốt phải bài trước) kèm rung Haptic (`VIBRATE`, `SoraPlaybackService.performHaptic`); thêm chip `Tiếp theo:` trên Now Playing & nút `Xóa hàng đợi` (`queue.rs::clear_upcoming`); thêm thanh chỉnh **Lyric Offset** (`-0.5s/-0.1s/offset/+0.1s/+0.5s`) + **Tìm lời thủ công LRCLib** lưu vào `lyrics_overrides.json` (`lyrics.rs`); nâng cấp `SoraPlaybackService.java` với **ảnh bìa album thật** (`LargeIcon`, `METADATA_KEY_ALBUM_ART`, `METADATA_KEY_ART`), `METADATA_KEY_DURATION`, tiến độ `PlaybackState` và `onSeekTo`.
+- **Đồng bộ thống nhất Google / Sora Cloud PC ↔ Mobile (Zero new pip deps, giữ nguyên `firestore.rules`)**:
+  - Tạo **`backend/sora_cloud.py`** tương thích byte-for-byte với `mobile/src/sync.rs` (`schemaVersion: 1`, payload `<= 380 KiB`, owner-only `users/{uid}` và `users/{uid}/sync/{library,history,settings}`).
+  - Hỗ trợ **Đăng ký / Đăng nhập Email / Quên mật khẩu / Xóa tài khoản** và **Đăng nhập Google 1 chạm trên Sora PC** (mở trình duyệt qua `http://localhost:{port}/api/cloud/google/page?flow=...` dùng Firebase Auth `10.14.1` `signInWithPopup` + fallback `signInWithRedirect`, xác thực `idToken` độc lập phía backend bằng `accounts:lookup` -> dùng **cùng Firebase `uid`** với Sora Mobile).
+  - **Tự động mirror thư viện YouTube Music trên PC lên Sora Cloud** (`autoMirrorYtm: true`: Likes, Playlist tiền tố `ytmpl_`, Album, Nghệ sĩ) để khi đăng nhập cùng tài khoản Google trên điện thoại sẽ nhận trọn vẹn thư viện PC và đồng bộ 2 chiều cả Likes, Playlist (`mobpl_`/`localpl_`), Lịch sử (`stats_service.export_sessions`/`merge_cloud_sessions`), Mini Wrapped và Cài đặt (`theme`, `audioDsp`, `speed`, `lyricsBilingual`, `endless`).
+  - Nối các endpoint `/api/cloud/*` (`Cache-Control: no-store`), auto-sync debounced trong `backend/server.py`, trộn dữ liệu cloud vào `/api/library/{liked,albums,artists}`, thêm nút **Sora Cloud** + avatar trên sidebar, modal tài khoản và **Card 1 "Tài khoản Sora & Đồng bộ PC ↔ Mobile"** trong Settings (`frontend/index.html`, `frontend/app.js`, `frontend/styles.css`).
+- **Hoàn thiện Sora PC**:
+  - Thêm thanh **Lyric Offset trực tiếp** (`-0.5s`, `-0.1s`, `[offset]`, `+0.1s`, `+0.5s`) ngay trên Now Playing (cập nhật câu hát tức thì + lưu debounced); thêm ô **lọc nhanh** trong tab Cache phát Offline (`frontend/features.js`) và nâng cấp `renderTrackTable()` lên **chunked rendering** (60 bài/đợt qua `IntersectionObserver` + nút `Tải thêm` khi `> 80` bài).
+  - Thêm `DiscordRPCService.test_connection()` (`backend/discord_rpc.py`), `POST /api/discord/test`, nút **Kiểm tra** và hướng dẫn rõ khi Discord từ chối Client ID.
+  - Bổ sung cập nhật `navigator.mediaSession.setPositionState` định kỳ cho Windows Media Controls / SMTC (`frontend/app.js`).
+- **Kiểm chứng thực tế & Tài nguyên đĩa**:
+  - **Rust core tests**: `sora-mobile-core` **32/32 pass** (`CARGO_TARGET_DIR=E:\sora_cargo_target`).
+  - **Python tests & JS syntax**: `tests.test_sora_cloud_pc tests.test_pc_playback_stability tests.test_audio_stream tests.test_mobile_google` **15/15 pass trong `1.648s`**; `backend.lyrics_service` pass cả chế độ Rust `.pyd` và `FAST_ANYTHING_DISABLE=1`; `node --check frontend/app.js` & `frontend/features.js` exit `0`.
+  - **Live Firebase E2E 2-way Sync (`sora-vibe-cloud`)**: Tạo tài khoản tạm -> đẩy `library`, `history`, `settings` lên Firestore thật (**0 lỗi `PERMISSION_DENIED`**) -> kéo sang thiết bị 2 khớp hoàn toàn (liked, playlist, session, theme `tokyo-night`, dịch `vi`) -> xóa tài khoản tạm sạch sẽ.
+  - **Android builds (`NDK 30.0.16248370`, Skia cache tại `E:\sora_skia_cache`)**: Build thành công `x86_64` debug APK (`E:\sora_cargo_target\debug\apk\sora-mobile.apk`) và `aarch64-linux-android --release` `libsora_mobile.so` (`llvm-nm -u` **0** symbol `hash_memory` thiếu). Ổ `C:` giữ sạch **41.25 GB trống**, ổ `E:` **172.22 GB trống**.
+  - **Kiểm chứng trực quan trên thiết bị thật/emulator**:
+    - Mobile (`Yuna_API35`): Home (`v9_01_home.png`), vuốt lên Mini-Player mở Now Playing kèm Visualizer 60 FPS & chip `Tiếp theo:` (`v9_02_now_playing.png`), tab Lời + nút `Tìm lời` (`v9_03_lyrics_offset.png`), Queue + `Xóa hàng đợi` (`v9_04_queue.png`), Notification MediaStyle Android 15 có **ảnh bìa thật tràn viền** (`v9_05_notif.png`), vuốt trái Mini-Player chuyển tức thì sang `Kẻ Say Tình 3` (`v9_06_after_swipe_next.png`), **0** crash `AndroidRuntime:E`.
+    - Sora PC: `/api/cloud/google/page` trả HTTP `200` (5384 bytes), `/api/discord/test` hoạt động sạch, chụp và soi `sora_pc_upgrade_nowplaying.png` (thanh Lyric Offset + nút Sidebar Sora Cloud), `sora_pc_upgrade_settings.png` (Card 1 Sora Cloud + Google 1 chạm), `sora_pc_upgrade_discord.png` (badge + nút Kiểm tra).
+  - **Chưa phát hành**: Giữ nguyên `version.json` (`1.7.0`), `mobile/app/Cargo.toml` (`0.3.0`), chưa đẩy sang `E:\Spotube_released` theo chốt chặn `AGENTS.md`.
+
+### Sửa triệt để lỗi treo phát nhạc trên Sora PC (Discord IPC Deadlock & Audio Stream Hardening) (`2026-12-14 06:49 (+07:00)`)
+
+- **Nguyên nhân gốc đã được chứng minh trực tiếp (không phải do mạng nhà)**:
+  - Trên máy có chạy Discord Desktop (`\\.\pipe\discord-ipc-0`), quá trình handshake `OP_HANDSHAKE` trong `backend/discord_rpc.py` gọi `fh.read(8)` đồng bộ **không có timeout** trong khi vẫn giữ `self._lock`, khiến `_worker_loop` bị treo 8–90+ giây; đồng thời nhánh `if now < next_retry and not dirty: continue` bỏ qua thời gian chờ retry mỗi khi có cập nhật trạng thái phát.
+  - Ở `backend/server.py`, `@app.post("/api/state")` trước đây khai báo `async def` chạy trực tiếp trên event loop đơn luồng của `uvicorn`, gọi `discord_rpc.configure(...)` mỗi khi đổi bài / `scheduleSaveState()` -> kẹt chờ `discord_rpc._lock` -> **đóng băng toàn bộ máy chủ cục bộ `127.0.0.1:14820`** (đo thực tế `/api/discord/status` mất `4.021s`, `/api/health` và `/static/styles.css` timeout để lại socket `CloseWait`).
+  - Lỗi phụ góp phần: `backend/audio_engine.py` khóa toàn bộ `prewarm`/`prefetch`/`/api/stream` sau một `ydl_lock` dùng chung và dùng `filesize_approx` gây `RuntimeError: Response content shorter than Content-Length`; `E:\Spotube\backend\server.py` v1.7.0 thiếu `open_range()` kiểm tra byte đầu trước khi trả HTTP `200`/`206` và dùng `BaseHTTPMiddleware`; `main.py` không lọc log `ConnectionResetError: [WinError 10054]` từ `ProactorEventLoop`; `frontend/app.js` tự retry `?refresh=1` cả khi bài đã cache và không giới hạn số lần bỏ qua bài liên tiếp.
+- **Khắc phục toàn diện (giữ nguyên `version.json` = `1.7.0` & chưa phát hành `Spotube_released` theo `AGENTS.md`)**:
+  - **`backend/discord_rpc.py`**: Cài đặt `_WinNamedPipe` Overlapped I/O (`FILE_FLAG_OVERLAPPED` + `CancelIoEx`, timeout cứng `2.0s`); tách toàn bộ kết nối/gửi/đóng pipe ra ngoài `self._lock`; biến `configure()` thành no-op khi `enabled` và `client_id` không đổi; áp dụng backoff `15s → 30s → 60s` vô điều kiện kể cả khi `dirty=True`; `shutdown()` `join(timeout=0.05)`.
+  - **`backend/server.py`**: Thay `BaseHTTPMiddleware` bằng pure ASGI `_CacheControlMiddleware`; chuyển `POST /api/state` sang hàm đồng bộ `def update_state(body: dict[str, Any] = Body(...))`; chuẩn hóa `api_stream` dùng `audio_engine.open_range(...)` và cập nhật `Content-Length` / `Content-Range` sau khi probe xong upstream.
+  - **`backend/audio_engine.py` & `backend/lyrics_service.py`**: Dùng instance `yt_dlp.YoutubeDL` theo từng thread (`threading.local()`), tắt log nhiễu fallback qua `_NullYdlLogger`, bỏ dùng `filesize_approx` làm `content_length`, đồng bộ `orig_si` từ `Content-Range`, cache `cache_stats()` `4.0s` (tự làm mới khi tải/xóa cache), và ưu tiên `android_music` trước `None` trong `_extract_yt_json3_subs`.
+  - **`main.py` & `frontend/app.js`**: Bổ sung `_trim_log_if_large()` xoay vòng `sora.log` khi >5 MB và `loop_factory` bỏ qua `WinError 10054` trên `ProactorEventLoop`; thêm circuit breaker `consecutiveErrors >= 3` trên `DualDeckEngine`, khôi phục lỗi non-`AbortError` trong `loadAndPlay()`, thử phát lại từ cache trước khi ép `?refresh=1`, chống gọi trùng `handleStreamError()`, và thêm cờ `prefetchPollInFlight` cho polling `/api/prefetch/status`.
+- **Kiểm chứng thực tế**:
+  - Regression unit/integration tests (`tests/test_pc_playback_stability.py` + suite sẵn có): **16/16 pass trong `1.197s`** (kiểm chứng pipe treo không block API `< 0.1s`, `POST /api/state` đồng bộ không block `/api/health`, pure ASGI middleware, HTTP `502` khi `open_range` rỗng, `filesize_approx` không lọt vào `content_length`, `cache_stats` TTL, và Rust `.pyd` + `FAST_ANYTHING_DISABLE=1`).
+  - Đồng bộ có chọn lọc lên `E:\Spotube` (giữ nguyên 100% `data/state.json` 69 bài & `version.json` `1.7.0`), chạy live `E:\Spotube\Sora.exe` song song với Discord Desktop (`\\.\pipe\discord-ipc-0`): stress test **0 lỗi/0 timeout**, `/api/discord/status` & presence giảm từ **`4.021s–90s`** xuống **`0.8ms–19.3ms`**, `/api/health` 20x đạt `min=0.9ms p99=22.9ms` (`max=54.2ms` khi tải 16 luồng đồng thời kèm stream YouTube chưa cache), `/api/stream` trả HTTP `206` chính xác (`content-length: 3433755`), `sora.log` **0** `WinError 10054` / `Response content shorter than Content-Length`.
+  - Kiểm chứng tương tác & thị giác trên cửa sổ `Sora.exe` thực tế: bấm Phát (`Harvey`) và chuyển bài kế tiếp (`What Once Was`, tiến độ đạt `00:04 / 04:15`, lyric đồng bộ, buffer nạp trước mượt mà, `Next Ready • 0ms`), rồi tạm dừng sạch.
+
+### Ra mắt Tài khoản Sora Cloud (Email + Google 1 chạm) & phát hành Sora Mobile v0.3.0 (`versionCode = 4`) (`2026-12-13 23:46 (+07:00)`)
+
+- **Hạ tầng Firebase Cloud (`sora-vibe-cloud`, Spark Free Tier)**:
+  - Kích hoạt Firebase Authentication (**Email/Password** + **Google Sign-In**) và Cloud Firestore (`asia-southeast1`), cấu hình [`.firebaserc`](.firebaserc), [`firebase.json`](firebase.json), [`firestore.rules`](firestore.rules) và [`firestore.indexes.json`](firestore.indexes.json) (quy tắc owner-only nghiêm ngặt cho `users/{uid}` và `users/{uid}/sync/{section}` với giới hạn payload `<= 400,000` bytes).
+  - Đăng ký app Android `app.soravibe.mobile` kèm SHA-1 `1aad3c31ea6fc6a924fa8992ce69f88fca1a3610`, bật **Custom URI scheme** cho Android OAuth client `254750877725-3ku2fs1uooku9o35cqbe7miiuf9bdh08` và xác nhận OAuth Audience ở trạng thái **In production** (scopes `openid email profile`, không giới hạn 100 người dùng).
+- **Đồng bộ & Tài khoản Sora Cloud (`mobile/src/sync.rs`, `sora_cloud.rs`, `google_oauth.rs`, `GoogleOAuthActivity.java`, `lib.rs`)**:
+  - Thêm `mobile/src/sync.rs` (schema v1, gộp union không mất dữ liệu từ chế độ Khách sang Sora Cloud cho thư viện yêu thích, playlist, album/nghệ sĩ đã lưu, lịch sử nghe & phiên thống kê, LWW cài đặt giao diện/EQ/DSP/tốc độ/dịch lyric/`endless`, kẹp kích thước payload an toàn ở `380 KiB`; giữ riêng `queue`, `offline`, `desktop_url` và toàn bộ nhạc tải offline trên từng thiết bị).
+  - Thêm client REST Firebase Auth + Firestore (`sora_cloud.rs`) không phụ thuộc crate ngoài mới (đăng ký, đăng nhập, đổi tên hiển thị, gửi email đặt lại mật khẩu, xóa vĩnh viễn tài khoản kèm 3 sync sub-docs, gia hạn token tự động, thông báo lỗi tiếng Việt).
+  - Triển khai đăng nhập Google 1 chạm qua Chrome Custom Tab (`GoogleOAuthActivity.java` + `google_oauth.rs` PKCE `S256` + `accounts:signInWithIdp` qua Android/JNI), kết nối auto-sync debounced `2.5s` và đánh thức vòng lặp UI tức thì trong `mobile/app/src/lib.rs`.
+- **Giao diện Tài khoản & Điểm truy cập (`account.slint`, `settings.slint`, `sora.slint`)**:
+  - Tạo trang toàn màn hình [`account.slint`](mobile/app/ui/account.slint) (`page == 14`, ẩn Mini-Player và Bottom Nav): chuyển đổi Đăng nhập / Đăng ký, Quên mật khẩu, ngăn cách `— hoặc —` + thẻ nổi bật **Tiếp tục với Google (Mở nhanh qua Chrome)**, hồ sơ avatar chữ cái đầu, nút **Đồng bộ ngay**, đổi tên hiển thị và **Xóa tài khoản** 2 bước giữ nguyên nhạc offline.
+  - Bổ sung nút Avatar tròn trên thanh tiêu đề chính ([`sora.slint`](mobile/app/ui/sora.slint)) và nâng cấp Card 1 [`settings.slint`](mobile/app/ui/settings.slint) thành **Tài khoản Sora Cloud** (giữ phần nhập phiên YouTube Music thu gọn làm tùy chọn nâng cao).
+- **Kiểm chứng thực tế**:
+  - Rust unit tests: `sora-mobile-core` **32/32 pass** (`14` lib + `4` downloads + `5` lyrics_parity + `9` queue_parity), `sora-mobile` desktop `--lib` **34/34 pass** (bao gồm `sora_cloud::tests` & `google_oauth::tests`).
+  - Máy ảo `Yuna_API35` (Android 15): kiểm chứng trực tiếp đăng ký Email/Mật khẩu + đồng bộ Cloud đầu tiên, đổi tên (`Sora Tester` → `Sora Renamed`), đăng xuất vẫn giữ nguyên bài offline (`A Orca Queue Alpha`), đăng nhập lại khôi phục chuẩn tên & trạng thái đồng bộ, xác nhận xóa tài khoản 2 bước dọn sạch tài khoản thử, và **Tiếp tục với Google** mở mượt Chrome Custom Tab tới màn hình Google OAuth chính thức (0 lỗi `Error 400`, 0 cảnh báo trình duyệt không an toàn, `logcat` 0 crash).
+  - Đóng gói & phát hành **Sora Mobile `v0.3.0` (`versionCode = 4`)** lên `nguyenhoanthien555-collab/Spotube_released` (`2cbd09f`, giữ nguyên Sora PC `v1.7.0`): `Sora-Android-ARM64.apk` (`14,193,284` bytes, SHA-256 `3c83c535d607ea148946cc50463e4a870c82ddf65565749256a0103d4fcd77b0`, `arm64-v8a`, `0` `__hash_memory`, ký `SHA-1: 1aad3c31ea6fc6a924fa8992ce69f88fca1a3610`); xác minh GitHub Raw `mobile_version.json` & `HEAD Sora-Android-ARM64.apk` trả HTTP `200`.
+
+### Sửa triệt để lỗi `MediaPlayer error (1, -1004)` & phát hành Sora Mobile v0.2.1 (`versionCode = 3`) (`2026-12-13 22:20 (+07:00)`)
+
+- **Chẩn đoán chính xác nguyên nhân gốc trên Android 15 & luồng YouTube**:
+  - Qua kiểm tra `logcat` sống (`MediaHTTPConnection: unexpected end of stream` tại đúng byte `1,048,576`, `NuCachedSource2: source returned error -1010`, `MPEG4Extractor: i/o error` → `MediaPlayer error (1, -1004)`) và probe trực tiếp các endpoint InnerTube, phát hiện YouTube áp tường **GVS PO-Token HTTP 403** đúng tại mốc **1 MB (`1,048,576 B` ≈ 54–60s)** đối với `ANDROID_VR` (`1.60.19`) và `IOS` (`20.10.4`), trong khi hàm `probe_stream_readable()` cũ chỉ đọc `bytes=0-1023` nên bỏ lọt stream bị khóa sau 1 MB.
+  - Ngoài ra, `stream_proxy.rs` còn 3 lỗi làm đứt stream: (1) thoát sớm khỏi vòng retry khi đọc body lỗi, (2) nhánh bắt 403/404/410 chưa bắt `ureq::Error::StatusCode`, và (3) lưu cache chunk bị trả thiếu từ upstream khiến `offset_in_chunk >= chunk.len()` ngắt kết nối TCP sớm (`unexpected EOF`).
+- **Khắc phục toàn diện trên Sora Mobile (`v0.2.1`, giữ nguyên Sora PC `v1.7.0`)**:
+  - **`mobile/app/src/stream_resolver.rs`**: Đưa `VISIONOS` (`0.1`, `X-YouTube-Client-Name: 101`, kèm `visitorData` tươi lấy/cache qua `/youtubei/v1/visitor_id`) lên client ưu tiên số 1 (kiểm chứng HTTP `206` thông suốt từ byte `0` tới `EOF` trên các bài hát gặp lỗi); nâng `ANDROID_VR` lên `1.65.10` và `ANDROID_MUSIC` lên `8.12.53`; nâng cấp `probe_stream_readable()` kiểm tra thẳng tại `GVS_WALL_PROBE_OFFSET = 1_048_576`; luôn xếp fallback MP4 (`formats` / `itag=18`) ở cuối danh sách ứng viên; bổ sung `resolve_matching_length()` giữ nguyên `content_length` khi đổi URL giữa bài.
+  - **`mobile/app/src/stream_proxy.rs`**: Tăng timeout upstream (`6s/12s/25s`), viết lại `fetch_upstream_range()` ghép nối tối đa 16 sub-range bảo đảm trả đủ `expected_len` byte (không bao giờ cache chunk cụt), sửa retry 3 lần + fast-fail cho `ureq::Error::StatusCode(403|404|410)`, dùng `resolve_matching_length()` khi khôi phục chunk giữa bài, tách `direct_http_agent()` (`proxy(None)`) cho loopback, chống đua tải trùng bằng `InFlightGuard`, và đặt `MAX_ACTIVE_STREAMS = 4`.
+  - **`mobile/app/src/player.rs`, `SoraAudioPlayer.java`, `mobile/app/src/lib.rs`**: Sửa race điều kiện hủy phát trong `Drop for PlatformPlayer` (gọi `SoraAudioPlayer.release()` trước `stream_proxy::cancel_url()`), kẹp `pendingSeekMs` an toàn bằng `SEEK_CLOSEST_SYNC` trong Java, nâng cấp `try_mid_song_recover()` 3 tầng (đổi client qua proxy → phát HTTPS trực tiếp bỏ proxy → khởi động lại từ `0:00`), dừng service khi bật Offline mode, và hiển thị thông báo tiếng Việt thân thiện cho `-1004`.
+  - **`mobile/app/src/google_oauth.rs` & `mobile/src/updater.rs`**: Hoàn thiện và unit-test sẵn module Google OAuth 2.0 PKCE (`S256`, RFC 8252 qua Chrome) + YouTube Data API v3 (`fetch_channel_name`, `fetch_playlists`, `fetch_liked_songs`, `fetch_playlist_items`, `rate_video`), sẵn sàng bật trong `v0.3.0` ngay khi có Android OAuth Client ID cho `app.soravibe.mobile`.
+- **Kiểm chứng thực tế**:
+  - Rust unit tests: `sora-mobile-core` **27/27 pass**, `sora-mobile` desktop `--lib` **28/28 pass** (gồm `stream_resolver::tests::visionos_is_primary_client_with_header_101`, `stream_proxy::tests::proxy_serves_multi_chunk_stream_and_assembles_short_upstream_reads`, và 2 tests `google_oauth::tests`).
+  - Emulator `Yuna_API35` (Android 15): phát `Kẻ Say Tình 3` liên tục **>70 giây** vượt mốc `1 MB` đạt `1:10 / 4:33`, Seek + Rapid Next ×3 chuyển sang `Thành Đô` (`0:08 / 5:02`), tab sang Android Settings `26s` tiếp tục phát lên `0:39 / 5:02`; `logcat` ghi nhận **`NuCachedSource2: caching reached eos.`** cả 2 track và **0** lỗi `-1004`, **0** `MPEG4Extractor: i/o error`, **0** `unexpected end of stream`, **0** crash.
+  - Đóng gói & phát hành **Sora Mobile `v0.2.1` (`versionCode = 3`)** lên `nguyenhoanthien555-collab/Spotube_released` (`27483ad`): `Sora-Android-ARM64.apk` (`13,750,916` bytes, SHA-256 `2f502abc37c4294b7d9c196affbcede25b88a46269d8fa7b05b7c8ad3ce4ddb4`, `arm64-v8a`, **0** `__hash_memory`, ký `CN=Android Debug`), xác minh GitHub Raw `mobile_version.json` & `HEAD Sora-Android-ARM64.apk` đều trả HTTP `200`.
+
+### Phát hành Sora Mobile v0.2.0 (`versionCode = 2`) qua Self-Updater (`2026-12-13 21:15 (+07:00)`)
+
+- **Nâng phiên bản Sora Mobile (`v0.1.0` → `v0.2.0`, `versionCode = 2`)** trong `mobile/app/Cargo.toml`, `mobile/app/Cargo.lock` và `mobile/app/android/AndroidManifest.xml` (giữ nguyên hoàn toàn Sora PC `v1.7.0` tại `version.json` / `Spotube_released/version.json`).
+- **Đóng gói & phát hành lên `Spotube_released` (`958d6d2`)**:
+  - Build & ký ARM64 `Sora-Android-ARM64.apk` (`13,746,820` bytes, SHA-256 `1172ea10be1b9a9478b910a866bbf8348195fcc5daa082e0ed0ec26b19dc57b1`, cùng chứng chỉ `CN=Android Debug` để app trên điện thoại tự cập nhật trực tiếp).
+  - Xuất bản `mobile_version.json` (`version: "0.2.0"`, `versionCode: 2`) và `Sora-Android-ARM64.apk` lên `nguyenhoanthien555-collab/Spotube_released` nhánh `main`.
+  - Xác minh sống GitHub Raw đều trả HTTP `200` (`mobile_version.json` đọc chuẩn tiếng Việt, `HEAD Sora-Android-ARM64.apk` khớp `Content-Length: 13746820`), `llvm-nm -u` báo **0** ký hiệu thiếu `__hash_memory`, `sora-mobile-core` **27/27 pass**.
+
+### Sửa triệt để lỗi dừng nhạc khi chạy nền & Nâng cấp nhập phiên YouTube Music Mobile (`2026-12-13 20:01 (+07:00)`)
+
+- **Giải quyết dứt điểm lỗi tab ra ngoài màn hình chính / khóa màn hình làm nhạc tự dừng và không bật lại được**:
+  - **Android Foreground Service (`SoraPlaybackService.java`, `AndroidManifest.xml`)**: Đăng ký Foreground Service loại `mediaPlayback` (`FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MEDIA_PLAYBACK`, `POST_NOTIFICATIONS`), tạo notification điều khiển nhạc chuẩn `Notification.MediaStyle` (`Trước` / `Tạm dừng–Phát tiếp` / `Tiếp`), gắn `MediaSession` hệ thống + `PARTIAL_WAKE_LOCK` có quản lý trạng thái, và chuyển `NativeActivity` sang `launchMode="singleTask"` tránh mở trùng instance khi quay lại từ thanh thông báo. Nhờ đó Android không đóng băng tiến trình hay chặn socket proxy cục bộ khi tab sang app khác.
+  - **Non-blocking `SoraAudioPlayer.java` (`prepareAsync` + `AudioFocus` + Watchdog)**: Bọc toàn bộ `android.media.MediaPlayer` trên một `HandlerThread` riêng (`sora-mp-looper`), chuyển sang `prepareAsync()` để không bao giờ treo luồng điều khiển `sora-audio-player` khi đổi bài hoặc mạng chậm, gắn `OnPreparedListener` / `OnErrorListener` / `OnCompletionListener` đầy đủ, xử lý chuẩn `AudioManager.OnAudioFocusChangeListener` (tự nhỏ tiếng khi có thông báo, tự tạm dừng/phát tiếp khi ngắt âm thanh ngắn hạn) và `ACTION_AUDIO_BECOMING_NOISY` (tự tạm dừng khi rút tai nghe), kèm phát hiện ngắt đột ngột / quá hạn `prepare`.
+  - **Stream Proxy & Self-Healing Playback (`stream_proxy.rs`, `player.rs`, `lib.rs`)**: Bổ sung cờ hủy tức thì `cancel_url()` khi đổi bài/dừng, giảm timeout phản hồi nhanh (`5s/8s/12s`), ngắt ngay không retry vô ích khi CDN trả HTTP `403/404/410`, và thêm luồng tải trước chunk kế tiếp. Phía `player.rs` và `lib.rs` đồng bộ chuẩn xác nút Play/Pause khi dừng bất ngờ, bổ sung `UI_PLAYBACK_WAKE` + `slint::invoke_from_event_loop` đánh thức app ngay khi có sự kiện nền, tự động re-resolve URL và mở lại đúng mốc thời gian (`play_from(..., resume_ms, true)`) tối đa 2 lần nếu luồng phát đứt/kết thúc sớm giữa bài, và luôn cho phép nút Play khôi phục phát lại nếu engine từng rơi vào trạng thái lỗi.
+- **Nhập phiên YouTube Music không bị Google chặn WebView (`ImportSessionActivity.java`, `ytm_auth.rs`, `settings.slint`)**:
+  - Thay thế `YtmLoginActivity` (bị Google chặn đăng nhập trong Android WebView) bằng **`ImportSessionActivity.java`** sử dụng bộ chọn tệp hệ thống Android Storage Access Framework (`ACTION_OPEN_DOCUMENT`) để chọn trực tiếp tệp `ytmusic_session.json` / `.txt` từ Sora PC hoặc trình duyệt.
+  - Thêm bộ phân tích thông minh `parse_session_input` trong `ytm_auth.rs` + ô dán thu gọn trong Settings Card 1 (hỗ trợ JSON `ytmusic_session.json`, lệnh `Copy as cURL` từ DevTools, header `Cookie:`, và chuỗi cookie thô có `SAPISID` / `__Secure-3PAPISID`).
+- **Kiểm chứng thực tế**:
+  - Rust unit tests: `sora-mobile-core` **27/27 pass**, `sora-mobile` desktop `--lib` **23/23 pass** (gồm `ytm_auth::tests::parses_json_curl_header_and_raw_cookies`, `stream_proxy::tests::cancel_url_marks_entry_cancelled_and_removes_token`, `player::tests::coalesce_commands_*`, `player::tests::remote_command_queue_*`).
+  - Kiểm thử sống trên emulator `Yuna_API35` (Android 15, API 35): xác nhận `Settings` Card 1 (`Chọn tệp phiên` mở Android SAF Document Picker, `Dán cookie` mở ô dán inline); phát nhạc YouTube Music và tab ra Home / chuyển sang Android `Settings` liên tục **>62 giây** (tiến trình đạt `1:03 / 4:33`, `SoraPlaybackService` duy trì `isForeground=true foregroundId=4101 types=0x00000002`, `NuPlayer state(5)` không gián đoạn); hiển thị thẻ điều khiển nhạc Android 15 MediaStyle trên thanh thông báo; test `KEYCODE_MEDIA_NEXT` khi đang ở nền tự chuyển sang `NGƯỜI DƯNG`; quay lại app với `LaunchState: HOT`, thử Tạm dừng → 5s → Phát tiếp → Next nhanh 3 bài liên tiếp mượt mà, **0** lỗi `AndroidRuntime:E`.
+  - Đóng gói & ký lại APK ARM64 cho điện thoại thật tại `mobile/app/target/deliverables/Sora-Android-ARM64.apk` (`13,746,820` bytes): xác nhận `aapt2 dump badging` (`arm64-v8a`, `minSdkVersion: 26`, `targetSdkVersion: 35`, `.SoraPlaybackService`, `.ImportSessionActivity`, `singleTask`), `llvm-nm -u` (**0** ký hiệu thiếu `__hash_memory`), và `apksigner verify` hợp lệ (cùng khóa debug cert để cài đè giữ dữ liệu).
+
+### Đăng nhập Google / YouTube Music độc lập, sửa lỗi đứt nhạc giữa bài & tinh gọn UI/Hiệu năng Mobile (`2026-12-13 17:40 (+07:00)`)
+
+- **Sửa triệt để lỗi `Java exception was thrown` & đứt nhạc giữa bài**:
+  - **`mobile/app/src/stream_proxy.rs`**: Gỡ bỏ `write_timeout(20s)` trên TCP loopback proxy (`set_write_timeout(None)`) vì Android `MediaPlayer` (`NuCachedSource2`) tạm ngưng đọc socket 60–120s khi phát từ bộ nhớ đệm; bổ sung `write_all_retry` / `write_slice_chunked` theo gói 16 KB, tăng cache lên 32 chunk với cơ chế đuổi chunk xa nhất, retry upstream 4 lần có backoff, và tự động `stream_resolver::resolve(..., true)` khi URL stream hết hạn hoặc lỗi giữa chừng.
+  - **`mobile/app/src/player.rs` & `AndroidManifest.xml`**: Thêm `describe_jni_error` đọc thông báo Java exception thực từ `exception_occurred().toString()`, bật `WAKE_LOCK` + `setWakeMode(PARTIAL_WAKE_LOCK)`, xử lý an toàn `IllegalStateException` thoáng qua trong `position()` (trả `Update::Unchanged` thay vì hủy phát) và bọc an toàn `PlaybackParams`.
+  - **`mobile/app/src/lib.rs`**: Luôn dẫn cả stream đã cache qua `stream_proxy::register`, và tự động làm mới luồng phát 1 lần nếu xảy ra lỗi lúc mở bài.
+- **Tách riêng hoàn toàn khỏi Sora PC & Đăng nhập Google / YouTube Music trực tiếp trên Android**:
+  - **Android WebView (`YtmLoginActivity.java`)**: Mở màn hình đăng nhập Google / `music.youtube.com` native ngay trong app (loại bỏ `; wv` User-Agent để Google cho phép đăng nhập), tự thu cookie `__Secure-3PAPISID`/`SAPISID`, hỗ trợ đăng xuất xóa sạch WebView cookie.
+  - **Rust `ytm_auth.rs` & `youtube.rs`**: Cài đặt SHA-1 thuần Rust (RFC 3174, không thêm crate mới giữ nguyên `Cargo.lock`), ký `SAPISIDHASH`, lưu bền vững `ytm_session.json`, xác minh tài khoản `account/account_menu`, đồng bộ `FEmusic_liked_videos`, playlists/albums/artists và tim 2 chiều `like/like` / `like/removelike`.
+  - Bỏ tự động kết nối Sora PC và bỏ danh mục Kevin MacLeod khỏi trang `Khám phá` khi YouTube Music đã tải; tách giao diện Mobile không còn card ghép nối PC.
+- **Tinh gọn giao diện (Declutter) & tối ưu 60 FPS cuộn/vuốt ngang**:
+  - **Settings (`mobile/app/ui/settings.slint` & `controls.slint`)**: Gọn thành 4 card rõ ràng (**Tài khoản YouTube Music**, **Giao diện & Hình nền** với lưới danh mục 2×3, **Âm thanh & Phát nhạc** dùng `ToggleSwitch` + EQ 10 dải / Hiệu ứng nâng cao thu gọn, **Lưu trữ & Cập nhật**), thay icon mở rộng bằng vector SVG.
+  - **Home, TrackRow, Hub & Now Playing (`mobile/app/ui/sora.slint`)**: Gỡ pill `"Instant"`, gỡ nút lồng trên thẻ `Khám phá` (chỉ còn 1 `TouchArea` mỗi thẻ để vuốt ngang mượt), thay `TrackRow` sang icon không viền bỏ animation từng dòng, thiết kế lại **Now Playing** toàn màn hình với tab `[Nhạc | Lời]` ẩn Mini-Player/Bottom Nav, khóa trục ngang trên toàn bộ `ScrollView` (`horizontal-scrollbar-policy: always-off`), giới hạn giải mã ảnh `256px` cover / `720px` wallpaper (`cover_cache.rs`) và chỉ tick `viz_phase` tại trang Now Playing (tối đa 4 ảnh/tick).
+- **Kiểm chứng thực tế**:
+  - `sora-mobile-core`: 27/27 unit tests pass; `sora-mobile` desktop `--lib`: 19/19 unit tests pass (gồm `ytm_auth::tests` và `stream_proxy::tests`).
+  - Cài và kiểm thử trực tiếp bản release `x86_64` trên emulator `Yuna_API35`: kiểm chứng `Home` (nhạc YTM, vuốt ngang carousel `Khám phá`), `YtmLoginActivity` mở trang đăng nhập Google, `Now Playing` (`Nhạc` + `Lời`), `Settings` 4 card, và phát trực tiếp `Kẻ Say Tình 3` / `Cứ Đi Rồi Sẽ Đến` liên tục **>35 giây** (`NuPlayer state(5)`, `AudioTrack 44100 Hz`), 0 crash `AndroidRuntime:E` / `IllegalStateException`.
+  - Build & ký thành công bản **ARM64** cho điện thoại thật (`mobile/app/target/deliverables/Sora-Android-ARM64.apk`, `13,705,860` bytes), kiểm chứng `aapt2 dump badging` (`arm64-v8a`, `minSdkVersion: 26`, `targetSdkVersion: 35`, `WAKE_LOCK`), `llvm-nm -u` (không thiếu `__hash_memory`), `apksigner verify` hợp lệ.
+
+### Nâng cấp Sora Mobile độc lập, Audio Pro DSP, Stream Proxy, UI/Animations & Self-Updater (`2026-12-13 16:36 (+07:00)`)
+
+- **Hoạt động độc lập đầy đủ không cần Sora PC (PC Parity)**:
+  - **Home & Khám phá**: Tự động nạp bảng tin công khai `YouTube Music` (`FEmusic_home` / `FEmusic_explore` gồm `Tuyển tập nổi bật` và `Khám phá`) gộp mượt với 4 bản nhạc tích hợp sẵn (giữ đúng ràng buộc iOS XCTest).
+  - **Tìm kiếm & Bộ sưu tập**: Hỗ trợ tìm trực tiếp bài hát, `Album`, `Nghệ sĩ`, `Playlist` trên YouTube Music; nâng cấp tab `YouTube` sang bộ lọc Music Videos tốc độ cao (loại bỏ việc tải 24 trang HTML watch), làm sạch URL thumbnail `i.ytimg.com`, lưu lịch sử tìm kiếm theo thiết bị và nút xóa nhanh `×`.
+  - **Phát & Tải trực tuyến tốc độ cao (`stream_resolver.rs` + `stream_proxy.rs`)**: Giải mã stream âm thanh trực tiếp qua InnerTube (`ANDROID_VR` → `IOS` → `ANDROID_MUSIC` → `TVHTML5`), kèm proxy HTTP loopback `127.0.0.1` chia đoạn `Range` 512 KB (giải quyết tình trạng YouTube bóp băng thông GET không Range làm `NuPlayer` treo 47s → phát âm thanh chỉ sau ~2,8s; đồng bộ chunked Range cho nút `Tải bài` và `Đã tải`).
+  - **Thư viện cục bộ (`OnDeviceLibrary` — `mobile/src/library.rs`)**: Lưu trữ độc lập bài hát yêu thích (`♡`), tạo/sửa/xóa playlist `mobpl_*`, album/nghệ sĩ đã lưu ngay trên thiết bị, tự động gộp với Sora PC nếu ghép nối.
+  - **Lời bài hát & Dịch (`mobile/app/src/lyrics.rs`)**: Tra cứu LRCLIB theo tên/nghệ sĩ đã chuẩn hóa, fallback điểm số, dịch lời (Google GTX → MyMemory fallback + bộ chuyển tự Romaji/Hangul offline).
+- **Đồ họa, Hub Bento, Animations & Cuộn mượt**:
+  - Bổ sung 20 icon SVG vector trong `mobile/app/ui/icons/`, hiệu ứng nền `ambient-color` toàn màn hình từ ảnh bìa (`x: 0px; y: 0px`), gallery **Anime / Japanese** (`Dreamxiety`, `Melu-chan`, `Kourihase`...), `VisualizerBars`, `PlayingMiniBars`, hiệu ứng chuyển mượt `ease-out`, và thiết kế lại Hub **Thư viện** dạng lưới Bento 2×2 + mục `Trên thiết bị`.
+  - Khắc phục triệt để lỗi giật/khóa cuộn: thay `ScrollView` lồng ngang trong `Settings` bằng `Flickable` khóa trục ngang (`content-height: self.height`), gỡ ràng buộc `content-y` phản ứng trên `ListView` Search, gom lệnh `Command::Load` trong `player.rs`, và cập nhật ảnh bìa có chủ đích (`patch_cover_rows`) thay vì dựng lại toàn bộ `VecModel`.
+- **Audio Pro Studio & In-App Self-Updater**:
+  - Bổ sung EQ 10 dải + presets, Bass Boost, Reverb, Crossfade, Chuẩn hóa âm lượng, Visualizer trong `Settings` và kết nối JNI Android (`Equalizer`, `BassBoost`, `PresetReverb`, `LoudnessEnhancer`, dual-deck crossfade trong `player.rs`).
+  - Tích hợp kiểm tra cập nhật GitHub (`mobile/src/updater.rs`, `app_updater.rs`, `UpdateFileProvider.java`, `AndroidManifest.xml`), kiểm tra SHA-256 và gói cài APK trực tiếp trên Android.
+- **Kiểm chứng thực tế & Dọn dẹp**:
+  - Sửa lỗi link NDK (`NDK 30.0.16248370` cung cấp `_ZNSt6__ndk113__hash_memoryEPKvm` khớp `libskia.a`), build & ký thành công release APK `x86_64-linux-android` và pass `cargo check --release --locked --target aarch64-linux-android`.
+  - Chạy và kiểm chứng trực quan + `dumpsys audio` / `logcat` trên emulator `Yuna_API35` (`1080x2400`): xác nhận Home, Search mượt không snap-back, YouTube tab đủ thumbnail, phát trực tiếp `Lovers Rock` (`MediaPlayer state:started`, 44.1 kHz stereo), tải xuống vào `Đã tải` và phát lại khi bật `Offline`, đổi theme/Anime Wallpaper (`Dreamxiety`), thử nghiệm 10-band EQ, kiểm tra nút `Kiểm tra cập nhật` GitHub và 0 crash `AndroidRuntime:E`.
+  - Dọn các thư mục Rust `debug`/`scratch` cũ, giải phóng ~24,7 GB trên ổ `C:` (từ 8,74 GB lên 33,4 GB trống); giữ nguyên `mobile/app/Cargo.lock` cho workflow CI iOS trên macOS và giữ nguyên `version.json` / `E:\Spotube_released` theo quy tắc phát hành.
+
+### Mini Wrapped trên điện thoại (`2026-12-13 10:26 (+07:00)`)
+
+- **Thư viện → Thống kê** có bộ lọc 7 ngày, 30 ngày và toàn bộ, thời lượng nghe, lượt phát, chuỗi ngày, khung giờ, biểu đồ và xếp hạng. Có thể phát lại bài từ xếp hạng hoặc xóa thống kê sau khi xác nhận. Dữ liệu thống kê lưu theo thiết bị và được ghi trên luồng nền.
+- Đã thử trên Android trong Orca với “Lovers Rock” và “Cigarettes out the Window”. Sau hai lượt nghe, Mini Wrapped hiển thị 21 giây, 2 bài và 1 nghệ sĩ. Kéo thanh tua lúc tạm dừng giữ nguyên số giây nghe. Đã kiểm tra dữ liệu sau khi cài lại, ba bộ lọc, phát lại từ bảng xếp hạng, cuộn ở 329 dp, hủy rồi xác nhận xóa thống kê thử. Thư viện đã tải vẫn hiện đầy đủ. Đạt 21 kiểm thử lõi Rust và kiểm tra kiểu bộ ghi cho iPhone ARM64.
+- Ba thao tác tải, phát offline sau mở lại, và phát tiếp khi về Home đã qua kiểm thử trên iPhone 16 Simulator ở bản `55d2887`. [Kết quả iOS](https://github.com/nguyenhoanthien555-collab/spotube-vibe/actions/runs/49059759382)
+
+### Dừng tìm kiếm cũ khi nhập từ khóa mới (`2026-12-13 10:12 (+07:00)`)
+
+- Khi nhập từ khóa khác hoặc đổi nguồn, Search đánh dấu truy vấn trước là hết hiệu lực. Yêu cầu đang chờ sẽ bỏ qua phần phân tích và các luồng kiểm tra thể loại YouTube ngừng mở thêm trang. Kết quả chỉ được đưa vào giao diện nếu truy vấn vẫn là truy vấn đang mở.
+- Trên APK Android trong Orca, đã đổi từ truy vấn hướng dẫn Python sang “Lovers Rock TV Girl”, rồi chuyển nhanh qua YouTube Music, YouTube và Trong Sora. Kết quả cuối giữ đúng bài MP3 và phát được. Tìm lại hướng dẫn Python ở tab YouTube trả danh sách trống. Đạt 8 kiểm thử ứng dụng Rust.
+
+### Phiên phát nhạc của iOS (`2026-12-13 10:06 (+07:00)`)
+
+- iOS cấu hình phiên `AVAudioSession` cho nhạc và bật chế độ âm thanh nền. App kích hoạt phiên khi bắt đầu phát hoặc tiếp tục, và báo lỗi nguồn nhạc nếu AVPlayer trả trạng thái thất bại.
+- Đã kiểm tra kiểu cho trình phát trên đích Rust `aarch64-apple-ios` và chạy 20 kiểm thử lõi. Bài kiểm thử iPhone Simulator đo tiến độ bài đã lưu trước khi về Home và sau khi mở lại app. Luồng hẹn giờ Android đã được kiểm tra thêm khi app ở nền, xác nhận MediaPlayer vẫn phát trước hạn và tạm dừng đúng hạn mà tiến trình không khởi động lại.
+
+### Hẹn giờ tắt nhạc trong Now Playing (`2026-12-13 10:01 (+07:00)`)
+
+- Thêm các mốc 15, 30, 45 và 60 phút, số phút tùy chỉnh từ 1 đến 360, đếm ngược và nút hủy. Chế độ theo phút giảm âm lượng trong 8 giây cuối. Chế độ **Hết bài hiện tại** được xử lý trước Lặp và Auto-Radio.
+- Trên APK Android trong Orca, phát “Lovers Rock” đã tải, thử hủy hẹn giờ 15 phút, hẹn một phút và xác nhận MediaPlayer tạm dừng đúng hạn. Bấm phát lại tiếp tục ở vị trí đã dừng. Đã thử riêng **Hết bài hiện tại** khi bật Lặp một bài và kiểm tra luồng quay lại từ Settings ở 329 dp.
+- Đạt 20 kiểm thử lõi Rust, gồm giới hạn số phút và tỉ lệ giảm âm lượng. Đã thêm bước mở, đặt và hủy hẹn giờ vào bài kiểm thử giao diện iPhone Simulator.
+
+### Thích và bỏ thích trong Now Playing (`2026-12-13 09:47 (+07:00)`)
+
+- Điện thoại dùng cùng trạng thái thích bài của Sora PC. Chủ PC cấp quyền thích bài riêng khi bật kết nối. Link chỉ nghe xem được trạng thái và từ chối thao tác sửa. Trạng thái do API lưu riêng khỏi dữ liệu hàng đợi để lần tự lưu giao diện PC không ghi đè thay đổi từ điện thoại.
+- Đã thích, mở lại ứng dụng rồi bỏ thích một bài thử trên Android trong Orca. PyWebView của Sora PC hiển thị cùng trạng thái khi lấy lại tiêu điểm và giữ trạng thái qua lần tự lưu. Phần gửi lên YouTube Music dùng phản hồi mô phỏng và dữ liệu PC thử được lưu riêng. Đạt 18 kiểm thử lõi Rust và 8 kiểm thử Python cho bridge/OAuth.
+
+### Mở thẳng ô kết nối nguồn nhạc từ Hub (`2026-12-13 09:34 (+07:00)`)
+
+- **Cài đặt nguồn nhạc** ở thư viện đưa thẳng tới mục **Máy chủ Sora PC**. Nút quay lại đưa về đúng thư viện đang mở. Đã thực hiện kết nối bằng luồng này và thấy hai playlist thử trên bản Android trong Orca.
+- Tìm “Lovers Rock” của TV Girl trong YouTube Music. Android báo MediaPlayer 48 kHz đang phát, cửa sổ trên cùng vẫn là Sora và Now Playing hiển thị lời đồng bộ. Tải bài khi đang nghe, xem bài hiện ngay trong Đã tải và phát lại bằng MediaPlayer sau khi tắt Wi-Fi lẫn dữ liệu.
+
+### Căn lại vùng chạm ở Hub và thêm Nghe gần đây (`2026-12-13 09:26 (+07:00)`)
+
+- Hub dùng các biểu tượng của Sora PC cho Playlists, Liked Songs, Albums, Artists và Nhạc trên máy. Hàng điều hướng giữ trọn vùng chạm tới mép phải. Vuốt dọc trong Hub, Search, danh sách bài và Hàng đợi dùng vùng cuộn của từng màn.
+- **Nghe gần đây** lưu tối đa 50 bài đã phát trên thiết bị, xếp bài mới nhất trước. Có thể phát từng bài, phát cả danh sách, thêm bài vào Hàng đợi hoặc xóa lịch sử qua bước xác nhận. Bài đã lưu có thể phát lại khi mất mạng.
+- Trên APK cuối trong Orca, chạm sát mép phải ở 329 dp mở đúng cả tám mục Hub. Đã kiểm tra danh sách Nhạc trên máy cuộn qua nhiều hàng, giữ nguyên thanh phát, và các danh sách Đã tải, Hàng đợi và Nghe gần đây có dữ liệu. Một lượt cuộn danh sách trên giả lập có trung vị 16,8 ms và khoảng dài nhất 49,4 ms giữa 58 cặp khung hình.
+- Trên cùng APK, đã tắt Wi-Fi và dữ liệu, tìm MP3 đã nhập trong Search, phát trong Sora và thấy bài xuất hiện đầu Nghe gần đây. Đã kiểm tra phát tất cả, thêm vào Hàng đợi, hủy và xác nhận xóa danh sách nghe gần đây với dữ liệu thử. Đạt 18 kiểm thử lõi Rust và 7 kiểm thử bridge/OAuth Python.
+- Bản iOS trước thay đổi Hub (`7f53057`) đã qua XCTest trên iPhone 16 Simulator, gồm mở rồi đóng bộ chọn tệp, Settings, tải bài và phát offline sau khi mở lại. [Kết quả iOS](https://github.com/nguyenhoanthien555-collab/spotube-vibe/actions/runs/49054361428)
+
+### Ghi hàng đợi trên luồng nền (`2026-12-13 09:10 (+07:00)`)
+
+- Khi đổi bài, sắp xếp hoặc bật chế độ phát, Sora cập nhật giao diện trước và gửi bản mới nhất cho luồng ghi hàng đợi. Tệp vẫn được thay thế nguyên tử. 17 kiểm thử Rust đã đạt, gồm lưu đúng thứ tự và bài đang chọn sau nhiều cập nhật liên tiếp.
+- Trên APK Android trong Orca, đã đổi thứ tự, bỏ bài, bật tắt Trộn và Lặp, chọn bài thứ hai rồi đóng và mở lại. Hàng đợi khôi phục đúng bài đang chọn, thứ tự và chế độ lặp.
+
+### Giảm công việc trên luồng giao diện khi cập nhật Thư viện (`2026-12-13 09:01 (+07:00)`)
+
+- Danh sách dùng số byte đã xác thực trong thư viện để cập nhật dung lượng, cùng chỉ mục ID để nhận diện bài đã lưu. Khi làm mới, giao diện không cần đọc lại kích thước từng tệp hoặc duyệt tất cả bài đã lưu cho mỗi hàng.
+- Trên APK Android trong Orca, đã nhập 32 tệp WAV, cuộn danh sách khi tệp còn đang được lưu, mở lại app và xác nhận Settings hiển thị đủ 40 bài gồm các bài đã tải trước đó. Một lượt cuộn danh sách ghi nhận trung vị 16,9 ms và khoảng dài nhất 66,5 ms giữa các khung hình. Kết quả chỉ mô tả lượt đo trên giả lập.
+- Đã kiểm tra lại album *Who Really Cares* từ YouTube Music, phát và tải “Cigarettes out the Window” qua Sora PC. Tab YouTube trả kết quả nhạc cho “Lovers Rock TV Girl” và danh sách trống cho truy vấn hướng dẫn Python.
+
+### Nhập tệp và phát nhạc trên máy (`2026-12-13 08:52 (+07:00)`)
+
+- **Thư viện → Nhạc trên máy** mở bộ chọn tệp của Android và iOS, nhận nhiều tệp, đọc tên bài và nghệ sĩ khi có, rồi lưu vào thư viện trong phiên đang mở. Một nội dung đã có chỉ giữ một bản theo mã băm của tệp.
+- Trên Android 15 trong Orca, đã nhập cùng lúc một MP3 có thông tin bài hát, một WAV và một tệp hỏng. Hai bài hợp lệ hiện ngay, tệp hỏng được báo lỗi, nhập lại không tạo thêm bài. Đã phát bài sau khi tắt Wi-Fi và dữ liệu, kể cả sau khi tạm di chuyển tệp nguồn và khi mở lại app. Đã tìm và phát bài đã nhập từ **Search → Trong Sora** khi thiết bị không có mạng.
+- Đạt 16 kiểm thử lõi Rust. Mã bộ chọn iOS đã qua kiểm tra kiểu cho ARM64. Kiểm thử mở và hủy bộ chọn được thêm vào XCTest iPhone Simulator.
+
+### Quản lý playlist cục bộ của PC trên mobile (`2026-12-13 00:46 (+07:00)`)
+
+- Sora PC có tùy chọn cấp quyền sửa playlist cục bộ trong mục **Phát trên điện thoại**. Đã bật và tắt quyền qua Settings trong PyWebView với dữ liệu thử riêng. Liên kết chỉ nghe giữ quyền đọc. Kiểm thử xác nhận máy chủ từ chối ghi với link sai, link đã tắt, dữ liệu quá lớn và yêu cầu gửi trực tiếp ngoài kết nối đã cấp quyền.
+- Hub có tạo, đổi tên, bỏ bài và xác nhận xóa playlist cục bộ của PC. Nút **+** trong Now Playing thêm bài hiện tại. Đã xác nhận thao tác tạo và đổi tên, thêm “Romantic Lover”, quay lại thấy bài vừa thêm, rồi bỏ bài và xóa playlist thử ở chiều rộng 329 dp trên Android 15 trong Orca. Hai playlist thử khác vẫn hiện sau khi xóa. Gửi lại cùng yêu cầu tạo trả về cùng playlist. Đạt 15 kiểm thử lõi Rust và 7 kiểm thử Python.
+
+### Gợi ý trong Hàng đợi khi phát từ Search (`2026-12-13 00:29 (+07:00)`)
+
+- Khi chọn một bài từ Search, Sora phát ngay và lấy gợi ý theo cùng API với bản PC. Gợi ý vào cuối Hàng đợi, sau các bài đã thêm bằng nút **+**. Khi chuyển bài, sửa hàng đợi hoặc bật Offline, phản hồi của yêu cầu cũ không thay đổi hàng đợi hiện tại.
+- Đã thử “Lovers Rock” trên Android 15 trong Orca. Đã thêm “Romantic Lover” trong lúc chờ, kiểm tra gợi ý xếp sau, đổi thứ tự bằng nút mũi tên, bỏ bài chờ và chuyển sang bài đã tải trước khi phản hồi về. Đã xác nhận Hàng đợi và bài đang chọn được khôi phục sau khi đóng và mở app. Đạt 15 kiểm thử lõi Rust và 6 kiểm thử Python.
+
+### Bộ lọc Search của Sora PC trên mobile (`2026-12-13 00:16 (+07:00)`)
+
+- Tab YouTube Music có bộ lọc Bài hát, Album, Nghệ sĩ và Playlist. Ba bộ lọc bộ sưu tập dùng API của Sora PC. Mở kết quả trong app để phát hoặc tải bài và quay lại đúng truy vấn, đúng bộ lọc. Khi cần kết nối, nút Kết nối PC đưa tới thẳng ô địa chỉ.
+- Đã thử trên Android 15 trong Orca với truy vấn “TV Girl”, mở album “Who Really Cares”, nghệ sĩ và playlist rồi phát “Cigarettes out the Window” trong trình phát Sora. Đã kiểm tra bộ lọc và cuộn ở 329 dp. Tab YouTube trả kết quả nhạc cho “Lovers Rock TV Girl” và trả danh sách trống cho truy vấn hướng dẫn Python.
+- Đã kiểm tra cuộn sâu, mở playlist rồi quay lại. Kết quả hiện đúng vị trí cũ, chỉ có một ảnh bìa được tải thêm trong lúc mở playlist. Một lượt cuộn trên giả lập ghi nhận trung vị 16,6 ms giữa các khung hình và khoảng dài nhất 36 ms.
+
+### Playlist PC và tải theo nhóm (`2026-12-13 00:06 (+07:00)`)
+
+- Hub mở các bài có nguồn trực tuyến trong playlist lưu trên Sora PC qua Wi-Fi. Chi tiết playlist hiển thị số bài có thể phát trên điện thoại.
+- **Tải tất cả** xếp những bài chưa có trong Đã tải. Mỗi bài được thêm vào Đã tải ngay khi tệp đã lưu, kể cả khi mục đó đang mở. Đã kiểm tra trên Android 15 với playlist PC có ba bài trực tuyến và một tệp cục bộ. Cả ba bài tải xong trong cùng phiên và “The Lazy Song” phát khi thiết bị đã tắt Wi-Fi lẫn dữ liệu di động. Đạt 14 kiểm thử Rust và 5 kiểm thử Python.
+
+### Hub và phát trong Sora trên Android (`2026-12-12 23:28 (+07:00)`)
+
+- Thư viện có sáu mục cùng hàng chạm. Thanh dưới chia đều năm mục. Cuộn dọc danh sách và cuộn ngang thẻ Home dùng vùng riêng, thanh phát giữ nguyên vị trí khi danh sách và ảnh bìa cập nhật. Đã mở các mục Hub, Settings và cuộn Search trên Android 15 trong Orca, với giao diện ở cả chiều rộng 329 dp và mặc định.
+- Search mở âm thanh từ nguồn Sora ngay trong Now Playing. Khi hai thiết bị cùng Wi-Fi, bật **Settings → Phát trên điện thoại** ở Sora PC rồi nhập địa chỉ trong **Máy chủ Sora PC** trên Android hoặc iOS. Địa chỉ chỉ cấp quyền đọc các API nhạc trong mạng nội bộ và hết hiệu lực khi tắt kết nối ở PC.
+- APK ARM64 và x86-64 qua kiểm tra chữ ký và căn chỉnh. Trên Orca, tìm và phát “Lovers Rock” của TV Girl qua nguồn PC, tạm dừng, tua tới 1:32 và tải bài. Bài xuất hiện ngay trong Đã tải và đã phát lại khi Android không có kết nối mạng. Đạt 14 kiểm thử lõi Rust và 4 kiểm thử bridge và OAuth trên Python.
+- Bản sửa Hub đã qua XCTest trên iPhone 16 Simulator, gồm Thư viện, Settings và phát bài đã tải. Gói ARM64 cho iPhone đã build, cần ký trước khi cài trên máy thật. [Kết quả iOS](https://github.com/nguyenhoanthien555-collab/spotube-vibe/actions/runs/48997758919)
+
 - **Thời gian hoàn thành**: `2026-12-10 03:58 (+07:00)`
+
+### Lời bài hát trong Now Playing
+
+- Mobile tự lấy lời qua API của Sora PC đã kết nối, dùng đúng độ lệch của bài. Khi phát từ danh mục không kết nối PC, app có thể tìm lời theo tên bài, nghệ sĩ và thời lượng qua LRCLIB. Now Playing có chế độ Synced, Plain, theo dòng đang phát và bấm dòng để tua.
+- Orca đã phát âm thanh thật và lấy lời mẫu từ LyricsService của PC. Lời tự cuộn, dòng 65 giây với độ lệch 0,5 giây tua đến vị trí hiển thị 1:04 khi bấm. Đã tải bài, tắt Wi-Fi và dữ liệu di động rồi mở lại Sora để xác nhận âm thanh và lời đã lưu trong hàng đợi vẫn sử dụng được.
+- Bản có cả Google và lời đồng bộ đã build cho iPhone ARM64. XCTest iPhone 16 Simulator đạt kiểm tra mở Thư viện, cài đặt, tải và phát Offline. Thao tác đăng nhập Google thật và luồng lời đồng bộ trên iPhone thật chưa được kiểm thử. [Kết quả và gói iOS](https://github.com/nguyenhoanthien555-collab/spotube-vibe/actions/runs/48990582560)
+
+### Đăng nhập Google trên Sora Mobile
+
+- Settings kiểm tra được phiên YouTube Music của Sora PC. Với máy chủ đã bật Google OAuth, Sora Mobile mở màn cấp quyền của Google rồi trở về app để xác nhận; có mã xác nhận dự phòng. Có thể đổi tài khoản và đăng xuất. Google OAuth cấp quyền đọc Playlists và Liked Songs theo tài khoản. Thư viện Albums và Artists của YouTube Music dùng phiên Sora PC như trước.
+- Máy chủ Sora cần một OAuth client loại **Web application**, YouTube Data API v3 và URL callback HTTPS đã đăng ký. Cấu hình môi trường `SORA_GOOGLE_CLIENT_ID`, `SORA_GOOGLE_CLIENT_SECRET` và `SORA_GOOGLE_REDIRECT_URI`. URL callback kết thúc bằng `/api/mobile/google/callback`, ví dụ `https://sora.example/api/mobile/google/callback`. Giữ dữ liệu phiên trong thư mục `data/` của dịch vụ, ngoài repo, và cấu hình proxy để bảo vệ dịch vụ Sora. [Cấu hình OAuth của Google](https://developers.google.com/identity/protocols/oauth2/web-server)
+- Kiểm thử máy chủ dùng phản hồi Google mô phỏng để xác minh PKCE, mã dùng một lần, phiên gắn đúng điện thoại, lọc nhạc trong Liked Songs và đăng xuất. APK Android đã qua luồng mở trình duyệt hệ thống, bấm Quay lại Sora, giữ phiên sau khi mở lại, mở playlist Google cùng playlist cục bộ PC, lọc nội dung Đã thích và đăng xuất trong Orca. Đã kiểm tra biên dịch phần trình duyệt xác thực iOS ARM64. Chưa có thông tin OAuth của dự án để xác nhận với tài khoản Google thật.
+
+### Đối chiếu Sora Mobile với Sora PC (`2026-12-13`)
+
+| Hạng mục | Kết quả trên mobile |
+| --- | --- |
+| Home và Search | Đã kiểm tra cuộn Home, chuyển nhanh các nguồn, giữ vị trí khi quay lại kết quả và lọc video YouTube thuộc Music trên Android. Tab YouTube Music lấy album, nghệ sĩ và playlist từ nguồn Sora PC. |
+| Phát trực tuyến, tải và Offline | Đã phát “Lovers Rock” trong trình phát Sora Android qua nguồn Sora PC, tải và thấy bài trong Đã tải khi app đang mở. Android phát lại được khi cả Wi-Fi lẫn dữ liệu đều tắt. iPhone Simulator đã tải và phát offline danh mục mẫu sau khi mở lại. Các kết quả YouTube chưa tải cần máy chủ Sora đang kết nối. |
+| Thư viện | Đã kiểm tra Hub ở 329 dp, kết nối PC, sửa playlist cục bộ, thích và bỏ thích với quyền PC, tải theo nhóm, nhập MP3/WAV và phát lại từ Nghe gần đây. Google OAuth và phản hồi YouTube Music đã được kiểm thử bằng dữ liệu mô phỏng. Chỉnh playlist của YouTube Music và kiểm thử tài khoản thật còn mở. |
+| Hàng đợi, lời và hẹn giờ | Đã kiểm tra lưu và đổi thứ tự hàng đợi, gợi ý từ PC, tự cuộn lời và tua bằng dòng lời. Hẹn giờ theo phút và hết bài đã qua kiểm thử Android, gồm hẹn một phút khi app ở nền. Dịch và chỉnh lời còn thiếu. |
+| Settings và hiệu ứng | Settings có 22 preset. Đã kiểm tra đổi theme, âm lượng, tốc độ và Offline. Ảnh nền cá nhân, EQ, crossfade, reverb, visualizer và tải trước theo Deck 2 còn thiếu. |
+| Thống kê và tích hợp hệ điều hành | Mini Wrapped lưu lịch sử theo thiết bị và đã qua kiểm thử Android. Khay Windows, Discord RPC và cơ chế tự cập nhật bản PC hiện là chức năng của bản Windows. |
+| Thiết bị và hiệu năng | Một lượt cuộn danh sách trên Android 15 trong Orca ghi nhận trung vị 16,7 ms và khoảng dài nhất 48 ms giữa 59 cặp khung hình. Gói iPhone ARM64 cần ký Apple để cài trên máy thật. Chưa đo hiệu năng trên điện thoại thật hoặc xác nhận phát nguồn YouTube trên iPhone thật. |
+
+### Hiển thị sớm kết quả YouTube đã xác nhận là nhạc (`2026-12-12 14:02 (+07:00)`)
+
+- Search hiển thị các kết quả đã xác nhận theo thứ tự YouTube và nối thêm phần còn lại vào cùng danh sách. Hai lượt đo “Adele Hello” trên cùng giả lập Orca cho kết quả đầu tiên lần lượt sau 7,9 giây trên bản trước và 4,7 giây trên bản mới.
+- Trên APK mới đã xác nhận truy vấn video hướng dẫn lập trình trả danh sách trống và MV Adele phát âm thanh 48 kHz trong trình phát nhúng. Đã kiểm tra chữ ký APK, căn chỉnh và 12 kiểm thử lõi Rust.
+
+### Trình phát YouTube trong Sora trên iPhone
+
+- Trình phát trên iPhone mở video đã chọn bằng iframe YouTube trong WKWebView, có nút Quay lại để trở về đúng kết quả tìm kiếm. Đã kiểm tra mã điều khiển cho ARM64 và xác nhận gói iPhone chứa trình phát mới. XCTest trên iPhone 16 Simulator đã qua các bước mở Thư viện, quay lại Home, đổi cài đặt, tải bài và mở lại app để phát Offline. [Kết quả iOS](https://github.com/nguyenhoanthien555-collab/spotube-vibe/actions/runs/48944289478)
+
+### Thư viện Sora PC trên Android và iOS (`2026-12-12 13:52 (+07:00)`)
+
+- Hub Thư viện mở Playlists, Liked Songs, Albums và Artists từ máy chủ Sora PC đã kết nối. Có lối tắt đến Đã tải và Hàng đợi. Khi kết nối trong Settings rồi quay lại, app tự tải mục thư viện đang mở.
+- Trong Orca, đã mở playlist cục bộ của PC, mở album và nghệ sĩ, cuộn Liked Songs với 300 bài, phát **Sneaky Snitch**, thêm bài vào hàng đợi và xác nhận bài xuất hiện ngay trong Đã tải. APK ARM64/x86-64 đã qua kiểm tra chữ ký và căn chỉnh. Kiểm tra biên dịch app, 12 kiểm thử lõi Rust và 3 kiểm thử luồng âm thanh đều đạt.
+- Thư viện hiện đọc dữ liệu từ PC. Tạo/sửa playlist, nhập tệp nhạc cục bộ và kiểm thử thư viện trên iPhone thật còn mở.
+
+### Giới hạn Search YouTube ở nội dung nhạc (`2026-12-12 13:40 (+07:00)`)
+
+- Tab YouTube xác minh danh mục Music của từng video, kể cả khi dán liên kết. Đã kiểm tra trong Orca `Adele Hello` trả MV, live và karaoke, còn `rust programming tutorial` và liên kết video Education đều bị loại. Tab YouTube Music giữ kết quả bài hát.
+- Android mở trình phát YouTube nhúng ngay trong Sora. Đã xác nhận `Hello` của Adele phát với luồng âm thanh 48 kHz trong Orca. iOS dùng cửa sổ Safari mở trong app và đã qua kiểm tra biên dịch phần gọi API. Phát YouTube nhúng chưa đưa vào thư viện Offline.
+
+### Search trực tiếp trên YouTube Music và YouTube (`2026-12-12 13:03 (+07:00)`)
+
+- Android trong Orca đã tìm “Adele Hello” trên YouTube Music và “rust programming tutorial” trên YouTube khi không còn đường nối PC. Đã cuộn danh sách, kiểm tra ảnh bìa và mở được video bằng YouTube. Tìm Trong Sora gồm danh mục đã kết nối và bài tải, còn Offline chỉ tìm bài đã lưu.
+- Với máy chủ Sora đã kết nối, kết quả hỗ trợ phát và tải trong Sora theo nguồn của PC. Đã xác minh API trả đủ tệp M4A khi yêu cầu định dạng cho iOS và trả HTTP 502 khi nguồn không có dữ liệu. Ba bài kiểm thử backend và 12 bài kiểm thử lõi Rust đạt. Vẫn đang kiểm tra phát YouTube trong app khi không có PC, thư viện đồng bộ và độ mượt trên thiết bị thật.
+
+### Kiểm tra Search với nguồn Sora PC (`2026-12-12 12:41 (+07:00)`)
+
+- APK Android kết nối backend Sora chạy cục bộ trong môi trường thử cô lập. Đã xác nhận truy vấn “Adele Hello” trả kết quả từ `/api/search`. Bài **Monkeys Spinning Monkeys** của Kevin MacLeod phát từ `/api/stream`, hiện ngay trong **Đã tải** sau khi lưu và phát lại sau khi mở app với Wi-Fi, dữ liệu di động và chuyển tiếp cổng đều đã tắt.
+- Đã tái hiện riêng lỗi backend trả HTTP 200 nhưng thiếu dữ liệu âm thanh. Đang kiểm tra phát ở lần tải đầu, hỗ trợ định dạng iOS và các màn thư viện PC.
+
+### Kiểm tra lại thao tác Android trong Orca (`2026-12-12 12:31 (+07:00)`)
+
+- Đã tái hiện trên APK 0.1.0 đã giao. Search tìm được “Bossa” trong danh mục có sẵn nhưng không tìm được “Adele”, trong khi nguồn YouTube Music của PC trả về “Hello”. Home cũ chỉ có một dãy cuộn ngang.
+- Đã sửa cuộn dọc Home, giữ dãy Khám phá cuộn ngang, giữ truy vấn khi đổi màn hình và đóng bàn phím khi bấm Enter. Search và Đã tải dựng hàng theo vùng nhìn thấy. Thay đổi nút tải và ảnh bìa cập nhật trên danh sách hiện tại để hạn chế nhảy vị trí cuộn.
+- Đã kiểm tra các thao tác trên APK mới trong Orca, gồm cuộn hai chiều ở Home, rời và quay lại Search, mở Đã tải và phát bản lưu. 12 kiểm thử lõi Rust đạt. Search nguồn PC, các mục thư viện và toàn bộ đối chiếu tính năng vẫn đang kiểm tra.
+
+### Đóng gói APK Sora 0.1.0 (`2026-12-12 11:32 (+07:00)`)
+
+- Đã build `Sora-Android-0.1.0.apk` từ `d6e4146`. Gói 23.843.534 byte gồm ARM64 và x86-64, yêu cầu Android 8.0 trở lên và dùng lại khóa ký phát triển của bản trước. Đã xác minh chữ ký v2/v3 và căn chỉnh ELF 16 KiB cho cả hai kiến trúc.
+- Đã cài đè APK trên Android 15 x86-64 trong Orca, kiểm tra mã SHA-256 của app đã cài khớp với gói và phát lại **Bossa Antigua** trong thư viện tải xuống có sẵn. 12 kiểm thử Rust đạt.
+
+### Kiểm thử Sora trên iPhone 16 Simulator (`2026-12-12 09:53 (+07:00)`)
+
+- XCTest xác nhận phát trực tuyến **Bossa Antigua**, tải bài vào **Đã tải** ngay trong phiên đang mở và đổi theme **Liquid Glass**. Sau khi bật Offline và mở lại, Sora từ chối bài chưa tải và phát được bản đã lưu. Kiểm tra dữ liệu xác nhận tệp có đủ 9.069.455 byte và Sora lưu đúng theme, tốc độ 1,5× và chế độ Offline. [Kết quả và ảnh iOS](https://github.com/nguyenhoanthien555-collab/spotube-vibe/actions/runs/48921009178)
+- Gói ARM64 dành cho iPhone đã build thành công và cần ký Apple trước khi cài lên máy thật. 12 kiểm thử lõi Rust đạt.
+
+### Settings của Sora Mobile (`2026-12-11 21:43 (+07:00)`)
+
+- Bánh răng mở Settings theo các nhóm của bản PC. Đã đưa 22 preset màu và nhóm chủ đề từ giao diện PC sang mobile. Ô nhập và các widget đổi phối màu theo preset sáng hoặc tối.
+- Âm lượng, tốc độ, chế độ Offline và Auto-Radio hoạt động và lưu qua lần mở lại. Auto-Radio thêm bài trong danh mục đang mở, ưu tiên cùng nghệ sĩ. Settings cũng hiển thị dung lượng bài tải, phiên bản và thao tác dọn ảnh bìa trong bộ nhớ.
+- Android trong Orca đã xác nhận mở Settings, đổi theme, kết nối nguồn, giữ tùy chọn sau khi mở lại, chặn bài trực tuyến khi bật Offline, phát tệp đã tải ở `1.5×` và thêm bài khi chuyển ở cuối hàng đợi. 12 kiểm thử Rust và Clippy đạt. Đã kiểm tra biên dịch riêng phần AVPlayer cho iOS ARM64.
+- `2026-12-12 08:37 (+07:00)` đã xác nhận Sora khởi chạy trên iPhone 16 Simulator và kiểm tra hai gói iOS ARM64 có Settings mới. Gói iPhone thật cần chữ ký Apple và provisioning để cài. [Kết quả build iOS](https://github.com/nguyenhoanthien555-collab/spotube-vibe/actions/runs/48804695628)
+- Các tính năng phụ thuộc YouTube Music, thư viện ảnh nền, DSP, tải trước, cập nhật trong app và tích hợp Windows vẫn cần triển khai trên mobile.
+
+### Danh mục nhạc có sẵn trên Sora Mobile (`2026-12-11 20:57 (+07:00)`)
+
+- Home hiển thị bốn bản thu đầy đủ của Kevin MacLeod theo giấy phép CC BY 4.0. Vẫn có thể kết nối nguồn HTTPS riêng và quay lại danh mục Sora trong Nguồn nhạc.
+- Phát trực tuyến **Monkeys Spinning Monkeys** dài 2:05 trong Orca. Kéo dài thời gian tải cho mạng chậm và áp dụng giới hạn riêng cho mỗi lần đọc. Trong lượt kiểm tra lại, bài tự xuất hiện trong Đã tải khi lưu xong. Tắt Wi-Fi và dữ liệu di động rồi phát và tua đến 1:39.
+- APK ARM64/x86-64 đã được ký và cài thử. Home của iPhone Simulator hiển thị danh mục khi mở và Xcode đã tạo gói iPhone ARM64 chưa ký. 10 kiểm thử lõi, kiểm thử danh mục và Clippy đạt.
+
+### Đóng gói Sora Mobile (`2026-12-11 20:03 (+07:00)`)
+
+- Thêm biểu tượng Sora trên màn hình chính của Android và iOS. APK Android 0.1.0 dùng mã Rust tối ưu, gồm `arm64-v8a` và `x86_64`, được ký bằng khóa phát triển. Đã xác minh chữ ký APK và căn chỉnh 16 KiB của thư viện native.
+- Kiểm tra APK trong Android Emulator API 35 ở Orca. Đã phát qua HTTPS, tải bài từ Now Playing, thấy bài xuất hiện ngay trong Đã tải và phát lại khi tắt Wi-Fi và dữ liệu di động. Kiểm tra thêm phát, tua và lời đồng bộ sau khi đóng rồi mở app khi mất mạng. 10 kiểm thử Rust và Clippy đạt.
+- Thiết lập workflow macOS để build Simulator và iPhone ARM64 độc lập. Đã sửa lỗi Bash 3 khi build Debug và lệnh kiểm tra kiến trúc bản iPhone. Sora mở được trên iPhone 16 Simulator và đã đối chiếu ảnh giao diện. Xcode đã tạo gói Release ARM64 cho iPhone thật. Gói này cần Apple Development Team và provisioning để ký.
+
+### Tải bài và điều khiển phát từ Now Playing (`2026-12-11 14:51 (+07:00)`)
+
+- Thêm **Tải bài**, **Trộn** và **Lặp** vào Now Playing. Trộn và Lặp dùng cùng trạng thái với Hàng đợi. Nút tải cập nhật khi đang tải hoặc đã lưu và chỉ xuất hiện khi bài có thể tải hoặc đã có bản lưu.
+- Kiểm tra trên Android Emulator API 35 trong Orca. Cho máy chủ trả lỗi HTTP 503 ở lượt tải đầu, thử lại từ Now Playing và thấy bài xuất hiện trong Đã tải ngay khi hoàn tất. Tắt Wi-Fi và dữ liệu di động, mở lại bài từ Đã tải rồi tua để kiểm tra lời đồng bộ. Đã xác nhận trạng thái Trộn và Lặp hiển thị đúng trong Hàng đợi.
+- 10 kiểm thử Rust và Clippy đạt. Đã build lại APK x86-64 và ARM64. Chưa kiểm tra trên iPhone.
+
+### Thiết kế lại Sora Mobile (`2026-12-11 14:44 (+07:00)`)
+
+- Dùng wordmark và biểu tượng từ Sora PC. Chuyển Home, Search, Đã tải và Hàng đợi xuống thanh điều hướng. Chạm tên bài ở thanh phát để mở Now Playing với bìa lớn, lời đồng bộ và thanh tua mới.
+- Kiểm tra trên Android Emulator API 35 trong Orca. Search giữ kết quả trong vùng nhìn thấy khi bàn phím mở. Bài tải xong xuất hiện trong Đã tải ngay trong phiên. Tắt Wi-Fi và dữ liệu di động rồi kiểm tra phát, tua và đồng bộ lời từ tệp đã lưu.
+- 10 kiểm thử Rust và Clippy đạt. Đã build APK x86-64 và ARM64. Giao diện dùng chung cho iOS, chưa chạy trên iPhone.
+
+### Giao diện, hàng đợi và lời Sora Mobile (`2026-12-11 14:34 (+07:00)`)
+
+- Đối chiếu giao diện PC trong Orca. Mobile dùng font Plus Jakarta Sans, dãy bìa ngang ở Home, các biểu tượng trình phát từ PC và tab **Synced / Plain** trong Now Playing.
+- Thêm xếp bài kế tiếp, đổi thứ tự, bỏ bài, trộn và lặp. Hàng đợi lưu qua lần mở lại. Lời do danh mục cung cấp được lưu cùng bài tải và có thể chạm để tua khi offline.
+- Android Emulator API 35 trong Orca đã xác nhận hàng đợi `Alpha → Gamma → Beta` cùng chế độ trộn/lặp được khôi phục sau khi mở lại. Đã tải bài khi app đang chạy, ngắt cả Wi‑Fi và dữ liệu di động, rồi chạm dòng lời thứ hai để phát từ mốc 15 giây.
+- 10 kiểm thử lõi và Clippy đạt. Đã build APK x86-64 và ARM64. Mã trình phát iOS kiểm tra biên dịch riêng đạt. Orca hiện chỉ có host Windows nên chưa chạy app trên iPhone.
+
+### Điều khiển phát trên Sora Mobile (`2026-12-11 02:31 (+07:00)`)
+
+- Thêm thanh tua, nút **Trước** và chuyển sang bài kế trong hàng đợi khi trình phát kết thúc bài. Đã thử tua gần cuối, thấy tự chuyển bài và bấm **Trước** để quay lại trên Android Emulator API 35.
+- Clippy và 9 kiểm thử lõi đạt. APK x86-64 và ARM64 đã build lại. Mã AVPlayer kiểm tra biên dịch riêng cho iOS ARM64 đạt. Kiểm tra toàn bộ app iOS trên Windows dừng vì thiếu Apple SDK và `xcrun`.
+
+### Ứng dụng thử nghiệm Sora Mobile (`2026-12-11 02:26 (+07:00)`)
+
+- Nối giao diện Rust/Slint với danh mục nhạc HTTPS, tìm kiếm, trình phát hệ thống và thư viện **Đã tải**. Nguồn nhạc hiện dùng danh mục JSON có URL phát và URL tải riêng.
+- Android Emulator API 35 đã mở APK, phát bài mẫu qua mạng, cập nhật mục **Đã tải** ngay trong phiên hoạt động và phát tệp cục bộ sau khi tắt Wi‑Fi, dữ liệu di động và ngắt máy chủ thử. Nhật ký Android ghi đủ 128.000 mẫu cho bài WAV 16 giây khi phát cục bộ. Đã kiểm tra giao diện sau khi sửa khoảng an toàn quanh thanh hệ thống.
+- Đã đóng gói APK thử nghiệm x86-64 và ARM64. APK ARM64 xác minh được chữ ký debug. Kiểm thử trên thiết bị ARM64 thật và đóng gói iOS còn cần môi trường tương ứng.
+- Phần này chưa kết nối thư viện YouTube Music theo tài khoản và chưa đạt toàn bộ tính năng của Sora PC 1.7.0.
+
+### Thư viện bài đã tải cho Sora Mobile (`2026-12-11 02:02 (+07:00)`)
+
+- Lưu riêng dữ liệu đang tải. Khi tệp hoàn tất và có thông tin bài hát, thư viện Rust phát sự kiện ngay cho màn hình đang theo dõi. Bài đã tải được ưu tiên khi chọn nguồn phát, kể cả khi mất mạng.
+- Chín kiểm thử đạt, trong đó có ba ca cho cập nhật thư viện ngay, thử lại sau mất kết nối và hai lượt tải cùng bài. Clippy và `cargo check` cho Android/iOS ARM64 đều đạt.
+- Chưa nối sự kiện vào màn hình Slint hoặc trình phát trên điện thoại. Chưa có bản cài để nghiệm thu luồng tải và nghe.
+
+### Nền tảng Rust cho Sora Mobile (`2026-12-11 01:56 (+07:00)`)
+
+- Lấy Sora PC 1.7.0 làm chuẩn. Thêm crate `mobile/` cho quy tắc hàng đợi, trộn bài, lặp, kích hoạt Radio ở cuối danh sách và đồng bộ thời gian lời bài hát.
+- Sáu kiểm thử đạt. Clippy đạt và `cargo check` đạt cho `aarch64-linux-android` và `aarch64-apple-ios`.
+- Chưa tích hợp giao diện, trình phát hoặc nguồn online. Kiểm tra mục tiêu Rust chưa bao gồm đóng gói hoặc chạy trên điện thoại.
 
 ### Phát Hành Chính Thức **Sora `v1.7.0`** & Bộ Cài 1-Click `Sora_Setup.exe` (`v1.7.0` - `2026-12-10 03:58`):
 - **Đồng bộ phiên bản & đổi tên bộ cài sang `Sora_Setup.exe` (`version.json`, `frontend/app.js`, `frontend/index.html`, `main.py`, `backend/updater.py`, `SoraLauncher.rc`, `SpotubeSetup.cs`, `scripts/build_release_exe.py`)**:
