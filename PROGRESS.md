@@ -1,5 +1,16 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Phát hành chính thức Sora PC v1.8.0 & Sora Mobile v0.4.0 (`versionCode = 5`) (`2026-12-14 15:52 (+07:00)`)
+
+- **Sora PC `v1.8.0`** (`version.json` `1.8.0`, cache-bust `?v=19` trên `frontend/index.html` & `main.py`, `appVersion: "1.8.0"` trong `frontend/app.js`):
+  - Đồng bộ có chọn lọc lên `E:\Spotube` (không kéo `mobile_bridge.py` / `mobile_google.py`, giữ nguyên 100% `data/state.json` — xác thực `STATE_UNTOUCHED=True`).
+  - Kiểm thử `TestClient` trên `E:\Spotube\backend\server.py`: `/api/health` (`200`, `1.8.0`), `/api/cloud/status` (`200`, `sora-vibe-cloud`), `/api/cloud/google/start?open=0` (`200`), `/api/discord/test` (`200`), `/api/library/{liked,albums,artists}` (`200`).
+  - Đóng gói `E:\Spotube_released\Sora_Setup.exe` (`25974272` bytes / `24.77 MB`, SHA-256 `7ad89796b64b2f02fee63681b0568d89ba42ced88872969b13df5e05f9550924`); kiểm tra Reflection `.NET` xác nhận resource `version.json` = `1.8.0`, có `backend/sora_cloud.py`, và `data/` hoàn toàn rỗng (không rò rỉ dữ liệu cá nhân).
+- **Sora Mobile `v0.4.0` (`versionCode = 5`)** (`mobile/app/Cargo.toml` `0.4.0`, `mobile/app/android/AndroidManifest.xml` `versionCode="5"` / `versionName="0.4.0"`):
+  - Build `--release` (`aarch64-linux-android`, `NDK 30.0.16248370`, Skia cache `E:\sora_skia_cache\0.157.0`) và ký bằng `debug.keystore` đúng chứng chỉ phát hành trước đó (`SHA-1: 1aad3c31ea6fc6a924fa8992ce69f88fca1a3610` — hỗ trợ cập nhật đè trực tiếp trên máy người dùng và giữ nguyên đăng nhập Google Firebase).
+  - Kiểm chứng `aapt2 dump badging`: `package='app.soravibe.mobile'`, `versionCode='5'`, `versionName='0.4.0'`, `minSdkVersion: 26`, `targetSdkVersion: 35`, `native-code: 'arm64-v8a'`; `llvm-nm -u`: **0** symbol `hash_memory` thiếu.
+  - Xuất `E:\Spotube_released\Sora-Android-ARM64.apk` (`14377604` bytes, SHA-256 `a432c8594c2fc523784cb753ae5556b57e4959ff15e64926d7b397afa300d274`) và cập nhật `E:\Spotube_released\mobile_version.json` (UTF-8 không BOM).
+
 ### Nâng cấp độ mượt & tính năng Sora Mobile + Đồng bộ thống nhất Google / Sora Cloud PC ↔ Mobile + Nâng cấp Sora PC (`2026-12-14 15:13 (+07:00)`)
 
 - **Sora Mobile — Độ mượt 60 FPS, phát 0ms & tính năng mới** (giữ nguyên `mobile/app/Cargo.toml` `0.3.0` chờ duyệt phát hành):
