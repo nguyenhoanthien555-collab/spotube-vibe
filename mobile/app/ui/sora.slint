@@ -3725,16 +3725,16 @@ export component SoraWindow inherits Window {
         y: root.page == 5 || root.page == 14
             ? max(root.safe-area-insets.top + 52px, root.height - root.safe-area-insets.bottom - 20px - self.height)
             : max(root.safe-area-insets.top + 52px, root.height - root.safe-area-insets.bottom - (root.playing-title != "" ? 132px : 68px) - self.height);
-        height: banner-text.preferred-height + 16px;
-        border-radius: 12px;
+        height: banner-text.preferred-height + 20px;
+        border-radius: 14px;
         border-width: 1px;
-        border-color: Theme.current.accent.with-alpha(0.5);
-        background: Theme.current.canvas.with-alpha(0.95);
-        drop-shadow-blur: 14px;
-        drop-shadow-color: #00000066;
+        border-color: Theme.current.strong;
+        background: Theme.current.canvas;
+        drop-shadow-blur: 18px;
+        drop-shadow-color: #000000aa;
         banner-text := Text {
-            x: 10px; y: 8px;
-            width: parent.width - 20px;
+            x: 12px; y: 10px;
+            width: parent.width - 24px;
             text: root.status;
             color: Theme.current.text;
             font-size: 12px;

@@ -4577,15 +4577,15 @@ html[data-tone="light"] .chip-btn.danger-subtle { color: #dc2626; }
 
 /* Discord Roles Modal */
 .modal-card.jam-roles-modal {
-  width: min(680px, 94vw);
-  max-height: 86vh;
+  width: min(740px, 94vw);
+  max-height: 90vh;
   overflow-y: auto;
 }
 .jam-roles-layout {
   display: grid;
   grid-template-columns: 185px minmax(0, 1fr);
   gap: 14px;
-  margin-bottom: 14px;
+  margin-bottom: 10px;
 }
 .jam-roles-sidebar {
   display: flex;
@@ -4647,14 +4647,14 @@ html[data-tone="light"] .chip-btn.danger-subtle { color: #dc2626; }
 .jam-perms-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  margin: 4px 0 4px;
+  gap: 3px;
+  margin: 2px 0;
 }
-.jam-perm-row { padding: 6px 0; border-bottom: 1px solid var(--border-hairline); }
+.jam-perm-row { padding: 4px 0; border-bottom: 1px solid var(--border-hairline); }
 .jam-roles-editor {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 .jam-role-actions {
   display: flex;
@@ -4677,7 +4677,7 @@ html[data-tone="light"] .chip-btn.danger-subtle { color: #dc2626; }
   background: rgba(255, 255, 255, 0.03);
 }
 .jam-rm-name { display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 600; }
-.jam-rm-controls { display: flex; align-items: center; gap: 6px; }
+.jam-rm-controls { display: flex; align-items: center; gap: 6px; justify-content: flex-end; min-width: 175px; }
 .jam-role-select {
   height: 30px;
   min-width: 118px;

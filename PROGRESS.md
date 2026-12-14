@@ -1,5 +1,34 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Triển khai Track 1 (Tối ưu sâu) + Track 2 (Sora Jam không cần đăng nhập & Role kiểu Discord) + Track 3 (Sora Mood Flow) (`2026-12-15 00:44 (+07:00)`)
+
+- **Phiên bản (GIỮ NGUYÊN theo `AGENTS.md`, chưa nâng version / chưa push `E:\Spotube_released`)**: Sora PC `v1.8.1`, Sora Mobile `v0.5.0` (`versionCode = 7`). Toàn bộ thay đổi nằm trên nhánh dev `nguyenhoanthien555-collab/Spotube` chờ duyệt phát hành (`PC v1.9.0` / `Mobile v0.6.0`).
+- **Hạ tầng Firebase `sora-vibe-cloud`**:
+  - Bật **Anonymous Auth** live trên `sora-vibe-cloud` và đồng bộ `firebase.json` (`"anonymous": true`).
+  - Cập nhật và deploy [firestore.rules](firestore.rules) (qua specialist `firestore-rules-author`): thêm `/jam_meta/guest_counter` (atomic `increment: 1` cấp tên tuần tự `User-00000`, `User-00001`, ...), `/jam_rooms/{roomCode}` (`^[A-HJ-NP-Z2-9]{6}$`, chặn `list` quét phòng), và `/jam_rooms/{roomCode}/members/{memberUid}` (giữ nguyên toàn bộ rule `/users/{uid}` và `/users/{uid}/sync/{section}`).
+- **Track 1 — Tối ưu sâu & 0 cảnh báo Rust**:
+  - Xóa sạch toàn bộ 5 cảnh báo `dead_code` cũ (`lib.rs`, `lyrics.rs`, `player.rs`, `stream_resolver.rs`, `stream_proxy.rs`); sửa lỗi `CloudLibraryDoc` test literal trong `sora_cloud.rs`.
+  - Cold-start nhanh: vẽ ngay `home_cache.json` + top 6 ảnh bìa, trì hoãn cloud auto-sync & update check `2.5s` sau khung hình đầu.
+  - Tự làm mới stream URL khi tạm dừng / tuổi stream `>= 25 phút` (`Update::NeedsReopen` trong `player.rs` + xử lý tự nối lại vị trí cũ trong `lib.rs`) và củng cố `ACTION_AUDIO_BECOMING_NOISY` trong `SoraAudioPlayer.java`.
+  - Phân tích dung lượng cache trực quan (`Ảnh bìa · Cache nhạc · Bài đã tải`, trần động `64–256 MiB`) và dọn LRU an toàn không xóa bài tải offline (`cover_cache.rs`, `settings.slint`).
+- **Track 2 — Sora Jam (PC ↔ Mobile thời gian thực, không cần đăng nhập)**:
+  - Rust core & client (`mobile/src/jam.rs`, `mobile/app/src/jam_client.rs`, `mobile/app/ui/jam.slint`, `mobile/app/src/lib.rs`) + Python backend & Web UI (`backend/sora_jam.py`, `backend/server.py`, `frontend/{index.html,styles.css,app.js,features.js}`).
+  - **Không cần đăng nhập**: dùng tài khoản Sora Cloud nếu có, hoặc tự đăng nhập ẩn danh và cấp tên tuần tự bền vững **`User-00000`, `User-00001`, ...** (`jam_guest.json`).
+  - **Role kiểu Discord** (tối đa `10` role/phòng, 2 role mặc định `Chủ phòng` / `Thành viên` không xóa được): tùy chỉnh tên, `12` màu Discord (+ hex trên PC), `4` quyền (`canControlPlayback`, `canAddQueue`, `canEditQueue`, `canManageMembers`), gán role & kick thành viên; hiển thị badge màu ở danh sách thành viên, dòng `"Thêm bởi ..."` trong hàng đợi chung, và reaction bay nổi (`🔥 ❤️ ✨ 😭 🎧`, ring buffer `12`).
+  - **Đồng bộ `< 300ms`**: `ClockSync` qua HTTP `Date` + `RTT/2`, Anchor Timestamp + 3-tier drift correction (`<=300ms` bỏ qua, `300..1500ms` chỉnh tốc độ `0.96x`/`1.04x`, `>1500ms` seek `+180ms`), pre-buffer bài kế + lời đồng bộ trước `15s`, chỉnh lệch lời phòng `-2s..+2s`.
+- **Track 3 — Sora Mood Flow & Taste Picker (PC + Mobile)**:
+  - Rust (`mobile/src/mood_flow.rs`, `settings.rs`, `sync.rs`) + Python (`backend/mood_flow.py`, `app_state.py`, `sora_cloud.py`).
+  - `6` mood 1 chạm (`Chạy xe đêm`, `Code tập trung`, `Mưa buồn nhẹ`, `Tăng năng lượng`, `Ngủ sâu` tự bật hẹn giờ ngủ `30p` + fade 8s, `Gu của bạn`) + `9` thể loại & thanh kéo `Quen thuộc ↔ Khám phá` (`0..100%`, đồng bộ 2 chiều qua Sora Cloud).
+  - Chấm điểm gu thật (lượt nghe, khung giờ, phạt skip sớm `<25s`, cooldown `2h`), trộn radio YouTube Music + khám phá, chặn lặp cùng ca sĩ liên tiếp (`20–25` bài).
+- **Kiểm chứng thực tế**:
+  - `cargo test --manifest-path mobile\Cargo.toml`: **43/43 pass, 0 warnings**.
+  - `tests/test_sora_jam_and_mood.py`: **9/9 pass** (`py_compile` + `node --check` exit 0).
+  - `cargo apk2 build --target x86_64-linux-android`: **0 Rust warnings, 0 errors**, xuất `sora-mobile.apk` ký số thành công.
+  - **Live Firebase E2E (`sora-vibe-cloud`)**: 2 client ẩn danh tạo/vào phòng `US64X7`, tự cấp `User-00001` → `User-00002`, tạo role Discord `DJ` (`#EC4899`), đồng bộ queue + reaction `🔥` (`RTT 72ms`, clock offset `-249ms`, drift `80ms → none`), dọn sạch phòng & user test (`HTTP 200`).
+  - **Live Android E2E (`Yuna_API35`)**: app thật tạo phòng **`VYLQCZ`** (`RTT 55ms`), tự cấp **`User-00003`**, thêm bài vào hàng đợi chung với badge `Chủ phòng`; **0 lỗi** `AndroidRuntime` / `RustStdoutStderr`.
+  - **Ảnh kiểm chứng**: PC (`v15_pc_01_home_mood_flow.png`, `v15_pc_02_jam_room.png`, `v15_pc_03_jam_role_editor.png`, `v15_pc_04_taste_picker.png`); Mobile (`v15_mob_01_home_mood_flow.png`, `v15_mob_02_taste_picker.png`, `v15_mob_03_jam_lobby.png`, `v15_mob_04_jam_room_fixed.png`, `v15_mob_04e_role_editor.png`, `v15_mob_05_settings_cache.png`).
+  - Ghi chú nhỏ: `cargo test --manifest-path mobile\app\Cargo.toml --lib` trên Windows GNU gặp lỗi linker `aws-lc-sys` (`nanosleep64`), không ảnh hưởng Android NDK/APK hay `sora-mobile-core`.
+
 ### Phát hành chính thức Sora Mobile v0.5.0 (`versionCode = 7`) (`2026-12-14 22:54 (+07:00)`)
 
 - **Phiên bản**: `mobile/app/Cargo.toml` `0.5.0`, `mobile/app/android/AndroidManifest.xml` `versionCode="7"` / `versionName="0.5.0"` (giữ nguyên Sora PC `v1.8.1`, không thay đổi `version.json` / `E:\Spotube`).
