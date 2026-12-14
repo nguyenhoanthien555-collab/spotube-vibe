@@ -1,7 +1,7 @@
 {
-  "version": "1.8.1",
+  "version": "1.9.0",
   "repo": "nguyenhoanthien555-collab/spotube-vibe",
   "releaseRepo": "nguyenhoanthien555-collab/Spotube_released",
   "branch": "main",
-  "changelog": "Đồng bộ trang Home YouTube Music cá nhân hóa 2 chiều PC ↔ Mobile (Khám phá & Tuyển tập nổi bật đúng gu tài khoản, lọc bỏ mix riêng tư cần cookie), sửa lỗi đăng nhập Google OAuth trên PC (localhost / 127.0.0.1), và tự chèn gợi ý cá nhân hóa từ Sora Cloud khi máy PC chưa đăng nhập cookie YouTube Music."
+  "changelog": "Ra mắt Sora Jam (phòng nghe nhạc chung PC ↔ Mobile đồng bộ < 300ms không cần đăng nhập, tự cấp User-00000, Role tùy chỉnh màu & quyền kiểu Discord, hàng đợi chung & reaction bay nổi), Sora Mood Flow 6 tâm trạng 1 chạm (Ngủ sâu tự hẹn giờ 30p) + Gu nhạc cá nhân đồng bộ 2 chiều, đồng bộ bảng màu Obsidian/Velvet mới, icon Sora Jam riêng và thông báo Micro-Pill gọn trên đỉnh màn hình."
 }

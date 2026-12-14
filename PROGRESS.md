@@ -1,5 +1,22 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Phát hành chính thức **Sora PC v1.9.0** & **Sora Mobile v0.6.0 (`versionCode = 8`)** (`2026-12-15 01:30 (+07:00)`)
+
+- **Sora PC `v1.9.0`**:
+  - Đồng bộ mã nguồn sạch sang `E:\Spotube` (không đụng `data/state.json`), kiểm thử `tests/test_sora_jam_and_mood.py` (**9/9 OK**), `backend.lyrics_service` (`FAST_ANYTHING` & Python fallback đều pass).
+  - Xuất [Sora_Setup.exe](file:///E:/Spotube_released/Sora_Setup.exe): `26,016,256` bytes, SHA-256 `b21c5e4b79c40533c1fe1779c0509a9c899374a1c50185156251129ca5ae0642`.
+  - Cập nhật `version.json` (`1.9.0`, cache-bust `?v=21` trên `frontend/index.html` & `main.py`).
+- **Sora Mobile `v0.6.0` (`versionCode = 8`)**:
+  - Build ARM64 release (`aarch64-linux-android --release`, `NDK 30.0.16248370`, Skia cache `E:\sora_skia_cache\0.157.0`), **0 Rust warnings/errors**.
+  - Xuất [Sora-Android-ARM64.apk](file:///E:/Spotube_released/Sora-Android-ARM64.apk): `15,516,292` bytes, SHA-256 `0a4aa8470d8ea942c86aaa7d67eed4fb815a89c29d96774e45dfe7616aff1066`.
+  - `apksigner verify --print-certs`: SHA-1 `1aad3c31ea6fc6a924fa8992ce69f88fca1a3610` (khớp chứng chỉ `v0.5.0`, cài đè giữ nguyên đăng nhập Google & khách `User-0000X`).
+  - `aapt2 dump badging`: `package='app.soravibe.mobile'`, `versionCode='8'`, `versionName='0.6.0'`, `minSdkVersion:'26'`, `targetSdkVersion:'35'`, `arm64-v8a`; `llvm-nm -u`: **0** ký hiệu `hash_memory` thiếu.
+  - Cập nhật [mobile_version.json](file:///E:/Spotube_released/mobile_version.json) (UTF-8 không BOM).
+- **Tổng hợp tính năng chính của bản phát hành**:
+  - **Sora Jam**: phòng nghe nhạc chung PC ↔ Mobile đồng bộ `< 300ms` qua Firebase (`sora-vibe-cloud`), **không cần đăng nhập** (tự cấp tên tuần tự `User-00000`…), Role tùy chỉnh kiểu Discord (`12` màu, `4` quyền), hàng đợi chung, chỉnh lệch lời phòng & reaction bay nổi.
+  - **Sora Mood Flow + Taste Picker**: `6` luồng tâm trạng 1 chạm (`Ngủ sâu` tự hẹn giờ `30p`) kết hợp lịch sử nghe thật + `9` thể loại & thanh `Quen thuộc ↔ Khám phá` đồng bộ 2 chiều.
+  - **UI/UX Hub New Look & Tối ưu sâu**: đồng bộ bảng màu Obsidian/Velvet trên PC, Lobby 1 khung thoáng gọn trên Mobile, icon Tai nghe + Sóng âm riêng thay cho `∞`, Micro-Pill thông báo gọn trên đỉnh tự tắt sau `1.6s`, `0` cảnh báo Rust, tự làm mới stream khi dừng `≥ 25 phút`, phân tích & dọn cache trực quan.
+
 ### Đổi mới toàn diện UI/UX Hub (PC + Mobile), Icon Jam riêng & Dynamic Micro-Pill (`2026-12-15 01:13 (+07:00)`)
 
 - **Đồng bộ bảng màu Sora PC (`frontend/styles.css`, `frontend/features.js`)**: Gỡ nền gradient cầu vồng/xanh neon trên Mood Flow, Taste Picker, Sora Jam Lobby & Room; đồng nhất hoàn toàn theo palette Obsidian/Velvet gốc của app (`var(--bg-canvas)`, `var(--bg-surface)`, viền `var(--border-hairline)`/`--border-strong`), thẻ Mood Flow đồng bộ `3px` viền nhấn trái + chấm màu tinh tế giống bản Mobile.
