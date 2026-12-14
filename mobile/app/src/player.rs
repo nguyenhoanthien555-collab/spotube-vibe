@@ -268,10 +268,6 @@ static JNI_WORKER: LazyLock<mpsc::Sender<JniTask>> = LazyLock::new(|| {
     tx
 });
 
-pub fn update_service_metadata(title: &str, artist: &str) {
-    update_service_metadata_rich(title, artist, "", 0, 0);
-}
-
 pub fn update_service_metadata_rich(
     title: &str,
     artist: &str,
@@ -519,6 +515,38 @@ fn coalesce_commands(mut pending: Vec<Command>) -> Vec<Command> {
     out
 }
 
+const STREAM_REFRESH_AFTER: Duration = Duration::from_secs(25 * 60);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Player {
+    pub paused_since: Option<Instant>,
+    pub stream_resolved_at: Option<Instant>,
+}
+
+impl Player {
+    pub fn mark_stream_resolved(&mut self) {
+        self.stream_resolved_at = Some(Instant::now());
+    }
+
+    pub fn record_pause_state(&mut self, paused: bool) {
+        if paused {
+            self.paused_since.get_or_insert_with(Instant::now);
+        } else {
+            self.paused_since = None;
+        }
+    }
+
+    pub fn needs_stream_refresh_on_resume(&self, now: Instant) -> bool {
+        let paused_too_long = self
+            .paused_since
+            .is_some_and(|since| now.saturating_duration_since(since) >= STREAM_REFRESH_AFTER);
+        let stream_too_old = self
+            .stream_resolved_at
+            .is_some_and(|at| now.saturating_duration_since(at) >= STREAM_REFRESH_AFTER);
+        paused_too_long || stream_too_old
+    }
+}
+
 #[derive(Default)]
 struct Playback {
     player: Option<PlatformPlayer>,
@@ -531,6 +559,8 @@ struct Playback {
     preparing: bool,
     dsp_applied: bool,
     terminal_reported: bool,
+    is_online_media: bool,
+    freshness: Player,
     last_known_playing: Option<bool>,
     last_poll_elapsed: Option<u32>,
 }
@@ -573,6 +603,7 @@ impl Playback {
                 let elapsed_changed = self.last_poll_elapsed != Some(*elapsed);
                 self.preparing = false;
                 self.last_known_playing = Some(*playing);
+                self.freshness.record_pause_state(!*playing);
                 if playing_changed || was_preparing {
                     self.last_poll_elapsed = Some(*elapsed);
                     wake_ui();
@@ -587,12 +618,14 @@ impl Playback {
             Ok(Update::Playing(playing)) => {
                 self.preparing = false;
                 self.last_known_playing = Some(*playing);
+                self.freshness.record_pause_state(!*playing);
                 wake_ui();
                 Some((self.generation, outcome))
             }
             Ok(Update::Paused) => {
                 self.preparing = false;
                 self.last_known_playing = Some(false);
+                self.freshness.record_pause_state(true);
                 wake_ui();
                 Some((self.generation, outcome))
             }
@@ -704,6 +737,9 @@ impl Playback {
                 self.terminal_reported = false;
                 self.dsp_applied = false;
                 self.last_poll_elapsed = None;
+                self.is_online_media = matches!(&media, Media::Online(_) | Media::OnlineWithHeaders(..));
+                self.freshness.mark_stream_resolved();
+                self.freshness.record_pause_state(false);
                 let initial_vol = self.effective_volume();
                 let mut new_player = PlatformPlayer::open(media, initial_vol, speed, start_at_ms)?;
                 if new_player.is_async_prepare() {
@@ -727,31 +763,48 @@ impl Playback {
                 self.preparing = false;
                 self.dsp_applied = false;
                 self.terminal_reported = false;
+                self.is_online_media = false;
+                self.freshness.stream_resolved_at = None;
+                self.freshness.record_pause_state(false);
                 self.last_known_playing = None;
                 self.last_poll_elapsed = None;
                 Ok(Update::Unchanged)
             }
             Command::Toggle => match self.player.as_mut() {
-                Some(player) => match player.toggle()? {
-                    ToggleOutcome::Playing(playing) => {
-                        self.terminal_reported = false;
-                        self.last_known_playing = Some(playing);
-                        Ok(Update::Playing(playing))
-                    }
-                    ToggleOutcome::NeedsReopen => {
+                Some(player) => {
+                    if self.last_known_playing == Some(false)
+                        && self.is_online_media
+                        && self.freshness.needs_stream_refresh_on_resume(Instant::now())
+                    {
                         let resume_ms = player.last_position_ms();
                         self.player.take();
                         self.terminal_reported = true;
                         self.preparing = false;
-                        Ok(Update::NeedsReopen { resume_ms })
+                        return Ok(Update::NeedsReopen { resume_ms });
                     }
-                },
+                    match player.toggle()? {
+                        ToggleOutcome::Playing(playing) => {
+                            self.terminal_reported = false;
+                            self.last_known_playing = Some(playing);
+                            self.freshness.record_pause_state(!playing);
+                            Ok(Update::Playing(playing))
+                        }
+                        ToggleOutcome::NeedsReopen => {
+                            let resume_ms = player.last_position_ms();
+                            self.player.take();
+                            self.terminal_reported = true;
+                            self.preparing = false;
+                            Ok(Update::NeedsReopen { resume_ms })
+                        }
+                    }
+                }
                 None => Ok(Update::NeedsReopen { resume_ms: 0 }),
             },
             Command::Pause => {
                 self.outgoing.take();
                 self.fade_in = None;
                 self.last_known_playing = Some(false);
+                self.freshness.record_pause_state(true);
                 if let Some(player) = self.player.as_mut() {
                     player.pause()?;
                 }
@@ -804,6 +857,7 @@ impl Playback {
                     Ok(Update::Position { elapsed, playing, .. }) => {
                         self.preparing = false;
                         self.last_known_playing = Some(*playing);
+                        self.freshness.record_pause_state(!*playing);
                         self.last_poll_elapsed = Some(*elapsed);
                         if was_preparing || prev_playing != Some(*playing) {
                             wake_ui();
@@ -1549,5 +1603,29 @@ mod tests {
             vec![RemoteCommand::Pause, RemoteCommand::Next]
         );
         assert!(take_remote_commands().is_empty());
+    }
+
+    #[test]
+    fn player_tracks_pause_and_stream_age_for_resume_refresh() {
+        let mut tracker = Player::default();
+        let now = Instant::now();
+        assert!(!tracker.needs_stream_refresh_on_resume(now));
+
+        tracker.mark_stream_resolved();
+        tracker.record_pause_state(true);
+        assert!(!tracker.needs_stream_refresh_on_resume(now));
+        let first_pause = tracker.paused_since;
+        // Repeated pause notifications preserve the original pause timestamp.
+        tracker.record_pause_state(true);
+        assert_eq!(tracker.paused_since, first_pause);
+
+        let after_25m = now + Duration::from_secs(25 * 60 + 1);
+        assert!(tracker.needs_stream_refresh_on_resume(after_25m));
+
+        // Unpausing clears paused_since; fresh stream no longer needs refresh.
+        tracker.record_pause_state(false);
+        assert!(tracker.paused_since.is_none());
+        assert!(!tracker.needs_stream_refresh_on_resume(now));
+        assert!(tracker.needs_stream_refresh_on_resume(after_25m));
     }
 }

@@ -29,7 +29,103 @@ fn cover_agent() -> &'static ureq::Agent {
 
 const MAX_DISK_COVERS: usize = 260;
 const PRUNE_INTERVAL: usize = 32;
+pub const MIN_COVER_CACHE_CEILING_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_COVER_CACHE_CEILING_BYTES: u64 = 256 * 1024 * 1024;
 static DISK_WRITES: AtomicUsize = AtomicUsize::new(0);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StorageBreakdown {
+    pub covers_bytes: u64,
+    pub audio_cache_bytes: u64,
+    pub downloads_bytes: u64,
+    pub ceiling_bytes: u64,
+}
+
+fn dir_size_recursive(root: &Path) -> u64 {
+    if !root.exists() {
+        return 0;
+    }
+    let mut total = 0u64;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.is_file() {
+                total = total.saturating_add(meta.len());
+            } else if meta.is_dir() {
+                stack.push(entry.path());
+            }
+        }
+    }
+    total
+}
+
+fn dynamic_cover_ceiling(downloads_bytes: u64) -> u64 {
+    MIN_COVER_CACHE_CEILING_BYTES
+        .saturating_add(downloads_bytes / 4)
+        .clamp(MIN_COVER_CACHE_CEILING_BYTES, MAX_COVER_CACHE_CEILING_BYTES)
+}
+
+pub fn storage_breakdown(data_dir: &Path) -> StorageBreakdown {
+    let covers_bytes = dir_size_recursive(&data_dir.join("covers"));
+    let audio_cache_bytes = dir_size_recursive(&data_dir.join("audio_cache"));
+    let downloads_bytes = dir_size_recursive(&data_dir.join("downloads"));
+    let ceiling_bytes = dynamic_cover_ceiling(downloads_bytes);
+    StorageBreakdown {
+        covers_bytes,
+        audio_cache_bytes,
+        downloads_bytes,
+        ceiling_bytes,
+    }
+}
+
+fn trim_dir_lru(covers_dir: &Path, limit_bytes: u64) -> u64 {
+    let Ok(entries) = fs::read_dir(covers_dir) else {
+        return 0;
+    };
+    let mut files = Vec::new();
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let len = meta.len();
+        let mtime = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        total = total.saturating_add(len);
+        files.push((mtime, len, path));
+    }
+    if total <= limit_bytes {
+        return 0;
+    }
+    files.sort_by_key(|(mtime, _, _)| *mtime);
+    let mut freed = 0u64;
+    for (_, len, path) in files {
+        if total <= limit_bytes {
+            break;
+        }
+        if fs::remove_file(&path).is_ok() {
+            total = total.saturating_sub(len);
+            freed = freed.saturating_add(len);
+        }
+    }
+    freed
+}
+
+/// Trims `data_dir/covers` LRU-by-mtime to stay within `ceiling_bytes`,
+/// safely bounded between 64 MB and 256 MB. Returns bytes freed.
+pub fn trim_cover_cache_to_ceiling(data_dir: &Path, ceiling_bytes: u64) -> u64 {
+    let bounded = ceiling_bytes.clamp(MIN_COVER_CACHE_CEILING_BYTES, MAX_COVER_CACHE_CEILING_BYTES);
+    trim_dir_lru(&data_dir.join("covers"), bounded)
+}
 
 pub struct CoverResult {
     pub generation: u64,
@@ -381,5 +477,40 @@ mod tests {
         let bg = make_blurred_backdrop(&img);
         assert_eq!(bg.dimensions(), (48, 48));
         assert!(bg.pixels().all(|p| p[3] == 255));
+    }
+
+    #[test]
+    fn computes_storage_breakdown_and_trims_covers_lru() {
+        let dir = tempfile::tempdir().unwrap();
+        let covers = dir.path().join("covers");
+        let audio = dir.path().join("audio_cache");
+        let downloads = dir.path().join("downloads").join("track1.download");
+        fs::create_dir_all(&covers).unwrap();
+        fs::create_dir_all(&audio).unwrap();
+        fs::create_dir_all(&downloads).unwrap();
+
+        let old_file = covers.join("old.jpg");
+        fs::write(&old_file, vec![1u8; 60]).unwrap();
+        std::thread::sleep(Duration::from_millis(25));
+        let new_file = covers.join("new.jpg");
+        fs::write(&new_file, vec![2u8; 60]).unwrap();
+        fs::write(audio.join("abc.full"), vec![3u8; 80]).unwrap();
+        fs::write(downloads.join("audio.m4a"), vec![4u8; 100]).unwrap();
+
+        let stats = storage_breakdown(dir.path());
+        assert_eq!(stats.covers_bytes, 120);
+        assert_eq!(stats.audio_cache_bytes, 80);
+        assert_eq!(stats.downloads_bytes, 100);
+        assert!(stats.ceiling_bytes >= MIN_COVER_CACHE_CEILING_BYTES);
+        assert!(stats.ceiling_bytes <= MAX_COVER_CACHE_CEILING_BYTES);
+
+        // Passing 0 still respects the 64 MB lower bound so small caches are untouched.
+        assert_eq!(trim_cover_cache_to_ceiling(dir.path(), 0), 0);
+
+        // Direct LRU eviction drops oldest file first.
+        let freed = trim_dir_lru(&covers, 70);
+        assert_eq!(freed, 60);
+        assert!(!old_file.exists());
+        assert!(new_file.exists());
     }
 }

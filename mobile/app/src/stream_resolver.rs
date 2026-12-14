@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 use sora_mobile_core::downloads::AudioFormat;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     io::Read,
     sync::{
         LazyLock, Mutex,
@@ -108,7 +108,6 @@ const CLIENTS: &[InnerTubeClient] = &[
 
 static CACHE: LazyLock<Mutex<HashMap<String, (Instant, ResolvedStream)>>> =
     LazyLock::new(Mutex::default);
-static INFLIGHT: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
 static VISITOR_DATA: LazyLock<Mutex<HashMap<&'static str, (Instant, String)>>> =
     LazyLock::new(Mutex::default);
 
@@ -226,25 +225,6 @@ pub fn cached(video_id: &str) -> Option<ResolvedStream> {
         guard.remove(video_id);
         None
     }
-}
-
-pub fn prewarm(video_id: &str) -> bool {
-    if !valid_video_id(video_id) {
-        return false;
-    }
-    if cached(video_id).is_some() {
-        return true;
-    }
-    if let Ok(mut inflight) = INFLIGHT.lock()
-        && !inflight.insert(video_id.to_owned())
-    {
-        return false;
-    }
-    let result = resolve(video_id, false).is_ok();
-    if let Ok(mut inflight) = INFLIGHT.lock() {
-        inflight.remove(video_id);
-    }
-    result
 }
 
 fn cache_resolved(video_id: &str, idx: usize, stream: &ResolvedStream) {

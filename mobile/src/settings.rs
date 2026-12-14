@@ -28,6 +28,10 @@ fn default_true() -> bool {
     true
 }
 
+pub(crate) fn default_taste_explore() -> u8 {
+    35
+}
+
 pub fn preset_bands(preset: &str) -> Option<[i8; 10]> {
     match preset {
         "flat" => Some([0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
@@ -65,6 +69,10 @@ pub struct Settings {
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
     pub search_history: Vec<String>,
+    #[serde(default)]
+    pub taste_genres: Vec<String>,
+    #[serde(default = "default_taste_explore")]
+    pub taste_explore: u8,
 }
 
 impl Default for Settings {
@@ -86,6 +94,8 @@ impl Default for Settings {
             anime_wallpaper: String::new(),
             auto_check_updates: true,
             search_history: Vec::new(),
+            taste_genres: Vec::new(),
+            taste_explore: default_taste_explore(),
         }
     }
 }
@@ -108,6 +118,8 @@ impl Settings {
         }
         self.search_history.retain(|item| !item.trim().is_empty());
         self.search_history.truncate(MAX_SEARCH_HISTORY);
+        self.taste_explore = self.taste_explore.min(100);
+        self.taste_genres = crate::mood_flow::sanitize_genre_ids(&self.taste_genres);
     }
 
     pub fn push_search_history(&mut self, query: &str) -> bool {
@@ -169,6 +181,8 @@ mod tests {
             anime_wallpaper: "sakura_sunset".into(),
             auto_check_updates: false,
             search_history: vec!["TV Girl".into()],
+            taste_genres: vec!["indie".into(), "jpop_anime".into()],
+            taste_explore: 55,
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::read(&path).unwrap(), settings);
@@ -206,6 +220,14 @@ mod tests {
         assert_eq!(settings.crossfade_sec, 12);
         assert_eq!(settings.visualizer_mode, "off");
         assert!(settings.auto_check_updates);
+        assert!(settings.taste_genres.is_empty());
+        assert_eq!(settings.taste_explore, 35);
+
+        settings.taste_genres = vec!["VPOP".into(), "bad".into(), "vpop".into(), "lofi".into()];
+        settings.taste_explore = 140;
+        settings.clamp();
+        assert_eq!(settings.taste_genres, vec!["vpop", "lofi"]);
+        assert_eq!(settings.taste_explore, 100);
 
         for index in 0..16 {
             assert!(settings.push_search_history(&format!("query {index}")));

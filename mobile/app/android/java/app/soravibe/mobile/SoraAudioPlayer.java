@@ -700,8 +700,23 @@ public final class SoraAudioPlayer {
         noisyReceiver = new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
-                if (AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())) {
-                    pause();
+                if (intent == null || !AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())) {
+                    return;
+                }
+                boolean shouldWake = false;
+                synchronized (lock) {
+                    if (!released && (wantPlaying || state == STATE_PLAYING)) {
+                        resumeOnFocusGain = false;
+                        wantPlaying = false;
+                        if (state == STATE_PLAYING && mp != null) {
+                            pausePlayerSafeLocked();
+                            state = STATE_PAUSED;
+                        }
+                        SoraPlaybackService.onPlaybackStateChanged(appCtx, false);
+                        shouldWake = true;
+                    }
+                }
+                if (shouldWake) {
                     wakeNative();
                 }
             }

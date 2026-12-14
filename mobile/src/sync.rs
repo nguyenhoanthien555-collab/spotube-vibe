@@ -26,6 +26,10 @@ fn default_schema_version() -> u32 {
     SCHEMA_VERSION
 }
 
+fn default_taste_explore() -> u8 {
+    crate::settings::default_taste_explore()
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CloudLibraryDoc {
@@ -113,6 +117,10 @@ pub struct CloudSettingsDoc {
     #[serde(alias = "search_history")]
     pub search_history: Vec<String>,
     pub endless: bool,
+    #[serde(default, alias = "taste_genres")]
+    pub taste_genres: Vec<String>,
+    #[serde(default = "default_taste_explore", alias = "taste_explore")]
+    pub taste_explore: u8,
 }
 
 impl Default for CloudSettingsDoc {
@@ -134,6 +142,8 @@ impl Default for CloudSettingsDoc {
             lyrics_translation: base.lyrics_translation,
             search_history: base.search_history,
             endless: true,
+            taste_genres: base.taste_genres,
+            taste_explore: base.taste_explore,
         }
     }
 }
@@ -362,6 +372,8 @@ pub fn snapshot_settings(
         lyrics_translation: clamped.lyrics_translation,
         search_history: clamped.search_history,
         endless,
+        taste_genres: clamped.taste_genres,
+        taste_explore: clamped.taste_explore,
     }
 }
 
@@ -633,6 +645,8 @@ pub fn merge_settings(
         local.speed = remote.speed;
         local.lyrics_translation = remote.lyrics_translation;
         local.search_history = remote.search_history.clone();
+        local.taste_genres = remote.taste_genres.clone();
+        local.taste_explore = remote.taste_explore;
         *local_endless = remote.endless;
         remote.updated_at
     } else {
@@ -849,6 +863,8 @@ mod tests {
             lyrics_translation: TranslationMode::Vi,
             search_history: vec!["YOASOBI".into(), "   ".into()],
             endless: false,
+            taste_genres: vec!["INDIE".into(), "invalid".into(), "indie".into(), "lofi".into()],
+            taste_explore: 140, // should clamp to 100
         };
 
         let merged = merge_settings(&mut local, &mut endless, 100, &remote_newer);
@@ -860,6 +876,8 @@ mod tests {
         assert_eq!(local.speed, 135);
         assert_eq!(local.lyrics_translation, TranslationMode::Vi);
         assert_eq!(local.search_history, vec!["YOASOBI"]);
+        assert_eq!(local.taste_genres, vec!["indie", "lofi"]);
+        assert_eq!(local.taste_explore, 100);
         assert!(!endless);
         assert!(local.offline);
         assert_eq!(
@@ -975,6 +993,15 @@ mod tests {
         }"#;
         let parsed_snake: CloudSettingsDoc = serde_json::from_str(snake).unwrap();
         assert_eq!(parsed_snake, parsed_camel);
+        assert!(parsed_camel.taste_genres.is_empty());
+        assert_eq!(parsed_camel.taste_explore, 35);
+
+        let with_taste_snake: CloudSettingsDoc = serde_json::from_str(
+            r#"{"schema_version":1,"updated_at":50,"taste_genres":["vpop","rnb"],"taste_explore":60}"#,
+        )
+        .unwrap();
+        assert_eq!(with_taste_snake.taste_genres, vec!["vpop", "rnb"]);
+        assert_eq!(with_taste_snake.taste_explore, 60);
 
         let empty_doc: CloudLibraryDoc = serde_json::from_str("{}").unwrap();
         assert_eq!(empty_doc.schema_version, SCHEMA_VERSION);

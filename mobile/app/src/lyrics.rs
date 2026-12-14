@@ -18,7 +18,6 @@ use url::Url;
 pub struct LyricCandidate {
     pub title: String,
     pub artist: String,
-    pub duration: u32,
     pub synced_count: usize,
     pub lyrics: Lyrics,
 }
@@ -97,7 +96,6 @@ pub fn search_lrclib(query: &str) -> Result<Vec<LyricCandidate>, String> {
         out.push(LyricCandidate {
             title: cand.track_name.unwrap_or_else(|| "Không rõ tên".into()),
             artist: cand.artist_name.unwrap_or_else(|| "Không rõ nghệ sĩ".into()),
-            duration: cand.duration.unwrap_or(0.0).max(0.0) as u32,
             synced_count,
             lyrics,
         });
@@ -406,7 +404,7 @@ fn search_netease_candidates(
         .collect();
     ranked.sort_by_key(|r| std::cmp::Reverse(r.0));
     let mut out = Vec::new();
-    for (_, sid, name, artists, dur_s) in ranked.into_iter().take(max_fetches) {
+    for (_, sid, name, artists, _dur_s) in ranked.into_iter().take(max_fetches) {
         let lyric_url = format!("https://music.163.com/api/song/lyric?id={sid}&lv=1&tv=-1");
         let Ok(mut lr) = http_agent()
             .get(&lyric_url)
@@ -431,7 +429,6 @@ fn search_netease_candidates(
             out.push(LyricCandidate {
                 title: name,
                 artist: artists,
-                duration: dur_s,
                 synced_count,
                 lyrics,
             });
