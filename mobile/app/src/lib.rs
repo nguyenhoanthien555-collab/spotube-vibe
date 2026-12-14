@@ -2217,6 +2217,26 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let (controls, playback) = player::spawn();
     let playback = Rc::new(RefCell::new(playback));
     {
+        let clock_start = Instant::now();
+        ui.on_now_ms(move || clock_start.elapsed().as_secs_f64() as f32 * 1000.0);
+    }
+    {
+        let (state, weak) = (state.clone(), ui.as_weak());
+        ui.on_sync_active_lyric(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let state = state.borrow();
+            let idx = state
+                .queue
+                .current()
+                .and_then(|track| track.lyrics.as_ref())
+                .and_then(|lyrics| lyrics.active_line(f64::from(state.last_elapsed_ms) / 1000.0))
+                .map_or(-1, |index| index as i32);
+            if ui.get_active_lyric() != idx {
+                ui.set_active_lyric(idx);
+            }
+        });
+    }
+    {
         let mut state = state.borrow_mut();
         ui.set_home_songs(ModelRc::from(state.home_rows.clone()));
         ui.set_featured_collections(ModelRc::from(state.featured_rows.clone()));
@@ -5321,20 +5341,29 @@ fn drain_playback_state(
                 {
                     recorder.summary(ui.get_listening_period());
                 }
-                ui.set_elapsed(elapsed.min(duration) as f32);
-                ui.set_duration(duration as f32);
+                let clamped_elapsed = elapsed.min(duration) as f32;
+                let dur_f32 = duration as f32;
+                if (ui.get_duration() - dur_f32).abs() >= 1.0 {
+                    ui.set_duration(dur_f32);
+                }
+                if clamped_elapsed == 0.0 || (ui.get_elapsed() - clamped_elapsed).abs() >= 250.0 {
+                    ui.set_elapsed(clamped_elapsed);
+                }
                 if elapsed.abs_diff(state.last_service_progress_ms) >= 2_000 {
                     state.last_service_progress_ms = elapsed;
                     player::update_service_progress(elapsed.min(duration), duration);
                 }
-                ui.set_active_lyric(
-                    state
+                if ui.get_page() == 5 {
+                    let idx = state
                         .queue
                         .current()
                         .and_then(|track| track.lyrics.as_ref())
                         .and_then(|lyrics| lyrics.active_line(f64::from(elapsed) / 1000.0))
-                        .map_or(-1, |index| index as i32),
-                );
+                        .map_or(-1, |index| index as i32);
+                    if ui.get_active_lyric() != idx {
+                        ui.set_active_lyric(idx);
+                    }
+                }
             }
             Ok(Update::Completed { elapsed, duration }) => {
                 let resume = elapsed.max(state.last_elapsed_ms);

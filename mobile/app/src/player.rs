@@ -74,6 +74,200 @@ fn load_app_class<'a>(
     Ok(cls_obj.into())
 }
 
+#[cfg(target_os = "android")]
+enum JniTask {
+    UpdateMetadataRich {
+        title: String,
+        artist: String,
+        cover_path: String,
+        duration_ms: u32,
+        position_ms: u32,
+    },
+    UpdateProgress {
+        position_ms: u32,
+        duration_ms: u32,
+    },
+    PerformHaptic(i32),
+    PrepareNext {
+        url: String,
+        user_agent: Option<String>,
+    },
+    ClearStandby,
+    StopService,
+}
+
+#[cfg(target_os = "android")]
+static JNI_WORKER: LazyLock<mpsc::Sender<JniTask>> = LazyLock::new(|| {
+    let (tx, rx) = mpsc::channel::<JniTask>();
+    let _ = std::thread::Builder::new()
+        .name("sora-jni-worker".into())
+        .spawn(move || {
+            let Ok(vm) = (unsafe { jni::JavaVM::from_raw(ndk_context::android_context().vm().cast()) })
+            else {
+                return;
+            };
+            let Ok(mut env) = vm.attach_current_thread_permanently() else {
+                return;
+            };
+            let mut service_cls: Option<jni::objects::GlobalRef> = None;
+            let mut player_cls: Option<jni::objects::GlobalRef> = None;
+
+            let get_cached_cls = |env: &mut jni::JNIEnv<'_>,
+                                  slot: &mut Option<jni::objects::GlobalRef>,
+                                  name: &str|
+             -> jni::errors::Result<jni::objects::GlobalRef> {
+                if let Some(g) = slot.as_ref() {
+                    return Ok(g.clone());
+                }
+                let local = load_app_class(env, name)?;
+                let global = env.new_global_ref(local)?;
+                *slot = Some(global.clone());
+                Ok(global)
+            };
+
+            for task in rx {
+                let res = (|| -> jni::errors::Result<()> {
+                    match task {
+                        JniTask::UpdateMetadataRich {
+                            title,
+                            artist,
+                            cover_path,
+                            duration_ms,
+                            position_ms,
+                        } => {
+                            let g = get_cached_cls(
+                                &mut env,
+                                &mut service_cls,
+                                "app.soravibe.mobile.SoraPlaybackService",
+                            )?;
+                            let cls: jni::objects::JClass<'_> =
+                                env.new_local_ref(g.as_obj())?.into();
+                            let ctx = unsafe {
+                                jni::objects::JObject::from_raw(
+                                    ndk_context::android_context().context().cast(),
+                                )
+                            };
+                            let jtitle = env.new_string(&title)?;
+                            let jartist = env.new_string(&artist)?;
+                            let jcover = env.new_string(&cover_path)?;
+                            env.call_static_method(
+                                &cls,
+                                "updateMetadataRich",
+                                "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JJ)V",
+                                &[
+                                    (&ctx).into(),
+                                    (&jtitle).into(),
+                                    (&jartist).into(),
+                                    (&jcover).into(),
+                                    jni::objects::JValue::Long(i64::from(duration_ms)),
+                                    jni::objects::JValue::Long(i64::from(position_ms)),
+                                ],
+                            )?;
+                        }
+                        JniTask::UpdateProgress { position_ms, duration_ms } => {
+                            let g = get_cached_cls(
+                                &mut env,
+                                &mut service_cls,
+                                "app.soravibe.mobile.SoraPlaybackService",
+                            )?;
+                            let cls: jni::objects::JClass<'_> =
+                                env.new_local_ref(g.as_obj())?.into();
+                            env.call_static_method(
+                                &cls,
+                                "updateProgress",
+                                "(JJ)V",
+                                &[
+                                    jni::objects::JValue::Long(i64::from(position_ms)),
+                                    jni::objects::JValue::Long(i64::from(duration_ms)),
+                                ],
+                            )?;
+                        }
+                        JniTask::PerformHaptic(kind) => {
+                            let g = get_cached_cls(
+                                &mut env,
+                                &mut service_cls,
+                                "app.soravibe.mobile.SoraPlaybackService",
+                            )?;
+                            let cls: jni::objects::JClass<'_> =
+                                env.new_local_ref(g.as_obj())?.into();
+                            let ctx = unsafe {
+                                jni::objects::JObject::from_raw(
+                                    ndk_context::android_context().context().cast(),
+                                )
+                            };
+                            env.call_static_method(
+                                &cls,
+                                "performHaptic",
+                                "(Landroid/content/Context;I)V",
+                                &[(&ctx).into(), jni::objects::JValue::Int(kind)],
+                            )?;
+                        }
+                        JniTask::PrepareNext { url, user_agent } => {
+                            let g = get_cached_cls(
+                                &mut env,
+                                &mut player_cls,
+                                "app.soravibe.mobile.SoraAudioPlayer",
+                            )?;
+                            let cls: jni::objects::JClass<'_> =
+                                env.new_local_ref(g.as_obj())?.into();
+                            let ctx = unsafe {
+                                jni::objects::JObject::from_raw(
+                                    ndk_context::android_context().context().cast(),
+                                )
+                            };
+                            let jurl = env.new_string(&url)?;
+                            let jua = match user_agent.as_deref() {
+                                Some(ua) => env.new_string(ua)?.into(),
+                                None => jni::objects::JObject::null(),
+                            };
+                            env.call_static_method(
+                                &cls,
+                                "prepareNext",
+                                "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)V",
+                                &[(&ctx).into(), (&jurl).into(), (&jua).into()],
+                            )?;
+                        }
+                        JniTask::ClearStandby => {
+                            let g = get_cached_cls(
+                                &mut env,
+                                &mut player_cls,
+                                "app.soravibe.mobile.SoraAudioPlayer",
+                            )?;
+                            let cls: jni::objects::JClass<'_> =
+                                env.new_local_ref(g.as_obj())?.into();
+                            env.call_static_method(&cls, "clearStandby", "()V", &[])?;
+                        }
+                        JniTask::StopService => {
+                            let g = get_cached_cls(
+                                &mut env,
+                                &mut service_cls,
+                                "app.soravibe.mobile.SoraPlaybackService",
+                            )?;
+                            let cls: jni::objects::JClass<'_> =
+                                env.new_local_ref(g.as_obj())?.into();
+                            let ctx = unsafe {
+                                jni::objects::JObject::from_raw(
+                                    ndk_context::android_context().context().cast(),
+                                )
+                            };
+                            env.call_static_method(
+                                &cls,
+                                "stopService",
+                                "(Landroid/content/Context;)V",
+                                &[(&ctx).into()],
+                            )?;
+                        }
+                    }
+                    Ok(())
+                })();
+                if res.is_err() {
+                    let _ = env.exception_clear();
+                }
+            }
+        });
+    tx
+});
+
 pub fn update_service_metadata(title: &str, artist: &str) {
     update_service_metadata_rich(title, artist, "", 0, 0);
 }
@@ -87,39 +281,13 @@ pub fn update_service_metadata_rich(
 ) {
     #[cfg(target_os = "android")]
     {
-        let Ok(vm) = (unsafe { jni::JavaVM::from_raw(ndk_context::android_context().vm().cast()) })
-        else {
-            return;
-        };
-        let Ok(mut env) = vm.attach_current_thread() else {
-            return;
-        };
-        let res = (|| -> jni::errors::Result<()> {
-            let cls = load_app_class(&mut env, "app.soravibe.mobile.SoraPlaybackService")?;
-            let ctx = unsafe {
-                jni::objects::JObject::from_raw(ndk_context::android_context().context().cast())
-            };
-            let jtitle = env.new_string(title)?;
-            let jartist = env.new_string(artist)?;
-            let jcover = env.new_string(cover_path)?;
-            env.call_static_method(
-                &cls,
-                "updateMetadataRich",
-                "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JJ)V",
-                &[
-                    (&ctx).into(),
-                    (&jtitle).into(),
-                    (&jartist).into(),
-                    (&jcover).into(),
-                    jni::objects::JValue::Long(i64::from(duration_ms)),
-                    jni::objects::JValue::Long(i64::from(position_ms)),
-                ],
-            )?;
-            Ok(())
-        })();
-        if res.is_err() {
-            let _ = env.exception_clear();
-        }
+        let _ = JNI_WORKER.send(JniTask::UpdateMetadataRich {
+            title: title.to_owned(),
+            artist: artist.to_owned(),
+            cover_path: cover_path.to_owned(),
+            duration_ms,
+            position_ms,
+        });
     }
     #[cfg(not(target_os = "android"))]
     {
@@ -130,29 +298,10 @@ pub fn update_service_metadata_rich(
 pub fn update_service_progress(position_ms: u32, duration_ms: u32) {
     #[cfg(target_os = "android")]
     {
-        let Ok(vm) = (unsafe { jni::JavaVM::from_raw(ndk_context::android_context().vm().cast()) })
-        else {
-            return;
-        };
-        let Ok(mut env) = vm.attach_current_thread() else {
-            return;
-        };
-        let res = (|| -> jni::errors::Result<()> {
-            let cls = load_app_class(&mut env, "app.soravibe.mobile.SoraPlaybackService")?;
-            env.call_static_method(
-                &cls,
-                "updateProgress",
-                "(JJ)V",
-                &[
-                    jni::objects::JValue::Long(i64::from(position_ms)),
-                    jni::objects::JValue::Long(i64::from(duration_ms)),
-                ],
-            )?;
-            Ok(())
-        })();
-        if res.is_err() {
-            let _ = env.exception_clear();
-        }
+        let _ = JNI_WORKER.send(JniTask::UpdateProgress {
+            position_ms,
+            duration_ms,
+        });
     }
     #[cfg(not(target_os = "android"))]
     {
@@ -163,29 +312,7 @@ pub fn update_service_progress(position_ms: u32, duration_ms: u32) {
 pub fn perform_haptic(kind: i32) {
     #[cfg(target_os = "android")]
     {
-        let Ok(vm) = (unsafe { jni::JavaVM::from_raw(ndk_context::android_context().vm().cast()) })
-        else {
-            return;
-        };
-        let Ok(mut env) = vm.attach_current_thread() else {
-            return;
-        };
-        let res = (|| -> jni::errors::Result<()> {
-            let cls = load_app_class(&mut env, "app.soravibe.mobile.SoraPlaybackService")?;
-            let ctx = unsafe {
-                jni::objects::JObject::from_raw(ndk_context::android_context().context().cast())
-            };
-            env.call_static_method(
-                &cls,
-                "performHaptic",
-                "(Landroid/content/Context;I)V",
-                &[(&ctx).into(), jni::objects::JValue::Int(kind)],
-            )?;
-            Ok(())
-        })();
-        if res.is_err() {
-            let _ = env.exception_clear();
-        }
+        let _ = JNI_WORKER.send(JniTask::PerformHaptic(kind));
     }
     #[cfg(not(target_os = "android"))]
     {
@@ -196,34 +323,10 @@ pub fn perform_haptic(kind: i32) {
 pub fn prepare_next_stream(url: &str, user_agent: Option<&str>) {
     #[cfg(target_os = "android")]
     {
-        let Ok(vm) = (unsafe { jni::JavaVM::from_raw(ndk_context::android_context().vm().cast()) })
-        else {
-            return;
-        };
-        let Ok(mut env) = vm.attach_current_thread() else {
-            return;
-        };
-        let res = (|| -> jni::errors::Result<()> {
-            let cls = load_app_class(&mut env, "app.soravibe.mobile.SoraAudioPlayer")?;
-            let ctx = unsafe {
-                jni::objects::JObject::from_raw(ndk_context::android_context().context().cast())
-            };
-            let jurl = env.new_string(url)?;
-            let jua = match user_agent {
-                Some(ua) => env.new_string(ua)?.into(),
-                None => jni::objects::JObject::null(),
-            };
-            env.call_static_method(
-                &cls,
-                "prepareNext",
-                "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)V",
-                &[(&ctx).into(), (&jurl).into(), (&jua).into()],
-            )?;
-            Ok(())
-        })();
-        if res.is_err() {
-            let _ = env.exception_clear();
-        }
+        let _ = JNI_WORKER.send(JniTask::PrepareNext {
+            url: url.to_owned(),
+            user_agent: user_agent.map(str::to_owned),
+        });
     }
     #[cfg(not(target_os = "android"))]
     {
@@ -234,50 +337,14 @@ pub fn prepare_next_stream(url: &str, user_agent: Option<&str>) {
 pub fn clear_standby_stream() {
     #[cfg(target_os = "android")]
     {
-        let Ok(vm) = (unsafe { jni::JavaVM::from_raw(ndk_context::android_context().vm().cast()) })
-        else {
-            return;
-        };
-        let Ok(mut env) = vm.attach_current_thread() else {
-            return;
-        };
-        let res = (|| -> jni::errors::Result<()> {
-            let cls = load_app_class(&mut env, "app.soravibe.mobile.SoraAudioPlayer")?;
-            env.call_static_method(&cls, "clearStandby", "()V", &[])?;
-            Ok(())
-        })();
-        if res.is_err() {
-            let _ = env.exception_clear();
-        }
+        let _ = JNI_WORKER.send(JniTask::ClearStandby);
     }
 }
 
 pub fn stop_service() {
     #[cfg(target_os = "android")]
     {
-        let Ok(vm) = (unsafe { jni::JavaVM::from_raw(ndk_context::android_context().vm().cast()) })
-        else {
-            return;
-        };
-        let Ok(mut env) = vm.attach_current_thread() else {
-            return;
-        };
-        let res = (|| -> jni::errors::Result<()> {
-            let cls = load_app_class(&mut env, "app.soravibe.mobile.SoraPlaybackService")?;
-            let ctx = unsafe {
-                jni::objects::JObject::from_raw(ndk_context::android_context().context().cast())
-            };
-            env.call_static_method(
-                &cls,
-                "stopService",
-                "(Landroid/content/Context;)V",
-                &[(&ctx).into()],
-            )?;
-            Ok(())
-        })();
-        if res.is_err() {
-            let _ = env.exception_clear();
-        }
+        let _ = JNI_WORKER.send(JniTask::StopService);
     }
 }
 

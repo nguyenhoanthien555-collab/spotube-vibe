@@ -1,5 +1,29 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Sửa lỗi Google OAuth PC (`auth/unauthorized-domain`) & Khắc phục tận gốc xung đột vuốt ngang/dọc + lag trên Sora Mobile (`2026-12-14 16:18 (+07:00)`)
+
+- **Sora PC Google Sign-In (`sora-vibe-cloud`) — Đã sửa trực tiếp trên Firebase (hiệu lực ngay)**:
+  - Nguyên nhân gốc: truy vấn `identitytoolkit.googleapis.com/admin/v2/projects/sora-vibe-cloud/config` xác nhận `authorizedDomains` chỉ có `['sora-vibe-cloud.firebaseapp.com', 'sora-vibe-cloud.web.app']`, thiếu cả `localhost` và `127.0.0.1`.
+  - Đã `PATCH` và `GET` xác nhận `authorizedDomains` mới: `['sora-vibe-cloud.firebaseapp.com', 'sora-vibe-cloud.web.app', 'localhost', '127.0.0.1']`.
+  - Kiểm chứng thực tế bằng Playwright Chrome headless mở `http://localhost:<port>/api/cloud/google/page` và bấm `#btn-google`: popup Google OAuth chuyển thẳng sang `https://sora-vibe-cloud.firebaseapp.com/__/auth/handler` → màn hình `"Sign in with Google"` sạch sẽ, **0** lỗi `auth/unauthorized-domain` (`pc_google_auth_fixed.png`, `pc_google_auth_fixed_popup.png`).
+- **Sora Mobile — Sửa tận gốc vuốt ngang kéo nhầm xuống & tối ưu độ mượt (giữ nguyên `0.4.0`, chưa phát hành `Spotube_released` chờ duyệt)**:
+  - **Nguyên nhân gốc (`i-slint-core-1.19.1`)**: `Flickable::should_capture_mouse_direction()` không so sánh `|dx|` với `|dy|` nên `ScrollView` dọc bên ngoài cướp mọi cú vuốt ngang lệch `>= 8dp`, đồng thời `DelayForwarding(100ms)` khi replay gửi `MouseEvent::Exit` xóa trạng thái nhấn của `Flickable` lồng bên trong.
+  - **Home (`mobile/app/ui/sora.slint`)**: Thay `ScrollView` + 2 `Flickable` lồng nhau bằng **Unified Axis-Locked Gesture Viewport** (`home-viewport`) có đúng 1 `TouchArea` cấp trên cùng (0 độ trễ 100ms), khóa trục cứng (`axis-lock`: `abs(dx) >= abs(dy) * 0.8` trên `Khám phá` / `Tuyển tập nổi bật`), đặt vị trí `x:`/`y:` trực tiếp tránh layout thrash, momentum fling `cubic-bezier(0.22, 1.0, 0.36, 1.0)` theo đồng hồ `now-ms()` đơn điệu, và hit-test click chính xác sau khi cuộn.
+  - **Settings (`mobile/app/ui/settings.slint`)**: Thay `gallery := Flickable` và `anime-gallery := Flickable` bằng **lưới 2 cột** gọn gàng (hiển thị 6 preset kèm nút `Xem thêm (16)` / `Thu gọn` và toàn bộ thẻ Anime) — không còn bất kỳ `Flickable` nào lồng trong `ScrollView` trên toàn ứng dụng.
+  - **Gỡ lag & JNI UI-thread**:
+    - `mobile/app/src/player.rs`: Chuyển toàn bộ 6 lời gọi JNI (`updateMetadataRich`, `updateProgress`, `performHaptic`, `prepareNext`, `clearStandby`, `stopService`) sang worker nền `sora-jni-worker` gắn JVM vĩnh viễn và cache `GlobalRef` class (giảm gọi `loadClass` trên UI thread về 0).
+    - `mobile/app/Cargo.toml`: Bỏ feature thừa `renderer-femtovg` ở target Android (backend dùng Skia OpenGL ES).
+    - `mobile/app/ui/sora.slint` & `mobile/app/src/lib.rs`: Gỡ `animate width` trên `SeekTrack`, gỡ `animate background` trên gradient nền 72%, gỡ `animate content-y` trên `lyrics-scroll` để kéo lời 1:1 tức thì, dùng màu đặc `Theme.current.surface` cho `TrackRow` khi không có hình nền, gộp 2 `TouchArea` trên Mini-Player thành 1 vùng vuốt thống nhất, và chỉ cập nhật `duration`/`elapsed`/`active_lyric` khi thực sự thay đổi (kèm `sync-active-lyric` khi mở Now Playing).
+- **Kiểm chứng thực tế (`Yuna_API35`, `NDK 30.0.16248370`)**:
+  - `sora-mobile-core`: **32/32 pass**.
+  - Build `x86_64-linux-android` debug APK thành công sạch sẽ.
+  - Test vuốt chéo trên `Khám phá` (`920,740 → 160,880`, lệch dọc +140px): `Khám phá` trượt ngang sang `Như Một Người Rừng` / `Thành Đô` trong khi `Tuyển tập nổi bật` & `Đã tải` **đứng yên tuyệt đối** (`v10_01_home_before.png` → `v10_02_home_after_hswipe.png`).
+  - Test vuốt dọc bắt đầu ngay trên `Khám phá` (`540,850 → 540,320`): cuộn dọc mượt lộ đủ 5 bài đã tải (`v10_03_home_after_vswipe.png`).
+  - Test vuốt chéo trên `Tuyển tập nổi bật` (`920,1400 → 180,1520`, lệch dọc +120px): trượt ngang sang `Global Top 100`, **không** trượt dọc (`v10_03b_featured_hswipe.png`).
+  - Test tap card sau khi cuộn: phát ngay `Như Một Người Rừng — OSAD, Hà An Huy` (`v10_04a_settings_top.png`).
+  - Test lưới Theme 2 cột + cuộn dọc Settings (`v10_04a_settings_top.png`, `v10_04_settings_grid.png`, `v10_06_settings_anime.png`), mở Now Playing bằng Mini-Player thống nhất (`v10_05a_now_playing.png`), kéo dọc Lời bài hát 1:1 (`v10_05_lyrics.png`, `v10_05b_lyrics_scrolled.png`).
+  - `adb logcat -d *:E`: **0** lỗi `AndroidRuntime` / `FATAL` / `dlopen` / `Skia` / `EGL`.
+
 ### Phát hành chính thức Sora PC v1.8.0 & Sora Mobile v0.4.0 (`versionCode = 5`) (`2026-12-14 15:52 (+07:00)`)
 
 - **Sora PC `v1.8.0`** (`version.json` `1.8.0`, cache-bust `?v=19` trên `frontend/index.html` & `main.py`, `appVersion: "1.8.0"` trong `frontend/app.js`):
