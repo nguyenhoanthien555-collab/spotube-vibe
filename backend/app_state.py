@@ -108,6 +108,8 @@ class AppState:
             "audioDsp": dict(DEFAULT_AUDIO_DSP),
             "desktop": dict(DEFAULT_DESKTOP_CFG),
             "lyricsBilingual": "off",  # off | vi | roman | en
+            "tasteGenres": [],
+            "tasteExplore": 35,
             "likedIds": [],
             "localFolders": local_folders,
             "localPlaylists": [],
@@ -134,6 +136,12 @@ class AppState:
                     base["localPlaylists"] = []
                 if not isinstance(base.get("recentTracks"), list):
                     base["recentTracks"] = []
+                if not isinstance(base.get("tasteGenres"), list):
+                    base["tasteGenres"] = []
+                try:
+                    base["tasteExplore"] = max(0, min(100, int(base.get("tasteExplore", 35))))
+                except (TypeError, ValueError):
+                    base["tasteExplore"] = 35
                 # If queue is still empty, try importing from Spotube once
                 if not base.get("queue"):
                     q, idx = extract_spotube_queue()
@@ -182,6 +190,8 @@ class AppState:
                 "audioDsp",
                 "desktop",
                 "lyricsBilingual",
+                "tasteGenres",
+                "tasteExplore",
                 "likedIds",
                 "localFolders",
                 "localPlaylists",
@@ -198,6 +208,13 @@ class AppState:
                         cur = dict(self.state.get("desktop") or DEFAULT_DESKTOP_CFG)
                         cur.update(v)
                         self.state[k] = cur
+                    elif k == "tasteGenres" and isinstance(v, list):
+                        self.state[k] = list(dict.fromkeys(str(g).strip() for g in v if str(g).strip()))[:9]
+                    elif k == "tasteExplore":
+                        try:
+                            self.state[k] = max(0, min(100, int(v)))
+                        except (TypeError, ValueError):
+                            self.state[k] = 35
                     else:
                         self.state[k] = v
             self._save_unlocked(self.state)

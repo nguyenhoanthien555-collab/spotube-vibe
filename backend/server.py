@@ -21,7 +21,9 @@ from .discord_rpc import DiscordRPCService
 from .lyrics_service import LyricsService
 from .mobile_bridge import PLAYLIST_EDITOR_SCOPE, RATING_ACCESS_SCOPE, RATING_EDITOR_SCOPE
 from .mobile_google import router as mobile_google_router
+from .mood_flow import MoodFlowService, list_genre_options, list_mood_presets
 from .sora_cloud import SoraCloudService
+from .sora_jam import SoraJamService
 from .spotube_sync import clear_ytmusic_cookies, save_ytmusic_cookies
 from .stats_service import StatsService
 from .updater import apply_update, check_for_updates, get_local_info
@@ -58,7 +60,7 @@ class _CacheControlMiddleware:
         path = scope.get("path") or ""
         if path.startswith("/static/"):
             cache_val = b"no-cache, must-revalidate"
-        elif path.startswith("/api/mobile/google/") or path.startswith("/api/cloud/"):
+        elif path.startswith("/api/mobile/google/") or path.startswith("/api/cloud/") or path.startswith("/api/jam/"):
             cache_val = b"no-store"
         else:
             await self.app(scope, receive, send)
@@ -97,6 +99,13 @@ sora_cloud = SoraCloudService(
     state_store=state_store,
     stats_service=stats_service,
     ytm_service=ytm_service,
+)
+sora_jam = SoraJamService(DATA_DIR, sora_cloud=sora_cloud)
+mood_flow = MoodFlowService(
+    state_store=state_store,
+    stats_service=stats_service,
+    ytm_service=ytm_service,
+    sora_cloud=sora_cloud,
 )
 if sora_cloud.status().get("signedIn"):
     sora_cloud.schedule_sync(delay_sec=3.0)
@@ -298,7 +307,7 @@ def update_state(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
             tracks_to_idx.extend(body["recentTracks"][:30])
         if tracks_to_idx:
             audio_engine.register_track_meta(tracks_to_idx)
-        _sync_keys = {"theme", "audioDsp", "lyricsBilingual", "endlessPlayback"}
+        _sync_keys = {"theme", "audioDsp", "lyricsBilingual", "endlessPlayback", "tasteGenres", "tasteExplore"}
         if any(k in body for k in _sync_keys):
             sora_cloud.note_settings_changed()
         elif "likedIds" in body or "localPlaylists" in body or "recentTracks" in body:
@@ -1082,6 +1091,248 @@ def api_cloud_delete() -> dict[str, Any]:
         return {"ok": True, "status": sora_cloud.status()}
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
+# --- Sora Jam (Shared Listening Rooms — No Login Required) ---
+class JamCreateBody(BaseModel):
+    name: str = "Phòng nghe Sora"
+    displayName: str | None = None
+    initialTrack: dict[str, Any] | None = None
+    positionMs: int = 0
+    isPlaying: bool = False
+
+
+class JamJoinBody(BaseModel):
+    roomCode: str
+    displayName: str | None = None
+
+
+class JamLeaveBody(BaseModel):
+    deleteRoom: bool = False
+
+
+class JamPlaybackBody(BaseModel):
+    action: str
+    track: dict[str, Any] | None = None
+    positionMs: int | None = None
+    isPlaying: bool | None = None
+    playbackRate: float | None = None
+    lyricOffsetMs: int | None = None
+
+
+class JamQueueAddBody(BaseModel):
+    track: dict[str, Any]
+
+
+class JamQueueRemoveBody(BaseModel):
+    queueId: str
+
+
+class JamRoleCreateBody(BaseModel):
+    name: str
+    color: str = "#38BDF8"
+    permissions: dict[str, bool] = Field(default_factory=dict)
+
+
+class JamRoleUpdateBody(BaseModel):
+    id: str
+    name: str | None = None
+    color: str | None = None
+    permissions: dict[str, bool] | None = None
+
+
+class JamRoleDeleteBody(BaseModel):
+    id: str
+
+
+class JamMemberRoleBody(BaseModel):
+    uid: str
+    roleId: str
+
+
+class JamMemberKickBody(BaseModel):
+    uid: str
+
+
+class JamReactBody(BaseModel):
+    emoji: str
+
+
+def _jam_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, PermissionError):
+        return HTTPException(status_code=403, detail=str(exc))
+    if isinstance(exc, LookupError):
+        return HTTPException(status_code=404, detail=str(exc))
+    if isinstance(exc, ValueError):
+        return HTTPException(status_code=400, detail=str(exc))
+    return HTTPException(status_code=502, detail=str(exc))
+
+
+@app.get("/api/jam/status")
+def api_jam_status() -> dict[str, Any]:
+    return sora_jam.status()
+
+
+@app.post("/api/jam/create")
+def api_jam_create(body: JamCreateBody = Body(default_factory=JamCreateBody)) -> dict[str, Any]:
+    try:
+        return sora_jam.create_room(
+            body.name,
+            display_name=body.displayName,
+            initial_track=body.initialTrack,
+            position_ms=body.positionMs,
+            is_playing=body.isPlaying,
+        )
+    except Exception as exc:
+        raise _jam_error(exc) from None
+
+
+@app.post("/api/jam/join")
+def api_jam_join(body: JamJoinBody) -> dict[str, Any]:
+    try:
+        return sora_jam.join_room(body.roomCode, display_name=body.displayName)
+    except Exception as exc:
+        raise _jam_error(exc) from None
+
+
+@app.post("/api/jam/leave")
+def api_jam_leave(body: JamLeaveBody = Body(default_factory=JamLeaveBody)) -> dict[str, Any]:
+    return sora_jam.leave_room(delete_room=body.deleteRoom)
+
+
+@app.get("/api/jam/state")
+def api_jam_state() -> dict[str, Any]:
+    try:
+        return sora_jam.get_state()
+    except Exception as exc:
+        raise _jam_error(exc) from None
+
+
+@app.post("/api/jam/playback")
+def api_jam_playback(body: JamPlaybackBody) -> dict[str, Any]:
+    try:
+        return sora_jam.control_playback(
+            body.action,
+            track=body.track,
+            position_ms=body.positionMs,
+            is_playing=body.isPlaying,
+            playback_rate=body.playbackRate,
+            lyric_offset_ms=body.lyricOffsetMs,
+        )
+    except Exception as exc:
+        raise _jam_error(exc) from None
+
+
+@app.post("/api/jam/queue/add")
+def api_jam_queue_add(body: JamQueueAddBody) -> dict[str, Any]:
+    try:
+        return sora_jam.add_queue(body.track)
+    except Exception as exc:
+        raise _jam_error(exc) from None
+
+
+@app.post("/api/jam/queue/remove")
+def api_jam_queue_remove(body: JamQueueRemoveBody) -> dict[str, Any]:
+    try:
+        return sora_jam.remove_queue(body.queueId)
+    except Exception as exc:
+        raise _jam_error(exc) from None
+
+
+@app.post("/api/jam/roles")
+def api_jam_role_create(body: JamRoleCreateBody) -> dict[str, Any]:
+    try:
+        return sora_jam.create_role(body.name, body.color, body.permissions)
+    except Exception as exc:
+        raise _jam_error(exc) from None
+
+
+@app.put("/api/jam/roles")
+def api_jam_role_update(body: JamRoleUpdateBody) -> dict[str, Any]:
+    try:
+        return sora_jam.update_role(body.id, name=body.name, color=body.color, permissions=body.permissions)
+    except Exception as exc:
+        raise _jam_error(exc) from None
+
+
+@app.delete("/api/jam/roles")
+def api_jam_role_delete(
+    id: str = Query(""),
+    body: JamRoleDeleteBody | None = Body(default=None),
+) -> dict[str, Any]:
+    role_id = (id or (body.id if body else "")).strip()
+    if not role_id:
+        raise HTTPException(status_code=400, detail="Thiếu id role cần xóa.")
+    try:
+        return sora_jam.delete_role(role_id)
+    except Exception as exc:
+        raise _jam_error(exc) from None
+
+
+@app.post("/api/jam/members/role")
+def api_jam_member_role(body: JamMemberRoleBody) -> dict[str, Any]:
+    try:
+        return sora_jam.assign_member_role(body.uid, body.roleId)
+    except Exception as exc:
+        raise _jam_error(exc) from None
+
+
+@app.post("/api/jam/members/kick")
+def api_jam_member_kick(body: JamMemberKickBody) -> dict[str, Any]:
+    try:
+        return sora_jam.kick_member(body.uid)
+    except Exception as exc:
+        raise _jam_error(exc) from None
+
+
+@app.post("/api/jam/react")
+def api_jam_react(body: JamReactBody) -> dict[str, Any]:
+    try:
+        return sora_jam.send_reaction(body.emoji)
+    except Exception as exc:
+        raise _jam_error(exc) from None
+
+
+# --- Sora Mood Flow & Taste Onboarding ---
+class MoodTasteBody(BaseModel):
+    tasteGenres: list[str] | None = None
+    tasteExplore: int | None = None
+
+
+class MoodStartBody(BaseModel):
+    mood: str
+    hour: int | None = None
+    targetSize: int = 22
+
+
+@app.get("/api/mood/presets")
+def api_mood_presets() -> dict[str, Any]:
+    return {
+        "presets": list_mood_presets(),
+        "genres": list_genre_options(),
+        "taste": mood_flow.get_taste(),
+    }
+
+
+@app.get("/api/mood/taste")
+def api_mood_taste_get() -> dict[str, Any]:
+    return mood_flow.get_taste()
+
+
+@app.post("/api/mood/taste")
+def api_mood_taste_save(body: MoodTasteBody) -> dict[str, Any]:
+    try:
+        return {"ok": True, **mood_flow.save_taste(taste_genres=body.tasteGenres, taste_explore=body.tasteExplore)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
+@app.post("/api/mood/start")
+def api_mood_start(body: MoodStartBody) -> dict[str, Any]:
+    try:
+        return mood_flow.start_mood(body.mood, hour=body.hour, target_size=body.targetSize)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from None
 
 
 @app.post("/api/discord/config")
