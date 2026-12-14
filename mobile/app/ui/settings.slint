@@ -10,12 +10,12 @@ component SettingDescription inherits Text {
 
 component SettingCard inherits Rectangle {
     in property <string> heading;
-    border-radius: 16px;
+    border-radius: 18px;
     border-width: 1px;
     border-color: Theme.current.border;
     background: Theme.current.surface;
     VerticalLayout {
-        padding: 14px;
+        padding: 16px;
         spacing: 12px;
         Text {
             text: root.heading;
@@ -141,7 +141,7 @@ export component SettingsPage inherits VerticalLayout {
     in property <int> reverb: 0;
     in property <int> crossfade-sec: 0;
     in property <bool> normalize: false;
-    in property <string> visualizer-mode: "bars";
+    in property <string> visualizer-mode: "off";
 
     // Self-Updater properties
     in property <bool> update-checking;
@@ -190,13 +190,7 @@ export component SettingsPage inherits VerticalLayout {
     callback install-update();
 
     spacing: 10px;
-    Text {
-        text: "Settings";
-        color: Theme.current.text;
-        font-size: 28px;
-        font-weight: 800;
-        dismiss-keyboard := FocusScope { width: 0px; height: 0px; }
-    }
+    dismiss-keyboard := FocusScope { width: 0px; height: 0px; }
 
     settings-scroll := ScrollView {
         vertical-stretch: 1;

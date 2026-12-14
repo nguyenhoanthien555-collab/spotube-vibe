@@ -21,7 +21,7 @@ fn default_eq_preset() -> String {
 }
 
 fn default_visualizer_mode() -> String {
-    "bars".into()
+    "off".into()
 }
 
 fn default_true() -> bool {
@@ -204,7 +204,7 @@ mod tests {
         assert_eq!(settings.bass_boost, 100);
         assert_eq!(settings.reverb, 100);
         assert_eq!(settings.crossfade_sec, 12);
-        assert_eq!(settings.visualizer_mode, "bars");
+        assert_eq!(settings.visualizer_mode, "off");
         assert!(settings.auto_check_updates);
 
         for index in 0..16 {

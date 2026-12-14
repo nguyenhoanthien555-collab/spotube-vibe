@@ -38,6 +38,8 @@ export global Theme {
     out property <ThemePreset> current: presets[selected];
 
     in-out property <color> ambient-color: #263848;
+    in-out property <image> now-backdrop;
+    in-out property <bool> has-now-backdrop: false;
     in-out property <image> wallpaper;
     in-out property <bool> has-wallpaper: false;
     in-out property <string> active-anime-id;
@@ -53,9 +55,9 @@ export global Theme {
     out property <[ThemePreset]> presets: [
         {
             index: 0, id: "obsidian", name: "Obsidian Dark", category: "dark", light: false,
-            preview: @linear-gradient(135deg, #0b0b0d 0%, #1c1c24 100%), dot: #22c55e,
-            canvas: #0b0b0d, surface: #141419, hover: #1d1d25, active: #272732, player: #0e0e12e6, border: #ffffff14,
-            strong: #ffffff2e, text: #f5f5f7, secondary: #a1a1aa, muted: #686872, accent: #f5f5f7, ready: #22c55e,
+            preview: @linear-gradient(135deg, #08090d 0%, #1c1e28 100%), dot: #22c55e,
+            canvas: #08090d, surface: #13141b, hover: #1c1e28, active: #262936, player: #11131aef, border: #ffffff12,
+            strong: #ffffff26, text: #f6f7fb, secondary: #9ca3b5, muted: #646b7d, accent: #f6f7fb, ready: #22c55e,
         },
         {
             index: 1, id: "liquid-glass", name: "Liquid Glass", category: "glass", light: false,
@@ -102,8 +104,8 @@ export global Theme {
         {
             index: 8, id: "velvet-sunset", name: "Velvet Sunset", category: "dark", light: false,
             preview: @linear-gradient(135deg, #270e18 0%, #9d174d 55%, #f59e0b 100%), dot: #f59e0b,
-            canvas: #12090d, surface: #241118c7, hover: #321822, active: #f59e0b2b, player: #150a0ee8, border: #fbbf2426,
-            strong: #fbbf244f, text: #fef6ea, secondary: #dcc3b4, muted: #9e7d75, accent: #f59e0b, ready: #f59e0b,
+            canvas: #12090d, surface: #241118c7, hover: #321822, active: #f59e0b2b, player: #150a0ee8, border: #ffffff14,
+            strong: #fbbf2438, text: #fef6ea, secondary: #dcc3b4, muted: #9e7d75, accent: #f59e0b, ready: #f59e0b,
         },
         {
             index: 9, id: "cyber-neon", name: "Neon Synthwave", category: "dark", light: false,
@@ -114,8 +116,8 @@ export global Theme {
         {
             index: 10, id: "golden-luxury", name: "Black & Gold", category: "dark", light: false,
             preview: @linear-gradient(135deg, #090806 0%, #422006 55%, #eab308 100%), dot: #eab308,
-            canvas: #090806, surface: #18140ee0, hover: #241e15, active: #eab30829, player: #0d0b08eb, border: #eab3082e,
-            strong: #eab30861, text: #fefce8, secondary: #d6c89c, muted: #8d7f59, accent: #eab308, ready: #eab308,
+            canvas: #090806, surface: #18140ee0, hover: #241e15, active: #eab30829, player: #0d0b08eb, border: #ffffff14,
+            strong: #eab30840, text: #fefce8, secondary: #d6c89c, muted: #8d7f59, accent: #eab308, ready: #eab308,
         },
         {
             index: 11, id: "amoled-pitch", name: "AMOLED Pitch", category: "dark", light: false,

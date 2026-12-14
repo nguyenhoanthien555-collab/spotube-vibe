@@ -1,5 +1,26 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Thiết kế mới toàn diện **Sora Mobile 2.0 ("Velvet Editorial + Liquid Capsule")** & Lời bài hát inline kiểu Spotify (`2026-12-14 22:16 (+07:00)`)
+
+- **Chưa nâng phiên bản / chưa phát hành `Spotube_released`** (giữ `mobile/app/Cargo.toml` `0.4.1`, `versionCode = 6` trên nhánh dev `nguyenhoanthien555-collab/Spotube` chờ duyệt phát hành `v0.5.0`).
+- **Design System & Nền mờ động (`cover_cache.rs`, `lib.rs`, `theme.slint`, `controls.slint`, `settings.rs`)**:
+  - Thêm 3 icon Feather SVG mới (`chevron-down.svg`, `more-horizontal.svg`, `lyrics.svg`).
+  - Thêm `make_blurred_backdrop()` tạo ảnh mờ `48×48` RGBA đục nhẹ (`< 0.5ms` trên worker nền) và nối `now-backdrop` vào `Theme` + tự nạp ảnh bìa bài đang lưu trong `queue.json` ngay lúc khởi động app.
+  - Đổi mặc định `visualizer_mode` sang `"off"` (test `sora-mobile-core` đã cập nhật); tinh chỉnh bảng màu `Obsidian Dark` (`#08090D` canvas), hạ viền gắt trên `velvet-sunset`/`golden-luxury`, nâng cấp `Chip` pill, `IconButton` tròn, `VisualizerBars` thanh mảnh `3px`.
+  - **Sửa triệt để lỗi màu trắng đục trên theme kính trong suốt (`Liquid Glass`)**: loại bỏ hoàn toàn `surface.with-alpha(...)` / `hover.with-alpha(...)` (`MATCH_COUNT=0`) vì trong Slint `.with-alpha()` ghi đè alpha thay vì nhân, làm `#ffffff14` biến thành nền trắng đặc chữ trắng khó đọc.
+- **Shell Chrome & Toàn bộ màn hình (`sora.slint`, `settings.slint`, `account.slint`)**:
+  - **Topbar 1 tầng** (ẩn trên Now Playing; lời chào theo giờ Việt Nam `greeting_text()` trên Trang chủ; bỏ toàn bộ tiêu đề trùng lặp ở Trang chủ / Tìm kiếm / Hàng đợi / Thư viện / Cài đặt / Tài khoản).
+  - **Floating Liquid Capsule Mini-Player (`60dp`)** với ảnh bìa, tên bài/ca sĩ, Tim, nút Play tròn và vạch tiến độ `2.5px` sát đáy (giữ nguyên vuốt lên mở Now Playing / trái-phải đổi bài).
+  - **Bottom Nav 4 tab 100% tiếng Việt** (`Trang chủ`, `Tìm kiếm`, `Thư viện`, `Hàng đợi`) có thanh chỉ báo mảnh trên đỉnh (bỏ hộp nâu cũ).
+  - **Trang chủ**: dải lọc nhanh + lưới **Quick-Picks 2 cột** (`58px`, vùng chữ `50px` hiển thị đủ 3 dòng không cắt chữ) + kệ ngang **editorial không khung viền** (`Khám phá cho bạn`, `Tuyển tập nổi bật`) có đổ bóng mềm + danh sách `Đã tải offline` phẳng (giữ nguyên `home-viewport` khóa trục mượt).
+  - **Now Playing kiểu Spotify**: nền Dynamic Blurred Cover theo từng bài, header siêu gọn (`⌄` / `ĐANG PHÁT` / `⋯` mở menu nhanh), bìa lớn có thu nhẹ khi tạm dừng, tiêu đề căn trái + Tim/`+`, Play tròn `64–66dp`, **hàng nút icon gọn** (`DSP` · `Hẹn giờ` | `Tải xuống` · `Hàng đợi`, bỏ text pill rườm rà), và **thẻ Lời bài hát live inline nằm ngay dưới cùng trang** (vuốt xuống đọc ngay không cần bật tab, có nút `Mở rộng` mở toàn màn hình karaoke + `Dịch: Việt` không lỗi ký tự + popover chỉnh lệch lời/tìm lời).
+  - **Hàng đợi**: danh sách phẳng có ảnh bìa, tên bài dài thoáng gấp đôi, thay 3 nút vuông `^`/`v`/`x` bằng 1 nút `⋯` mở action sheet gọn (`Lên`, `Xuống`, `Xóa`).
+  - **Tìm kiếm & Thư viện**: ô search pill + lưới 6 thẻ tâm trạng hài hòa theo theme (vạch accent mảnh, bỏ 6 màu neon sặc sỡ); Thư viện Việt hóa 100% (`Playlist`, `Đã thích`, `Album`, `Nghệ sĩ` ảnh tròn, thẻ `Đã tải offline` & nhóm `Trên thiết bị` đồng nhất tông màu).
+- **Kiểm chứng thực tế (`Yuna_API35`, `NDK 30.0.16248370`)**:
+  - `sora-mobile-core`: **33/33 pass**; `cover_cache::tests::creates_48x48_opaque_blurred_backdrop` đã bổ sung.
+  - `cargo apk2 build --lib --target x86_64-linux-android` thành công sạch (**0 lỗi**); `adb logcat -d *:E`: **0 lỗi** `AndroidRuntime` / `FATAL` / `dlopen` / `Skia` / `EGL` / `Slint`.
+  - Ảnh kiểm chứng trực quan: `v12_final_01_home.png`, `v12_final_02_now_playing_top.png`, `v12_final_03_now_playing_lyrics_scroll.png`, `v12_fix_02_search_glass.png`, `v12_fix_03_library_glass.png`, `v12_fix_04_lyrics_glass.png`, `v12_fix_05_settings_glass.png`, `v12_08_queue_menu.png`, `v12_12_home_light.png`, `v12_13_home_obsidian.png`.
+
 ### Phát hành chính thức Sora PC v1.8.1 & Sora Mobile v0.4.1 (`versionCode = 6`) (`2026-12-14 21:06 (+07:00)`)
 
 - **Sora PC `v1.8.1`** (`version.json` `1.8.1`, cache-bust `?v=20` trên `frontend/index.html` & `main.py`, `appVersion: "1.8.1"` trong `frontend/app.js`):

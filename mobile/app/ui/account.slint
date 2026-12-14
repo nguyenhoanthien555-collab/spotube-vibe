@@ -4,12 +4,12 @@ import { Theme } from "theme.slint";
 
 component AccountCard inherits Rectangle {
     in property <string> heading;
-    border-radius: 16px;
+    border-radius: 18px;
     border-width: 1px;
     border-color: Theme.current.border;
     background: Theme.current.surface;
     VerticalLayout {
-        padding: 14px;
+        padding: 16px;
         spacing: 12px;
         if root.heading != "": Text {
             text: root.heading;
@@ -115,23 +115,13 @@ export component AccountPage inherits VerticalLayout {
             spacing: 12px;
             padding-bottom: 18px;
 
-            VerticalLayout {
-                spacing: 4px;
-                Text {
-                    text: "Tài khoản Sora";
-                    color: Theme.current.text;
-                    font-size: 27px;
-                    font-weight: 800;
-                    wrap: word-wrap;
-                }
-                Text {
-                    text: root.sora-signed-in
-                        ? "Quản lý hồ sơ và đồng bộ Sora Cloud giữa các thiết bị."
-                        : "Đăng nhập để lưu thư viện yêu thích, playlist và giao diện lên Sora Cloud.";
-                    color: Theme.current.secondary;
-                    font-size: 13px;
-                    wrap: word-wrap;
-                }
+            Text {
+                text: root.sora-signed-in
+                    ? "Quản lý hồ sơ và đồng bộ Sora Cloud giữa các thiết bị."
+                    : "Đăng nhập để lưu thư viện yêu thích, playlist và giao diện lên Sora Cloud.";
+                color: Theme.current.secondary;
+                font-size: 13px;
+                wrap: word-wrap;
             }
 
             if root.sora-notice != "": Rectangle {

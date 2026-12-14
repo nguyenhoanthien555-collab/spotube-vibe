@@ -173,6 +173,7 @@ struct State {
     search_radio_generation: Option<u64>,
     cover_for: String,
     covers: HashMap<String, slint::Image>,
+    cover_backdrops: HashMap<String, slint::Image>,
     cover_ambients: HashMap<String, (u8, u8, u8)>,
     cover_order: VecDeque<String>,
     cover_generation: u64,
@@ -1000,6 +1001,27 @@ fn apply_ambient_for_current(ui: &SoraWindow, state: &State) {
         theme.set_ambient_color(slint::Color::from_rgb_u8(*r, *g, *b));
     } else if !theme.get_has_wallpaper() {
         theme.set_ambient_color(slint::Color::from_rgb_u8(38, 56, 72));
+    }
+}
+
+fn apply_now_backdrop(ui: &SoraWindow, state: &State) {
+    let theme = ui.global::<Theme>();
+    if let Some(bg) = state.cover_backdrops.get(&state.cover_for) {
+        theme.set_now_backdrop(bg.clone());
+        theme.set_has_now_backdrop(true);
+    } else {
+        theme.set_now_backdrop(slint::Image::default());
+        theme.set_has_now_backdrop(false);
+    }
+}
+
+fn greeting_text() -> &'static str {
+    let hour = (now_unix_i64() + 7 * 3600).rem_euclid(86400) / 3600;
+    match hour {
+        5..=10 => "Chào buổi sáng",
+        11..=13 => "Chào buổi trưa",
+        14..=17 => "Chào buổi chiều",
+        _ => "Chào buổi tối",
     }
 }
 
@@ -2035,7 +2057,9 @@ fn play_from(
             ui.set_artwork(art.clone());
             ui.set_has_art(true);
             apply_ambient_for_current(ui, state);
+            apply_now_backdrop(ui, state);
         } else {
+            apply_now_backdrop(ui, state);
             request_covers(state, [state.cover_for.clone()]);
         }
     }
@@ -2303,6 +2327,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     ui.set_version(app_updater::local_version().into());
+    ui.set_greeting(greeting_text().into());
     sync_dsp_ui(&ui, &settings);
     sync_search_history_ui(&ui, &settings);
 
@@ -2441,8 +2466,22 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             apply_anime_wallpaper(&ui, &mut state, &saved_anime);
             state.sora_suppress_dirty = false;
         }
-        // Preload initial built-in artwork covers
-        let urls: Vec<_> = state.home().iter().take(8).map(|s| s.track.thumbnail.clone()).collect();
+        // Preload initial artwork covers (including restored queue track for instant Mini-Player art)
+        let mut urls: Vec<_> = state
+            .home()
+            .iter()
+            .take(8)
+            .map(|s| s.track.thumbnail.clone())
+            .collect();
+        if let Some(current_thumb) = state
+            .queue
+            .current()
+            .map(|t| t.thumbnail.clone())
+            .filter(|t| !t.is_empty())
+        {
+            state.cover_for = current_thumb.clone();
+            urls.push(current_thumb);
+        }
         request_covers(&state, urls);
     }
     render_downloads(&ui, &mut state.borrow_mut());
@@ -2803,6 +2842,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             let ui = weak.unwrap();
             let mut state = state.borrow_mut();
             state.covers.clear();
+            state.cover_backdrops.clear();
             state.cover_ambients.clear();
             state.cover_order.clear();
             state.cover_generation += 1;
@@ -2811,6 +2851,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             }
             ui.set_has_art(false);
             ui.set_artwork(slint::Image::default());
+            apply_now_backdrop(&ui, &state);
             ui.set_cover_count(0);
             render_downloads(&ui, &mut state);
             refresh_catalog(&ui, &state);
@@ -4473,6 +4514,16 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     artwork_img.height(),
                 );
                 let slint_img = slint::Image::from_rgba8(pixels);
+                if let Some(bg_img) = res.backdrop {
+                    let bg_pixels = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                        bg_img.as_raw(),
+                        bg_img.width(),
+                        bg_img.height(),
+                    );
+                    state
+                        .cover_backdrops
+                        .insert(res.url.clone(), slint::Image::from_rgba8(bg_pixels));
+                }
                 if let Some(rgb) = res.ambient {
                     state.cover_ambients.insert(res.url.clone(), rgb);
                 }
@@ -4480,6 +4531,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     && let Some(oldest) = state.cover_order.pop_front()
                 {
                     state.covers.remove(&oldest);
+                    state.cover_backdrops.remove(&oldest);
                     state.cover_ambients.remove(&oldest);
                 }
                 state.cover_order.push_back(res.url.clone());
@@ -4489,6 +4541,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     ui.set_artwork(slint_img.clone());
                     ui.set_has_art(true);
                     apply_ambient_for_current(&ui, &state);
+                    apply_now_backdrop(&ui, &state);
                     if let Some(track) = state.queue.current()
                         && let Some(disk_path) = res.disk_path.as_ref().and_then(|p| p.to_str())
                     {

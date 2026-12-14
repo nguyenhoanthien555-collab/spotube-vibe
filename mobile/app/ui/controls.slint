@@ -47,15 +47,16 @@ export component Chip inherits Rectangle {
     callback selected();
 
     min-width: 44px;
-    preferred-width: max(44px, caption.preferred-width + (root.has-icon ? 44px : 24px));
-    height: 40px;
+    preferred-width: max(44px, caption.preferred-width + (root.has-icon ? 42px : 24px));
+    height: 36px;
     horizontal-stretch: 0;
     vertical-stretch: 0;
-    border-radius: 10px;
-    border-width: root.accent-style && root.enabled ? 0px : 1px;
-    border-color: root.active ? Theme.current.strong : Theme.current.border;
+    border-radius: 18px;
+    border-width: root.accent-style || root.active ? 0px : 1px;
+    border-color: Theme.current.border;
     background: root.accent-style && root.enabled ? Theme.current.accent
-        : root.active || touch.pressed ? Theme.current.active : Theme.current.surface;
+        : root.active ? Theme.current.active
+        : touch.pressed ? Theme.current.hover : Theme.current.surface;
     opacity: root.enabled ? 1.0 : 0.48;
 
     accessible-role: button;
@@ -109,7 +110,7 @@ export component IconButton inherits Rectangle {
 
     width: 40px;
     height: 40px;
-    border-radius: 10px;
+    border-radius: 20px;
     border-width: root.subtle ? 0px : 1px;
     border-color: root.active ? Theme.current.strong : Theme.current.border;
     background: root.active || tap.pressed ? Theme.current.active
@@ -143,7 +144,7 @@ export component VisualizerBars inherits Rectangle {
     in property <bool> playing;
     in property <string> mode: "bars";
 
-    height: root.mode == "off" ? 0px : 34px;
+    height: root.mode == "off" ? 0px : 22px;
     visible: root.mode != "off";
     clip: true;
 
@@ -156,20 +157,20 @@ export component VisualizerBars inherits Rectangle {
         spacing: root.mode == "wave" ? 4px : 5px;
         alignment: center;
         for idx in 12: Rectangle {
-            width: root.mode == "wave" ? 8px : 10px;
+            width: root.mode == "wave" ? 4px : 3px;
             height: parent.height;
             Rectangle {
                 property <float> wave-val: root.playing
-                    ? 0.20 + 0.80 * abs(sin((root.anim-phase * (1.0 + mod(idx, 5) * 0.27) + idx * 0.72) * 1rad))
-                    : 0.14;
+                    ? 0.22 + 0.78 * abs(sin((root.anim-phase * (1.0 + mod(idx, 5) * 0.27) + idx * 0.72) * 1rad))
+                    : 0.16;
                 width: parent.width;
-                height: max(4px, parent.height * self.wave-val);
+                height: max(3px, parent.height * self.wave-val);
                 y: root.mode == "wave"
                     ? (parent.height - self.height) / 2
                     : parent.height - self.height;
-                border-radius: root.mode == "wave" ? 4px : 3px;
-                background: idx < 6 ? Theme.current.accent : Theme.current.ready;
-                opacity: root.playing ? 0.90 : 0.28;
+                border-radius: 2px;
+                background: Theme.current.accent.with-alpha(0.78);
+                opacity: root.playing ? 0.90 : 0.30;
             }
         }
     }

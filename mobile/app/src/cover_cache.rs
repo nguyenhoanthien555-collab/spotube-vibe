@@ -35,6 +35,7 @@ pub struct CoverResult {
     pub generation: u64,
     pub url: String,
     pub image: Option<RgbaImage>,
+    pub backdrop: Option<RgbaImage>,
     pub ambient: Option<(u8, u8, u8)>,
     pub disk_path: Option<PathBuf>,
 }
@@ -75,17 +76,20 @@ impl CoverPool {
                         if let Ok(mut set) = inflight.lock() {
                             set.remove(&req.url);
                         }
-                        let (image, ambient, disk_path) = match loaded {
+                        let (image, backdrop, ambient, disk_path) = match loaded {
                             Some((img, path)) => {
                                 let rgb = extract_ambient_rgb(&img);
-                                (Some(img), Some(rgb), path)
+                                let bg = (img.width() > 0 && img.height() > 0)
+                                    .then(|| make_blurred_backdrop(&img));
+                                (Some(img), bg, Some(rgb), path)
                             }
-                            None => (None, None, None),
+                            None => (None, None, None, None),
                         };
                         let _ = req.events.send(CoverResult {
                             generation: req.generation,
                             url: req.url,
                             image,
+                            backdrop,
                             ambient,
                             disk_path,
                         });
@@ -335,6 +339,25 @@ pub fn extract_ambient_rgb(img: &RgbaImage) -> (u8, u8, u8) {
     )
 }
 
+pub fn make_blurred_backdrop(img: &RgbaImage) -> RgbaImage {
+    let small = image::imageops::resize(img, 48, 48, image::imageops::FilterType::Triangle);
+    let mut blurred = image::imageops::blur(&small, 5.5);
+    for p in blurred.pixels_mut() {
+        let r = f32::from(p[0]);
+        let g = f32::from(p[1]);
+        let b = f32::from(p[2]);
+        let luma = 0.299 * r + 0.587 * g + 0.114 * b;
+        // Gentle saturation lift + velvet darkening for crisp Apple Music-style readability
+        let sat = 1.28;
+        let dim = 0.78;
+        p[0] = ((luma + (r - luma) * sat) * dim).clamp(0.0, 255.0) as u8;
+        p[1] = ((luma + (g - luma) * sat) * dim).clamp(0.0, 255.0) as u8;
+        p[2] = ((luma + (b - luma) * sat) * dim).clamp(0.0, 255.0) as u8;
+        p[3] = 255;
+    }
+    blurred
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -347,5 +370,16 @@ mod tests {
         }
         let (r, g, b) = extract_ambient_rgb(&img);
         assert!(r > 180 && b > g);
+    }
+
+    #[test]
+    fn creates_48x48_opaque_blurred_backdrop() {
+        let mut img = RgbaImage::new(128, 128);
+        for (x, y, pixel) in img.enumerate_pixels_mut() {
+            *pixel = image::Rgba([(x * 2) as u8, (y * 2) as u8, 160, 200]);
+        }
+        let bg = make_blurred_backdrop(&img);
+        assert_eq!(bg.dimensions(), (48, 48));
+        assert!(bg.pixels().all(|p| p[3] == 255));
     }
 }
