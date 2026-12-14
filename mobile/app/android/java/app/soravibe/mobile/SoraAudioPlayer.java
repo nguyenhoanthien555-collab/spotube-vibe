@@ -43,6 +43,115 @@ public final class SoraAudioPlayer {
     private static Handler mpHandler;
     private static volatile boolean notifPrompted;
 
+    // Standby pre-prepared MediaPlayer pool for instant gapless track transitions
+    private static final Object STANDBY_LOCK = new Object();
+    private static MediaPlayer standbyMp;
+    private static String standbyUrl = "";
+    private static boolean standbyPrepared;
+    private static int standbyDurationMs;
+
+    public static void prepareNext(Context ctx, String url, String userAgent) {
+        if (ctx == null || url == null || url.isEmpty()) {
+            return;
+        }
+        final Context appCtx = ctx.getApplicationContext();
+        synchronized (STANDBY_LOCK) {
+            if (url.equals(standbyUrl) && standbyMp != null) {
+                return;
+            }
+            MediaPlayer old = standbyMp;
+            standbyMp = null;
+            standbyUrl = url;
+            standbyPrepared = false;
+            standbyDurationMs = 0;
+            if (old != null) {
+                getMpHandler().post(() -> safeReleasePlayer(old));
+            }
+        }
+        getMpHandler().post(() -> {
+            MediaPlayer created = null;
+            try {
+                created = new MediaPlayer();
+                created.setAudioAttributes(new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build());
+                created.setWakeMode(appCtx, PowerManager.PARTIAL_WAKE_LOCK);
+                final MediaPlayer candidate = created;
+                candidate.setOnPreparedListener(p -> {
+                    synchronized (STANDBY_LOCK) {
+                        if (standbyMp == p && url.equals(standbyUrl)) {
+                            standbyPrepared = true;
+                            try {
+                                int dur = p.getDuration();
+                                standbyDurationMs = Math.max(0, dur);
+                            } catch (RuntimeException ignored) {
+                            }
+                        } else {
+                            safeReleasePlayer(p);
+                        }
+                    }
+                });
+                candidate.setOnErrorListener((p, what, extra) -> {
+                    synchronized (STANDBY_LOCK) {
+                        if (standbyMp == p) {
+                            standbyMp = null;
+                            standbyUrl = "";
+                            standbyPrepared = false;
+                            standbyDurationMs = 0;
+                        }
+                    }
+                    safeReleasePlayer(p);
+                    return true;
+                });
+                if (userAgent != null && !userAgent.isEmpty()
+                        && (url.startsWith("http://") || url.startsWith("https://"))) {
+                    Map<String, String> headers = new HashMap<>();
+                    headers.put("User-Agent", userAgent);
+                    try {
+                        candidate.setDataSource(appCtx, Uri.parse(url), headers);
+                    } catch (Throwable fallback) {
+                        candidate.setDataSource(url);
+                    }
+                } else {
+                    candidate.setDataSource(url);
+                }
+                synchronized (STANDBY_LOCK) {
+                    if (!url.equals(standbyUrl)) {
+                        safeReleasePlayer(candidate);
+                        return;
+                    }
+                    standbyMp = candidate;
+                }
+                candidate.prepareAsync();
+            } catch (Throwable ignored) {
+                safeReleasePlayer(created);
+                synchronized (STANDBY_LOCK) {
+                    if (url.equals(standbyUrl)) {
+                        standbyMp = null;
+                        standbyUrl = "";
+                        standbyPrepared = false;
+                        standbyDurationMs = 0;
+                    }
+                }
+            }
+        });
+    }
+
+    public static void clearStandby() {
+        MediaPlayer old;
+        synchronized (STANDBY_LOCK) {
+            old = standbyMp;
+            standbyMp = null;
+            standbyUrl = "";
+            standbyPrepared = false;
+            standbyDurationMs = 0;
+        }
+        if (old != null) {
+            getMpHandler().post(() -> safeReleasePlayer(old));
+        }
+    }
+
     private static Handler getMpHandler() {
         synchronized (LOOPER_LOCK) {
             if (mpHandler == null) {
@@ -166,8 +275,55 @@ public final class SoraAudioPlayer {
         SoraAudioPlayer wrapper = new SoraAudioPlayer(ctx, volume, speed, startAtMs);
         SoraPlaybackService.onPlaybackStateChanged(wrapper.appCtx, true);
         wrapper.registerNoisyReceiver();
+        if (startAtMs == 0 && wrapper.tryAdoptStandby(url)) {
+            return wrapper;
+        }
         wrapper.startPrepareAsync(url, userAgent);
         return wrapper;
+    }
+
+    private boolean tryAdoptStandby(String url) {
+        MediaPlayer adopted = null;
+        int dur = 0;
+        synchronized (STANDBY_LOCK) {
+            if (url != null && url.equals(standbyUrl) && standbyPrepared && standbyMp != null) {
+                adopted = standbyMp;
+                dur = standbyDurationMs;
+                standbyMp = null;
+                standbyUrl = "";
+                standbyPrepared = false;
+                standbyDurationMs = 0;
+            }
+        }
+        if (adopted == null) {
+            return false;
+        }
+        final MediaPlayer activeMp = adopted;
+        activeMp.setOnPreparedListener(null);
+        activeMp.setOnErrorListener((player, what, extra) -> onError(player, what, extra));
+        activeMp.setOnCompletionListener(player -> onCompletion(player));
+        synchronized (lock) {
+            this.mp = activeMp;
+            if (dur > 0) {
+                this.durationMs = dur;
+            }
+            applyVolumeLocked();
+            applySpeedSafeLocked();
+            preparedAt = SystemClock.elapsedRealtime();
+            requestFocusLocked();
+            try {
+                activeMp.start();
+                state = STATE_PLAYING;
+                silentPolls = 0;
+                SoraPlaybackService.onPlaybackStateChanged(appCtx, true);
+            } catch (RuntimeException err) {
+                safeReleasePlayer(activeMp);
+                this.mp = null;
+                return false;
+            }
+        }
+        wakeNative();
+        return true;
     }
 
     private static void maybeRequestNotifications(Context ctx) {

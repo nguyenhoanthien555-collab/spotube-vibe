@@ -5,7 +5,11 @@ use std::{
     fs,
     io::Cursor,
     path::{Path, PathBuf},
-    sync::{Arc, LazyLock, Mutex, mpsc},
+    sync::{
+        Arc, LazyLock, Mutex,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
     thread,
     time::Duration,
 };
@@ -24,12 +28,15 @@ fn cover_agent() -> &'static ureq::Agent {
 }
 
 const MAX_DISK_COVERS: usize = 260;
+const PRUNE_INTERVAL: usize = 32;
+static DISK_WRITES: AtomicUsize = AtomicUsize::new(0);
 
 pub struct CoverResult {
     pub generation: u64,
     pub url: String,
     pub image: Option<RgbaImage>,
     pub ambient: Option<(u8, u8, u8)>,
+    pub disk_path: Option<PathBuf>,
 }
 
 pub struct CoverPool {
@@ -68,18 +75,19 @@ impl CoverPool {
                         if let Ok(mut set) = inflight.lock() {
                             set.remove(&req.url);
                         }
-                        let (image, ambient) = match loaded {
-                            Some(img) => {
+                        let (image, ambient, disk_path) = match loaded {
+                            Some((img, path)) => {
                                 let rgb = extract_ambient_rgb(&img);
-                                (Some(img), Some(rgb))
+                                (Some(img), Some(rgb), path)
                             }
-                            None => (None, None),
+                            None => (None, None, None),
                         };
                         let _ = req.events.send(CoverResult {
                             generation: req.generation,
                             url: req.url,
                             image,
                             ambient,
+                            disk_path,
                         });
                     }
                 });
@@ -120,6 +128,22 @@ impl CoverPool {
         }
     }
 
+    pub fn disk_path(&self, url: &str) -> Option<PathBuf> {
+        if url.is_empty() {
+            return None;
+        }
+        let max_dim = target_dim_for_url(url);
+        let resized = self.cache_dir.join(resized_cache_key_filename(url, max_dim));
+        if resized.is_file() {
+            return Some(resized);
+        }
+        let legacy = self.cache_dir.join(cache_key_filename(url));
+        if legacy.is_file() {
+            return Some(legacy);
+        }
+        None
+    }
+
     pub fn clear_disk(&self) {
         if let Ok(entries) = fs::read_dir(&self.cache_dir) {
             for entry in entries.flatten() {
@@ -129,13 +153,38 @@ impl CoverPool {
     }
 }
 
-fn cache_key_filename(url: &str) -> String {
+fn target_dim_for_url(address: &str) -> u32 {
+    if address.contains("sz=w1200") || address.contains("w1200-h") {
+        720
+    } else {
+        256
+    }
+}
+
+fn url_hash(url: &str) -> u64 {
     let mut hash: u64 = 0xcbf29ce484222325;
     for byte in url.as_bytes() {
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x100000001b3);
     }
-    format!("{hash:016x}.img")
+    hash
+}
+
+fn cache_key_filename(url: &str) -> String {
+    format!("{:016x}.img", url_hash(url))
+}
+
+fn resized_cache_key_filename(url: &str, max_dim: u32) -> String {
+    format!("{:016x}_{max_dim}.jpg", url_hash(url))
+}
+
+fn encode_thumbnail(img: &RgbaImage) -> Option<Vec<u8>> {
+    // Save compact pre-resized JPEG for fast cold-start decoding (opaque album art)
+    let rgb = image::DynamicImage::ImageRgba8(img.clone()).to_rgb8();
+    let mut buf = Cursor::new(Vec::with_capacity(24 * 1024));
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 86);
+    encoder.encode_image(&rgb).ok()?;
+    Some(buf.into_inner())
 }
 
 fn decode_bytes(bytes: &[u8], max_dim: u32) -> Option<RgbaImage> {
@@ -148,16 +197,32 @@ fn decode_bytes(bytes: &[u8], max_dim: u32) -> Option<RgbaImage> {
     limits.max_alloc = Some(24 * 1024 * 1024);
     reader.limits(limits);
     let image = reader.decode().ok()?;
-    Some(image.thumbnail(max_dim, max_dim).into_rgba8())
+    if image.width() <= max_dim && image.height() <= max_dim {
+        Some(image.into_rgba8())
+    } else {
+        Some(image.thumbnail(max_dim, max_dim).into_rgba8())
+    }
 }
 
-fn load_or_fetch(cache_dir: &Path, address: &str) -> Option<RgbaImage> {
-    let max_dim = if address.contains("sz=w1200") { 720 } else { 256 };
-    let file_path = cache_dir.join(cache_key_filename(address));
-    if let Ok(bytes) = fs::read(&file_path)
+fn load_or_fetch(cache_dir: &Path, address: &str) -> Option<(RgbaImage, Option<PathBuf>)> {
+    let max_dim = target_dim_for_url(address);
+    let thumb_path = cache_dir.join(resized_cache_key_filename(address, max_dim));
+    if let Ok(bytes) = fs::read(&thumb_path)
         && let Some(img) = decode_bytes(&bytes, max_dim)
     {
-        return Some(img);
+        return Some((img, Some(thumb_path)));
+    }
+    let legacy_path = cache_dir.join(cache_key_filename(address));
+    if let Ok(bytes) = fs::read(&legacy_path)
+        && let Some(img) = decode_bytes(&bytes, max_dim)
+    {
+        if let Some(encoded) = encode_thumbnail(&img)
+            && save_cached_file(cache_dir, &thumb_path, &encoded).is_ok()
+        {
+            let _ = fs::remove_file(&legacy_path);
+            return Some((img, Some(thumb_path)));
+        }
+        return Some((img, Some(legacy_path)));
     }
     let url = Url::parse(address).ok()?;
     if !catalog::allowed_url(&url) {
@@ -178,22 +243,38 @@ fn load_or_fetch(cache_dir: &Path, address: &str) -> Option<RgbaImage> {
         .read_to_vec()
         .ok()?;
     let img = decode_bytes(&bytes, max_dim)?;
-    let _ = save_cached_file(cache_dir, &file_path, &bytes);
-    Some(img)
+    let saved_path = if let Some(encoded) = encode_thumbnail(&img) {
+        if save_cached_file(cache_dir, &thumb_path, &encoded).is_ok() {
+            Some(thumb_path)
+        } else {
+            None
+        }
+    } else if save_cached_file(cache_dir, &legacy_path, &bytes).is_ok() {
+        Some(legacy_path)
+    } else {
+        None
+    };
+    Some((img, saved_path))
 }
 
 fn save_cached_file(cache_dir: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let _ = fs::create_dir_all(cache_dir);
-    if let Ok(entries) = fs::read_dir(cache_dir) {
+    let write_count = DISK_WRITES.fetch_add(1, Ordering::Relaxed);
+    if write_count % PRUNE_INTERVAL == 0
+        && let Ok(entries) = fs::read_dir(cache_dir)
+    {
         let mut files: Vec<_> = entries.flatten().collect();
         if files.len() >= MAX_DISK_COVERS {
+            let excess = files.len().saturating_sub(MAX_DISK_COVERS - 32);
             files.sort_by_key(|e| e.metadata().and_then(|m| m.modified()).ok());
-            for victim in files.into_iter().take(32) {
+            for victim in files.into_iter().take(excess) {
                 let _ = fs::remove_file(victim.path());
             }
         }
     }
-    fs::write(path, bytes)
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, bytes)?;
+    fs::rename(&tmp, path)
 }
 
 pub fn extract_ambient_rgb(img: &RgbaImage) -> (u8, u8, u8) {

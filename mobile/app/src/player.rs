@@ -18,6 +18,7 @@ pub enum RemoteCommand {
     Prev,
     Pause,
     Play,
+    Seek(u32),
 }
 
 static REMOTE_COMMANDS: LazyLock<Mutex<VecDeque<RemoteCommand>>> =
@@ -74,6 +75,16 @@ fn load_app_class<'a>(
 }
 
 pub fn update_service_metadata(title: &str, artist: &str) {
+    update_service_metadata_rich(title, artist, "", 0, 0);
+}
+
+pub fn update_service_metadata_rich(
+    title: &str,
+    artist: &str,
+    cover_path: &str,
+    duration_ms: u32,
+    position_ms: u32,
+) {
     #[cfg(target_os = "android")]
     {
         let Ok(vm) = (unsafe { jni::JavaVM::from_raw(ndk_context::android_context().vm().cast()) })
@@ -90,11 +101,19 @@ pub fn update_service_metadata(title: &str, artist: &str) {
             };
             let jtitle = env.new_string(title)?;
             let jartist = env.new_string(artist)?;
+            let jcover = env.new_string(cover_path)?;
             env.call_static_method(
                 &cls,
-                "updateMetadata",
-                "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)V",
-                &[(&ctx).into(), (&jtitle).into(), (&jartist).into()],
+                "updateMetadataRich",
+                "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JJ)V",
+                &[
+                    (&ctx).into(),
+                    (&jtitle).into(),
+                    (&jartist).into(),
+                    (&jcover).into(),
+                    jni::objects::JValue::Long(i64::from(duration_ms)),
+                    jni::objects::JValue::Long(i64::from(position_ms)),
+                ],
             )?;
             Ok(())
         })();
@@ -104,7 +123,132 @@ pub fn update_service_metadata(title: &str, artist: &str) {
     }
     #[cfg(not(target_os = "android"))]
     {
-        let _ = (title, artist);
+        let _ = (title, artist, cover_path, duration_ms, position_ms);
+    }
+}
+
+pub fn update_service_progress(position_ms: u32, duration_ms: u32) {
+    #[cfg(target_os = "android")]
+    {
+        let Ok(vm) = (unsafe { jni::JavaVM::from_raw(ndk_context::android_context().vm().cast()) })
+        else {
+            return;
+        };
+        let Ok(mut env) = vm.attach_current_thread() else {
+            return;
+        };
+        let res = (|| -> jni::errors::Result<()> {
+            let cls = load_app_class(&mut env, "app.soravibe.mobile.SoraPlaybackService")?;
+            env.call_static_method(
+                &cls,
+                "updateProgress",
+                "(JJ)V",
+                &[
+                    jni::objects::JValue::Long(i64::from(position_ms)),
+                    jni::objects::JValue::Long(i64::from(duration_ms)),
+                ],
+            )?;
+            Ok(())
+        })();
+        if res.is_err() {
+            let _ = env.exception_clear();
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (position_ms, duration_ms);
+    }
+}
+
+pub fn perform_haptic(kind: i32) {
+    #[cfg(target_os = "android")]
+    {
+        let Ok(vm) = (unsafe { jni::JavaVM::from_raw(ndk_context::android_context().vm().cast()) })
+        else {
+            return;
+        };
+        let Ok(mut env) = vm.attach_current_thread() else {
+            return;
+        };
+        let res = (|| -> jni::errors::Result<()> {
+            let cls = load_app_class(&mut env, "app.soravibe.mobile.SoraPlaybackService")?;
+            let ctx = unsafe {
+                jni::objects::JObject::from_raw(ndk_context::android_context().context().cast())
+            };
+            env.call_static_method(
+                &cls,
+                "performHaptic",
+                "(Landroid/content/Context;I)V",
+                &[(&ctx).into(), jni::objects::JValue::Int(kind)],
+            )?;
+            Ok(())
+        })();
+        if res.is_err() {
+            let _ = env.exception_clear();
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = kind;
+    }
+}
+
+pub fn prepare_next_stream(url: &str, user_agent: Option<&str>) {
+    #[cfg(target_os = "android")]
+    {
+        let Ok(vm) = (unsafe { jni::JavaVM::from_raw(ndk_context::android_context().vm().cast()) })
+        else {
+            return;
+        };
+        let Ok(mut env) = vm.attach_current_thread() else {
+            return;
+        };
+        let res = (|| -> jni::errors::Result<()> {
+            let cls = load_app_class(&mut env, "app.soravibe.mobile.SoraAudioPlayer")?;
+            let ctx = unsafe {
+                jni::objects::JObject::from_raw(ndk_context::android_context().context().cast())
+            };
+            let jurl = env.new_string(url)?;
+            let jua = match user_agent {
+                Some(ua) => env.new_string(ua)?.into(),
+                None => jni::objects::JObject::null(),
+            };
+            env.call_static_method(
+                &cls,
+                "prepareNext",
+                "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)V",
+                &[(&ctx).into(), (&jurl).into(), (&jua).into()],
+            )?;
+            Ok(())
+        })();
+        if res.is_err() {
+            let _ = env.exception_clear();
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (url, user_agent);
+    }
+}
+
+pub fn clear_standby_stream() {
+    #[cfg(target_os = "android")]
+    {
+        let Ok(vm) = (unsafe { jni::JavaVM::from_raw(ndk_context::android_context().vm().cast()) })
+        else {
+            return;
+        };
+        let Ok(mut env) = vm.attach_current_thread() else {
+            return;
+        };
+        let res = (|| -> jni::errors::Result<()> {
+            let cls = load_app_class(&mut env, "app.soravibe.mobile.SoraAudioPlayer")?;
+            env.call_static_method(&cls, "clearStandby", "()V", &[])?;
+            Ok(())
+        })();
+        if res.is_err() {
+            let _ = env.exception_clear();
+        }
     }
 }
 
@@ -156,6 +300,22 @@ pub extern "system" fn Java_app_soravibe_mobile_SoraPlaybackService_onRemoteComm
         && let Ok(mut guard) = REMOTE_COMMANDS.lock()
     {
         guard.push_back(cmd);
+        drop(guard);
+        wake_ui();
+    }
+}
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_soravibe_mobile_SoraPlaybackService_onRemoteSeek(
+    _env: jni::JNIEnv<'_>,
+    _class: jni::objects::JClass<'_>,
+    position_ms: jni::sys::jint,
+) {
+    if position_ms >= 0
+        && let Ok(mut guard) = REMOTE_COMMANDS.lock()
+    {
+        guard.push_back(RemoteCommand::Seek(position_ms as u32));
         drop(guard);
         wake_ui();
     }

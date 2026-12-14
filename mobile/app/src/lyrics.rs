@@ -1,12 +1,111 @@
 use crate::desktop::DesktopSource;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sora_mobile_core::{
     lyrics::{Lyrics, TRANSLATION_LINE_LIMIT, TranslationMode},
     queue::Track,
 };
-use std::{collections::HashSet, sync::LazyLock, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    path::Path,
+    sync::LazyLock,
+    time::Duration,
+};
 use url::Url;
+
+#[derive(Clone, Debug)]
+pub struct LyricCandidate {
+    pub title: String,
+    pub artist: String,
+    pub duration: u32,
+    pub synced_count: usize,
+    pub lyrics: Lyrics,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+pub struct LyricsOverrides {
+    entries: HashMap<String, Lyrics>,
+}
+
+impl LyricsOverrides {
+    pub fn load(path: &Path) -> Self {
+        fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let tmp = path.with_extension("tmp");
+        let data = serde_json::to_vec(self).map_err(std::io::Error::other)?;
+        fs::write(&tmp, data)?;
+        fs::rename(&tmp, path)
+    }
+
+    pub fn get(&self, track_id: &str) -> Option<&Lyrics> {
+        self.entries.get(track_id)
+    }
+
+    pub fn set(&mut self, track_id: String, lyrics: Lyrics) {
+        if self.entries.len() >= 300 && !self.entries.contains_key(&track_id)
+            && let Some(first) = self.entries.keys().next().cloned()
+        {
+            self.entries.remove(&first);
+        }
+        self.entries.insert(track_id, lyrics);
+    }
+
+    pub fn set_offset(&mut self, track_id: &str, base: &Lyrics, offset: f64) -> Lyrics {
+        let mut updated = self.entries.get(track_id).cloned().unwrap_or_else(|| base.clone());
+        updated.offset = (offset.clamp(-5.0, 5.0) * 10.0).round() / 10.0;
+        self.set(track_id.to_owned(), updated.clone());
+        updated
+    }
+}
+
+pub fn search_lrclib(query: &str) -> Result<Vec<LyricCandidate>, String> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut search_url = Url::parse("https://lrclib.net/api/search").expect("static LRCLIB search");
+    search_url.query_pairs_mut().append_pair("q", q);
+    let mut response = http_agent()
+        .get(search_url.as_str())
+        .header("User-Agent", concat!("Sora/", env!("CARGO_PKG_VERSION"), " (Spotube Vibe)"))
+        .call()
+        .map_err(|e| format!("Không tìm được lời: {e}"))?;
+    let candidates: Vec<LrcLib> = response
+        .body_mut()
+        .with_config()
+        .limit(512 * 1024)
+        .read_json()
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for cand in candidates.into_iter().take(18) {
+        let synced_raw = cand.synced_lyrics.as_deref().unwrap_or("");
+        let plain = cand.plain_lyrics.unwrap_or_default();
+        let lyrics = Lyrics::from_lrc(synced_raw, plain, "LRCLIB (Custom)".into());
+        if lyrics.is_empty() {
+            continue;
+        }
+        let synced_count = lyrics.synced.len();
+        out.push(LyricCandidate {
+            title: cand.track_name.unwrap_or_else(|| "Không rõ tên".into()),
+            artist: cand.artist_name.unwrap_or_else(|| "Không rõ nghệ sĩ".into()),
+            duration: cand.duration.unwrap_or(0.0).max(0.0) as u32,
+            synced_count,
+            lyrics,
+        });
+    }
+    out.sort_by_key(|c| std::cmp::Reverse(c.synced_count > 0));
+    out.truncate(12);
+    Ok(out)
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]

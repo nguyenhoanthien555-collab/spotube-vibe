@@ -374,6 +374,25 @@ class DiscordRPCService:
                 "error": self._last_error,
             }
 
+    def test_connection(self, timeout_sec: float = 1.5) -> dict[str, Any]:
+        """Reset backoff, attempt an immediate handshake on the worker thread, and return status."""
+        with self._lock:
+            self._reconnect_requested = True
+            self._config_generation += 1
+            self._dirty = True
+            self._wake_ev.set()
+        deadline = time.monotonic() + max(0.2, min(4.0, float(timeout_sec)))
+        while time.monotonic() < deadline:
+            st = self.status()
+            if st["connected"]:
+                return st
+            if st["error"] and st["error"] != "":
+                # Wait a brief slice once in case it's from the previous attempt
+                time.sleep(0.15)
+                break
+            time.sleep(0.1)
+        return self.status()
+
     def shutdown(self) -> None:
         self._stop_ev.set()
         self._wake_ev.set()

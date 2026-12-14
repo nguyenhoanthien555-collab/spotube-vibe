@@ -134,6 +134,9 @@ const appState = {
   downloadsTab: "downloads", // downloads | offline
   statsPeriod: "week",
   discordStatus: { enabled: true, connected: false, error: "" },
+  cloud: { signedIn: false, account: null, syncing: false, lastError: "", ytmAuthenticated: false },
+  _cloudPollTimer: null,
+  _mediaPosSentAt: 0,
 
   searchQuery: "",
   searchFilter: "songs",
@@ -1257,19 +1260,41 @@ function updateAmbientFromCover(imgUrl) {
 
 function updateMediaSession(track) {
   if (!("mediaSession" in navigator) || !track) return;
+  const thumb = track.thumbnail || ytFallbackThumb(track) || "";
   navigator.mediaSession.metadata = new MediaMetadata({
     title: track.title,
     artist: track.artist,
     album: track.album || "Sora",
-    artwork: track.thumbnail ? [{ src: track.thumbnail, sizes: "512x512", type: "image/jpeg" }] : [],
+    artwork: thumb ? [
+      { src: thumb, sizes: "256x256", type: "image/jpeg" },
+      { src: thumb, sizes: "512x512", type: "image/jpeg" },
+    ] : [],
   });
   navigator.mediaSession.setActionHandler("play", () => player.togglePlay());
   navigator.mediaSession.setActionHandler("pause", () => player.togglePlay());
   navigator.mediaSession.setActionHandler("previoustrack", () => player.prev());
   navigator.mediaSession.setActionHandler("nexttrack", () => player.next(true));
   navigator.mediaSession.setActionHandler("seekto", (d) => {
-    if (d.seekTime != null) player.seekTo(d.seekTime);
+    if (d.seekTime != null) {
+      player.seekTo(d.seekTime);
+      syncMediaPositionState(d.seekTime, player.active.duration || track.duration || 0, true);
+    }
   });
+  syncMediaPositionState(0, track.duration || 0, true);
+}
+
+function syncMediaPositionState(positionSec, durationSec, force = false) {
+  if (!("mediaSession" in navigator) || typeof navigator.mediaSession.setPositionState !== "function") return;
+  const dur = Number(durationSec);
+  if (!isFinite(dur) || dur <= 0) return;
+  const now = performance.now();
+  if (!force && now - (appState._mediaPosSentAt || 0) < 950) return;
+  appState._mediaPosSentAt = now;
+  const pos = Math.max(0, Math.min(dur, Number(positionSec) || 0));
+  const rate = Math.max(0.5, Math.min(2.0, Number(appState.audioDsp?.speed || 1.0)));
+  try {
+    navigator.mediaSession.setPositionState({ duration: dur, playbackRate: rate, position: pos });
+  } catch {}
 }
 
 /* ==========================================================================
@@ -1320,15 +1345,43 @@ async function fetchLyricsFor(track) {
 function adjustLyricsOffset(delta) {
   const tr = appState.queue[appState.currentIndex];
   if (!tr) return;
-  const next = delta === 0 ? 0 : Math.round(((appState.lyricsData.offset || 0) + delta) * 10) / 10;
+  const next = delta === 0 ? 0 : Math.max(-5, Math.min(5, Math.round(((appState.lyricsData.offset || 0) + delta) * 10) / 10));
   appState.lyricsData.offset = next;
+  const formatted = `${next >= 0 ? "+" : ""}${next.toFixed(1)}s`;
   const el = $("#lyric-offset-val");
-  if (el) el.textContent = `${next >= 0 ? "+" : ""}${next.toFixed(1)}s`;
-  fetch("/api/lyrics/override", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ trackId: tr.id, offset: next }),
-  }).catch(() => {});
+  if (el) el.textContent = formatted;
+  const inlineEl = $("#np-live-offset-val");
+  if (inlineEl) {
+    inlineEl.textContent = formatted;
+    inlineEl.classList.toggle("active", Math.abs(next) >= 0.05);
+  }
+  // Recalculate active lyric line immediately
+  const lines = appState.lyricsData.synced || [];
+  if (lines.length) {
+    const cur = player.active.currentTime || 0;
+    const adjCur = cur + next;
+    let idx = -1;
+    for (let i = 0; i < lines.length; i++) {
+      if (adjCur >= lines[i].time - 0.15) idx = i;
+      else break;
+    }
+    appState.activeLyricIdx = idx;
+    if (appState.view === "nowplaying" && appState.lyricsMode === "synced") {
+      const nodes = $$("#np-lyrics-box .lyric-line");
+      nodes.forEach((node, i) => {
+        node.classList.toggle("active", i === idx);
+        node.classList.toggle("past", i < idx);
+      });
+    }
+  }
+  clearTimeout(appState._offsetSaveTimer);
+  appState._offsetSaveTimer = setTimeout(() => {
+    fetch("/api/lyrics/override", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ trackId: tr.id, offset: next }),
+    }).catch(() => {});
+  }, 220);
 }
 
 function onTrackChanged(track) {
@@ -1368,6 +1421,7 @@ function onPlaybackTick(cur, dur) {
     const pct = Math.max(0, Math.min(100, (cur / total) * 100));
     $("#progress-fill").style.width = `${pct}%`;
     $("#progress-thumb").style.left = `${pct}%`;
+    syncMediaPositionState(cur, total, false);
   }
 
   // Sync lyrics highlight (with per-track user timing offset support) for Now Playing & Mini-Player
@@ -1423,6 +1477,8 @@ function updateTransportUI() {
 
   if ("mediaSession" in navigator) {
     navigator.mediaSession.playbackState = isPlaying ? "playing" : "paused";
+    const curTr = appState.queue[appState.currentIndex];
+    syncMediaPositionState(player.active.currentTime || 0, player.active.duration || curTr?.duration || 0, true);
   }
   window.__onTransportStateChanged?.(isPlaying);
 }
@@ -1596,6 +1652,14 @@ function renderNowPlayingView() {
           <button class="seg-btn ${appState.lyricsMode === "synced" ? "active" : ""}" data-lmode="synced">Synced</button>
           <button class="seg-btn ${appState.lyricsMode === "plain" ? "active" : ""}" data-lmode="plain">Plain</button>
         </div>
+        ${hasSynced && appState.lyricsMode === "synced" ? `
+          <div class="np-live-offset-bar" title="Chỉnh lệch nhịp lời hát trực tiếp (lưu riêng cho bài này)">
+            <button class="np-off-btn" data-off="-0.5">-0.5s</button>
+            <button class="np-off-btn" data-off="-0.1">-0.1s</button>
+            <button class="np-off-val ${Math.abs(off) >= 0.05 ? "active" : ""}" id="np-live-offset-val" data-off="0" title="Bấm để đặt về 0.0s">${off >= 0 ? "+" : ""}${off.toFixed(1)}s</button>
+            <button class="np-off-btn" data-off="0.1">+0.1s</button>
+            <button class="np-off-btn" data-off="0.5">+0.5s</button>
+          </div>` : ""}
         <div class="np-corner-tools">
           <div class="lyrics-menu-wrap">
             <button class="icon-btn subtle np-tool-btn" id="btn-lyrics-menu" title="Tùy chọn lời bài hát (Song ngữ, lệch nhịp, tìm lời)">
@@ -1688,6 +1752,9 @@ function renderNowPlayingView() {
   $("#btn-off-minus")?.addEventListener("click", () => adjustLyricsOffset(-0.5));
   $("#btn-off-plus")?.addEventListener("click", () => adjustLyricsOffset(0.5));
   $("#lyric-offset-val")?.addEventListener("click", () => adjustLyricsOffset(0));
+  $$(".np-live-offset-bar [data-off]").forEach((btn) => {
+    btn.addEventListener("click", () => adjustLyricsOffset(parseFloat(btn.dataset.off)));
+  });
   $("#btn-lyric-refresh")?.addEventListener("click", async () => {
     const cur = appState.queue[appState.currentIndex];
     if (!cur) return;
@@ -2286,9 +2353,254 @@ async function renderDownloadsView() {
 function updateAccountUI() {
   const btn = $("#sidebar-ytm-btn");
   const lbl = $("#sidebar-ytm-label");
-  if (!btn || !lbl) return;
-  btn.classList.toggle("connected", !!appState.authenticated);
-  lbl.textContent = appState.authenticated ? "YouTube • Đã kết nối" : "Đăng nhập YouTube";
+  if (btn && lbl) {
+    btn.classList.toggle("connected", !!appState.authenticated);
+    lbl.textContent = appState.authenticated ? "YouTube • Đã kết nối" : "Đăng nhập YouTube";
+  }
+  const cBtn = $("#sidebar-cloud-btn");
+  const cLbl = $("#sidebar-cloud-label");
+  const cAv = $("#sidebar-cloud-avatar");
+  if (cBtn && cLbl && cAv) {
+    const acct = appState.cloud?.account;
+    cBtn.classList.toggle("connected", !!appState.cloud?.signedIn);
+    if (appState.cloud?.signedIn && acct) {
+      cAv.textContent = acct.initial || "S";
+      cLbl.textContent = acct.displayName || acct.email || "Sora Cloud";
+    } else {
+      cAv.textContent = "S";
+      cLbl.textContent = "Đăng nhập Sora Cloud";
+    }
+  }
+}
+
+async function refreshCloudStatus(renderIfSettings = false) {
+  try {
+    const st = await api("/api/cloud/status");
+    appState.cloud = st;
+    updateAccountUI();
+    if (renderIfSettings && appState.view === "settings") {
+      renderSettingsView();
+    }
+  } catch {}
+}
+
+function buildSoraCloudCardHtml() {
+  const c = appState.cloud || {};
+  const acct = c.account;
+  if (c.signedIn && acct) {
+    const lastSyncText = acct.lastSyncAt
+      ? `${new Date(acct.lastSyncAt * 1000).toLocaleString("vi-VN")}${acct.lastSyncSummary ? ` • ${acct.lastSyncSummary}` : ""}`
+      : "Chưa đồng bộ lần nào";
+    const provLabel = acct.provider === "google" ? "Google" : "Email";
+    return `
+      <div class="setting-panel cloud-account-panel">
+        <div class="setting-row">
+          <div style="display:flex;align-items:center;gap:12px">
+            <div class="cloud-profile-avatar">${esc(acct.initial || "S")}</div>
+            <div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <strong>${esc(acct.displayName || "Sora User")}</strong>
+                <span class="badge-mini ready">${provLabel}</span>
+              </div>
+              <div class="setting-desc">${esc(acct.email || "")}</div>
+              <div class="setting-desc" style="margin-top:2px" id="cloud-sync-summary">${c.syncing ? "Đang đồng bộ…" : `Đồng bộ: ${esc(lastSyncText)}`}</div>
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="primary-btn" id="btn-cloud-sync-now" ${c.syncing ? "disabled" : ""}>${c.syncing ? "Đang đồng bộ…" : "Đồng bộ ngay"}</button>
+            <button class="secondary-btn" id="btn-cloud-logout">Đăng xuất</button>
+          </div>
+        </div>
+        <div class="setting-row" style="margin-top:8px">
+          <div>
+            <div><strong>Tự động đồng bộ thư viện YouTube Music lên Sora Cloud</strong></div>
+            <div class="setting-desc">Đăng nhập cùng tài khoản Google trên Sora Mobile sẽ tự nhận Likes, Playlist, Album &amp; Nghệ sĩ từ PC (${c.ytmAuthenticated ? "YouTube Music đã kết nối" : "chưa đăng nhập YTM trên PC"})</div>
+          </div>
+          <label class="switch"><input id="set-cloud-mirror-ytm" type="checkbox" ${acct.autoMirrorYtm !== false ? "checked" : ""} /><span class="switch-slider"></span></label>
+        </div>
+        ${c.lastError ? `<div class="setting-desc" style="color:#fca5a5;margin-top:6px">Lỗi gần nhất: ${esc(c.lastError)}</div>` : ""}
+        <details style="margin-top:8px">
+          <summary class="setting-desc" style="cursor:pointer">Quản lý tài khoản</summary>
+          <div style="margin-top:8px"><button class="danger-btn" id="btn-cloud-delete">Xóa tài khoản Sora Cloud vĩnh viễn</button></div>
+        </details>
+      </div>`;
+  }
+  return `
+    <div class="setting-panel cloud-account-panel">
+      <div class="setting-row" style="align-items:flex-start">
+        <div>
+          <h3>Tài khoản Sora &amp; Đồng bộ PC ↔ Mobile</h3>
+          <div class="setting-desc">Đăng nhập cùng tài khoản <strong>Google</strong> hoặc <strong>Email Sora</strong> với điện thoại để đồng bộ 2 chiều Likes, Playlist, Album, Lịch sử &amp; Cài đặt.</div>
+        </div>
+        <button class="primary-btn cloud-google-btn" id="btn-cloud-google-login">Tiếp tục với Google</button>
+      </div>
+      <div id="cloud-google-wait" class="cloud-wait-row" style="display:none">
+        <span class="setting-desc" id="cloud-google-wait-text">Đang mở trình duyệt để chọn tài khoản Google…</span>
+        <button class="secondary-btn" id="btn-cloud-google-cancel" style="padding:4px 10px">Hủy</button>
+      </div>
+      <div class="cloud-email-grid">
+        <input id="cloud-inp-name" class="modal-input" placeholder="Tên hiển thị (khi đăng ký)" />
+        <input id="cloud-inp-email" class="modal-input" type="email" placeholder="Email" />
+        <input id="cloud-inp-pass" class="modal-input" type="password" placeholder="Mật khẩu (tối thiểu 6 ký tự)" />
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center">
+        <button class="secondary-btn" id="btn-cloud-login">Đăng nhập Email</button>
+        <button class="secondary-btn" id="btn-cloud-signup">Đăng ký mới</button>
+        <button class="chip-btn" id="btn-cloud-reset">Quên mật khẩu</button>
+        <span id="cloud-auth-msg" class="setting-desc" style="margin-left:auto"></span>
+      </div>
+    </div>`;
+}
+
+function wireSoraCloudControls(rootEl, onDone) {
+  if (!rootEl) return;
+  const setMsg = (txt, isErr = false) => {
+    const el = rootEl.querySelector("#cloud-auth-msg");
+    if (el) { el.textContent = txt; el.style.color = isErr ? "#fca5a5" : "var(--text-secondary)"; }
+  };
+  rootEl.querySelector("#btn-cloud-google-login")?.addEventListener("click", async () => {
+    const waitBox = rootEl.querySelector("#cloud-google-wait");
+    const waitTxt = rootEl.querySelector("#cloud-google-wait-text");
+    if (waitBox) waitBox.style.display = "flex";
+    if (waitTxt) waitTxt.textContent = "Đang mở trình duyệt để chọn tài khoản Google…";
+    try {
+      const start = await api("/api/cloud/google/start?open=1", { method: "POST" });
+      if (waitTxt) waitTxt.textContent = "Hoàn tất đăng nhập trên trình duyệt vừa mở…";
+      clearInterval(appState._cloudPollTimer);
+      appState._cloudPollTimer = setInterval(async () => {
+        try {
+          const poll = await api(`/api/cloud/google/poll?flow=${encodeURIComponent(start.flow)}`);
+          if (poll.status === "done") {
+            clearInterval(appState._cloudPollTimer);
+            appState._cloudPollTimer = null;
+            await refreshCloudStatus(false);
+            toast("Đã đăng nhập Google & bắt đầu đồng bộ Sora Cloud!");
+            if (onDone) onDone();
+          } else if (poll.status === "error" || poll.status === "expired") {
+            clearInterval(appState._cloudPollTimer);
+            appState._cloudPollTimer = null;
+            if (waitBox) waitBox.style.display = "none";
+            toast(poll.error || "Đăng nhập Google chưa hoàn tất.");
+          }
+        } catch {}
+      }, 1500);
+    } catch (err) {
+      if (waitBox) waitBox.style.display = "none";
+      toast(err.message || "Không mở được đăng nhập Google");
+    }
+  });
+  rootEl.querySelector("#btn-cloud-google-cancel")?.addEventListener("click", () => {
+    clearInterval(appState._cloudPollTimer);
+    appState._cloudPollTimer = null;
+    const waitBox = rootEl.querySelector("#cloud-google-wait");
+    if (waitBox) waitBox.style.display = "none";
+  });
+  rootEl.querySelector("#btn-cloud-login")?.addEventListener("click", async () => {
+    const email = (rootEl.querySelector("#cloud-inp-email")?.value || "").trim();
+    const password = rootEl.querySelector("#cloud-inp-pass")?.value || "";
+    setMsg("Đang đăng nhập…");
+    try {
+      const r = await api("/api/cloud/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, password }) });
+      appState.cloud = r.status;
+      updateAccountUI();
+      toast("Đã đăng nhập Sora Cloud!");
+      if (onDone) onDone();
+    } catch (err) {
+      setMsg(err.message || "Đăng nhập thất bại", true);
+    }
+  });
+  rootEl.querySelector("#btn-cloud-signup")?.addEventListener("click", async () => {
+    const displayName = (rootEl.querySelector("#cloud-inp-name")?.value || "").trim();
+    const email = (rootEl.querySelector("#cloud-inp-email")?.value || "").trim();
+    const password = rootEl.querySelector("#cloud-inp-pass")?.value || "";
+    setMsg("Đang tạo tài khoản…");
+    try {
+      const r = await api("/api/cloud/signup", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, password, displayName }) });
+      appState.cloud = r.status;
+      updateAccountUI();
+      toast("Đã tạo tài khoản Sora Cloud!");
+      if (onDone) onDone();
+    } catch (err) {
+      setMsg(err.message || "Đăng ký thất bại", true);
+    }
+  });
+  rootEl.querySelector("#btn-cloud-reset")?.addEventListener("click", async () => {
+    const email = (rootEl.querySelector("#cloud-inp-email")?.value || "").trim();
+    if (!email) { setMsg("Nhập email trước để nhận link đặt lại mật khẩu.", true); return; }
+    try {
+      await api("/api/cloud/reset-password", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email }) });
+      setMsg("Đã gửi email đặt lại mật khẩu!");
+    } catch (err) {
+      setMsg(err.message || "Không gửi được email", true);
+    }
+  });
+  rootEl.querySelector("#set-cloud-mirror-ytm")?.addEventListener("change", async (e) => {
+    try {
+      appState.cloud = await api("/api/cloud/config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ autoMirrorYtm: e.target.checked }) });
+      toast(e.target.checked ? "Đã bật tự đồng bộ thư viện YouTube Music lên Sora Cloud" : "Đã tắt tự đồng bộ YouTube Music");
+    } catch {}
+  });
+  rootEl.querySelector("#btn-cloud-sync-now")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = "Đang đồng bộ…";
+    try {
+      const r = await api("/api/cloud/sync", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      if (r.status) appState.cloud = r.status;
+      updateAccountUI();
+      toast(`Đã đồng bộ: ${r.summary || "Hoàn tất"}`);
+      // Pull updated liked/playlists state locally
+      try {
+        const st = await api("/api/state");
+        appState.likedIds = new Set(st.likedIds || []);
+        if (st.theme && st.theme !== appState.theme) applyTheme(st.theme, false);
+        updateLikeButton();
+      } catch {}
+      if (onDone) onDone();
+    } catch (err) {
+      toast(err.message || "Đồng bộ thất bại");
+      btn.disabled = false;
+      btn.textContent = "Đồng bộ ngay";
+    }
+  });
+  rootEl.querySelector("#btn-cloud-logout")?.addEventListener("click", async () => {
+    const r = await api("/api/cloud/logout", { method: "POST" });
+    appState.cloud = r.status;
+    updateAccountUI();
+    toast("Đã đăng xuất Sora Cloud (dữ liệu trên PC vẫn được giữ)");
+    if (onDone) onDone();
+  });
+  rootEl.querySelector("#btn-cloud-delete")?.addEventListener("click", async () => {
+    if (!confirm("Xóa vĩnh viễn tài khoản Sora Cloud và toàn bộ dữ liệu đồng bộ trên cloud?")) return;
+    try {
+      const r = await api("/api/cloud/delete", { method: "POST" });
+      appState.cloud = r.status;
+      updateAccountUI();
+      toast("Đã xóa tài khoản Sora Cloud");
+      if (onDone) onDone();
+    } catch (err) {
+      toast(err.message || "Không xóa được tài khoản");
+    }
+  });
+}
+
+function openSoraCloudModal() {
+  $("#sora-cloud-modal")?.remove();
+  const overlay = document.createElement("div");
+  overlay.id = "sora-cloud-modal";
+  overlay.className = "modal-backdrop";
+  overlay.innerHTML = `<div class="modal-card" style="width:min(620px,92vw);padding:0;background:transparent;border:none;box-shadow:none">
+    ${buildSoraCloudCardHtml()}
+    <div style="text-align:right;margin-top:8px"><button class="secondary-btn" id="btn-close-cloud-modal">Đóng</button></div>
+  </div>`;
+  document.body.appendChild(overlay);
+  const close = () => overlay.remove();
+  overlay.addEventListener("click", (e) => { if (e.target === overlay) close(); });
+  overlay.querySelector("#btn-close-cloud-modal")?.addEventListener("click", close);
+  wireSoraCloudControls(overlay, () => {
+    close();
+    if (appState.view === "settings") renderSettingsView();
+  });
 }
 
 window.__onYTMAuthUpdated = (isAuth) => {
@@ -2470,6 +2782,7 @@ function renderSettingsView() {
       </div>
     </div>
     <div class="settings-grid">
+      ${buildSoraCloudCardHtml()}
       <div class="setting-panel theme-studio-panel">
         <div class="theme-studio-head">
           <div>
@@ -2569,8 +2882,12 @@ function renderSettingsView() {
           <div>
             <div><strong>Discord Rich Presence</strong> <span class="badge-mini ${appState.discordStatus?.connected ? "ready" : "idle"}" id="discord-status-badge">${appState.discordStatus?.connected ? "Đã kết nối" : "Chưa kết nối"}</span></div>
             <div class="setting-desc">Hiển thị bài đang nghe + thanh thời gian trực tiếp trên Discord Desktop (IPC thuần)</div>
+            <div class="setting-desc" id="discord-error-desc" style="color:#fca5a5;margin-top:3px;display:${appState.discordStatus?.error && !appState.discordStatus?.connected ? "block" : "none"}">${esc(appState.discordStatus?.error || "")}${String(appState.discordStatus?.error || "").includes("Client ID") ? " — Hãy tạo App miễn phí tại discord.com/developers/applications và dán Application ID bên dưới." : ""}</div>
           </div>
-          <label class="switch"><input id="set-discord-rpc" type="checkbox" ${appState.desktop.discordRpc !== false ? "checked" : ""} /><span class="switch-slider"></span></label>
+          <div style="display:flex;gap:8px;align-items:center">
+            <button class="secondary-btn" id="btn-test-discord" style="padding:5px 10px;font-size:12px">Kiểm tra</button>
+            <label class="switch"><input id="set-discord-rpc" type="checkbox" ${appState.desktop.discordRpc !== false ? "checked" : ""} /><span class="switch-slider"></span></label>
+          </div>
         </div>
         <details style="margin-top:2px">
           <summary class="setting-desc" style="cursor:pointer">Tùy chỉnh Discord Application ID (không bắt buộc)</summary>
@@ -2808,6 +3125,34 @@ function renderSettingsView() {
       if (e.target.checked) window.__syncDiscordPresence?.();
     } catch {}
   });
+  wireSoraCloudControls(stage, () => renderSettingsView());
+  $("#btn-test-discord")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = "Đang thử…";
+    try {
+      const r = await api("/api/discord/test", { method: "POST" });
+      const st = r.status || {};
+      appState.discordStatus = st;
+      const bd = $("#discord-status-badge");
+      if (bd) {
+        bd.textContent = st.connected ? "Đã kết nối" : (st.enabled ? "Chưa kết nối" : "Đang tắt");
+        bd.className = `badge-mini ${st.connected ? "ready" : "idle"}`;
+      }
+      const errEl = $("#discord-error-desc");
+      if (errEl) {
+        const msg = st.error || "";
+        errEl.style.display = !st.connected && msg ? "block" : "none";
+        errEl.textContent = msg + (msg.includes("Client ID") ? " — Hãy tạo App miễn phí tại discord.com/developers/applications và dán Application ID bên dưới." : "");
+      }
+      toast(st.connected ? "Đã kết nối Discord Rich Presence!" : (st.error || "Không kết nối được Discord"));
+    } catch {
+      toast("Không kiểm tra được Discord RPC");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Kiểm tra";
+    }
+  });
   $("#btn-save-discord-id")?.addEventListener("click", async () => {
     const cid = ($("#inp-discord-appid")?.value || "").trim();
     appState.desktop.discordClientId = cid;
@@ -2963,28 +3308,15 @@ function updateUpdatePill() {
 /* --- SHARED TRACK TABLE --- */
 function renderTrackTable(container, tracks, opts = {}) {
   const curId = appState.queue[appState.currentIndex]?.id;
-  container.innerHTML = `<div class="track-table">${tracks.map((tr, i) => `
-    <div class="track-row ${tr.id === curId ? "playing" : ""}" data-tidx="${i}" data-tid="${esc(tr.id)}">
-      <div class="tr-idx">${i + 1}</div>
-      <img class="tr-thumb" src="${esc(tr.thumbnail || "")}" loading="lazy" alt="" onerror="this.style.visibility='hidden'" />
-      <div class="tr-main">
-        <div class="tr-title">${esc(tr.title)}</div>
-        <div class="tr-artist">${esc(tr.artist)}</div>
-      </div>
-      <div class="tr-album">${esc(tr.album || "")}</div>
-      <div class="tr-dur">${tr.duration ? fmtTime(tr.duration) : "--:--"}</div>
-      <div class="tr-actions">
-        <button class="icon-btn subtle btn-tr-next" title="Phát kế tiếp">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-        </button>
-        <button class="icon-btn subtle btn-tr-dl" title="Tải về máy">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-        </button>
-      </div>
-    </div>`).join("")}</div>`;
+  const CHUNK = 60;
+  let rendered = 0;
 
-  container.querySelectorAll(".track-row").forEach((row) => {
-    const idx = Number(row.dataset.tidx);
+  container.innerHTML = `<div class="track-table"></div><div class="track-load-more-wrap"></div>`;
+  const tableEl = container.querySelector(".track-table");
+  const sentinelWrap = container.querySelector(".track-load-more-wrap");
+  let observer = null;
+
+  const wireRow = (row, idx) => {
     const tr = tracks[idx];
     attachHoverPrewarm(row, tr.id);
     row.addEventListener("contextmenu", (e) => {
@@ -3007,7 +3339,60 @@ function renderTrackTable(container, tracks, opts = {}) {
         playTracksList(tracks, idx);
       }
     });
-  });
+  };
+
+  const appendChunk = () => {
+    const end = tracks.length > 80 ? Math.min(tracks.length, rendered + CHUNK) : tracks.length;
+    if (end <= rendered) return;
+    const frag = document.createDocumentFragment();
+    for (let i = rendered; i < end; i++) {
+      const tr = tracks[i];
+      const div = document.createElement("div");
+      div.className = `track-row ${tr.id === curId ? "playing" : ""}`;
+      div.dataset.tidx = String(i);
+      div.dataset.tid = tr.id || "";
+      div.innerHTML = `
+        <div class="tr-idx">${i + 1}</div>
+        <img class="tr-thumb" src="${esc(tr.thumbnail || "")}" loading="lazy" alt="" onerror="this.style.visibility='hidden'" />
+        <div class="tr-main">
+          <div class="tr-title">${esc(tr.title)}</div>
+          <div class="tr-artist">${esc(tr.artist)}</div>
+        </div>
+        <div class="tr-album">${esc(tr.album || "")}</div>
+        <div class="tr-dur">${tr.duration ? fmtTime(tr.duration) : "--:--"}</div>
+        <div class="tr-actions">
+          <button class="icon-btn subtle btn-tr-next" title="Phát kế tiếp">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          </button>
+          <button class="icon-btn subtle btn-tr-dl" title="Tải về máy">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          </button>
+        </div>`;
+      wireRow(div, i);
+      frag.appendChild(div);
+    }
+    tableEl.appendChild(frag);
+    rendered = end;
+
+    if (rendered < tracks.length) {
+      const rem = tracks.length - rendered;
+      sentinelWrap.innerHTML = `<button class="secondary-btn btn-load-more-tracks" style="margin:12px auto;display:block">Tải thêm (còn ${rem} bài)</button>`;
+      const btn = sentinelWrap.querySelector(".btn-load-more-tracks");
+      btn?.addEventListener("click", appendChunk);
+      if (observer) observer.disconnect();
+      if ("IntersectionObserver" in window && btn) {
+        observer = new IntersectionObserver((entries) => {
+          if (entries.some((en) => en.isIntersecting)) appendChunk();
+        }, { rootMargin: "240px" });
+        observer.observe(btn);
+      }
+    } else {
+      sentinelWrap.innerHTML = "";
+      if (observer) { observer.disconnect(); observer = null; }
+    }
+  };
+
+  appendChunk();
   // Pre-resolve stream URLs for top 4 visible tracks so clicking any top result skips yt-dlp delay!
   const topIds = tracks.slice(0, 4).map((t) => t.id);
   if (topIds.length) prewarmIds(topIds, "resolve");
@@ -3196,6 +3581,9 @@ function bindEvents() {
   $$(".sidebar .nav-item").forEach((btn) => {
     btn.addEventListener("click", () => navigate(btn.dataset.view));
   });
+  $("#sidebar-cloud-btn")?.addEventListener("click", () => {
+    openSoraCloudModal();
+  });
   $("#sidebar-ytm-btn")?.addEventListener("click", () => {
     if (appState.authenticated) navigate("settings");
     else openYouTubeLogin(false);
@@ -3369,7 +3757,8 @@ async function boot() {
     navigate("home");
   }
 
-  // Continuous non-intrusive background updater while app stays open
+  // Continuous non-intrusive background updater + Sora Cloud status sync
+  refreshCloudStatus(false);
   setTimeout(() => checkUpdatesSilently(true), 2500);
   setInterval(() => checkUpdatesSilently(true), 120000);
   window.addEventListener("focus", () => checkUpdatesSilently(false));

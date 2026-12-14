@@ -36,7 +36,7 @@ use sora_mobile_core::{
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet, VecDeque},
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::{
         Arc,
@@ -181,6 +181,14 @@ struct State {
     desktop_generation: u64,
     search_generation: Arc<AtomicU64>,
     lyrics_attempt: Option<(u64, String)>,
+    lyrics_overrides: lyrics::LyricsOverrides,
+    lyrics_overrides_path: PathBuf,
+    lyric_search_results: Vec<lyrics::LyricCandidate>,
+    lyric_search_rows: Rc<VecModel<SongRow>>,
+    lyric_search_gen: u64,
+    home_cache_path: PathBuf,
+    last_service_progress_ms: u32,
+    covers_dirty: bool,
     translation_attempt: Option<(u64, u64, TranslationMode)>,
     last_synced_page: i32,
     last_synced_playback: u64,
@@ -376,6 +384,8 @@ enum Event {
     SoraDeleted(u64, Result<(), String>),
     SoraSynced(u64, Result<(sora_cloud::SoraAccountSession, sora_cloud::SyncResult), String>),
     Lyrics(u64, String, Result<Lyrics, String>),
+    LyricSearchDone(u64, Result<Vec<lyrics::LyricCandidate>, String>),
+    NextStreamReady(String, String, Option<String>),
     Translation(u64, u64, TranslationMode, Result<Vec<String>, String>),
     DownloadFinished(String, Result<(), String>),
     QueueWriteFailed(String),
@@ -1294,9 +1304,174 @@ fn fetch_library(ui: &SoraWindow, state: &mut State, sender: &mpsc::Sender<Event
     });
 }
 
+fn update_audio_cache_ui(ui: &SoraWindow) {
+    let (count, bytes) = stream_proxy::audio_cache_stats();
+    if count == 0 && bytes == 0 {
+        ui.set_audio_cache_status("".into());
+    } else {
+        let mb = (bytes as f64) / (1024.0 * 1024.0);
+        ui.set_audio_cache_status(format!("Cache {count} bài ({mb:.1} MB)").into());
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct CachedHomeFeed {
+    quick_picks: Vec<Track>,
+    featured: Vec<CachedCollectionItem>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CachedCollectionItem {
+    id: String,
+    title: String,
+    subtitle: String,
+    thumbnail: String,
+}
+
+fn load_home_cache(path: &Path) -> Option<(Vec<Song>, Vec<Collection>)> {
+    let bytes = std::fs::read(path).ok()?;
+    let parsed: CachedHomeFeed = serde_json::from_slice(&bytes).ok()?;
+    let songs = parsed
+        .quick_picks
+        .into_iter()
+        .filter_map(|track| {
+            let url = url::Url::parse(&format!("https://music.youtube.com/watch?v={}", track.id)).ok()?;
+            Some(Song {
+                track,
+                download_url: Some(url.clone()),
+                stream_url: url,
+                format: None,
+            })
+        })
+        .collect::<Vec<_>>();
+    let cols = parsed
+        .featured
+        .into_iter()
+        .map(|item| Collection {
+            id: item.id,
+            title: item.title,
+            subtitle: item.subtitle,
+            thumbnail: item.thumbnail,
+        })
+        .collect::<Vec<_>>();
+    (!songs.is_empty() || !cols.is_empty()).then_some((songs, cols))
+}
+
+fn save_home_cache(path: &Path, songs: &[Song], featured: &[Collection]) {
+    let payload = CachedHomeFeed {
+        quick_picks: songs.iter().take(40).map(|s| s.track.clone()).collect(),
+        featured: featured
+            .iter()
+            .take(24)
+            .map(|c| CachedCollectionItem {
+                id: c.id.clone(),
+                title: c.title.clone(),
+                subtitle: c.subtitle.clone(),
+                thumbnail: c.thumbnail.clone(),
+            })
+            .collect(),
+    };
+    if let Ok(encoded) = serde_json::to_vec(&payload) {
+        let tmp = path.with_extension("tmp");
+        if std::fs::write(&tmp, encoded).is_ok() {
+            let _ = std::fs::rename(&tmp, path);
+        }
+    }
+}
+
+fn format_lyric_offset(offset: f64) -> String {
+    let rounded = (offset * 10.0).round() / 10.0;
+    if rounded.abs() < 0.05 {
+        "0.0s".into()
+    } else if rounded > 0.0 {
+        format!("+{rounded:.1}s")
+    } else {
+        format!("{rounded:.1}s")
+    }
+}
+
+fn patch_active_page_covers(ui: &SoraWindow, state: &mut State, url: &str, slint_img: &slint::Image) {
+    let page = ui.get_page();
+    let patch_home = page == 0;
+    let patch_search = page == 1;
+    let patch_downloads = page == 2 || page == 0;
+    let patch_library = matches!(page, 7 | 8);
+    let patch_recent = page == 11;
+    if !patch_home || !patch_search || !patch_library || !patch_recent {
+        state.covers_dirty = true;
+    }
+    if patch_home {
+        patch_cover_rows(
+            &state.home_rows,
+            state.combined_home.iter().map(|s| s.track.thumbnail.as_str()),
+            url,
+            slint_img,
+        );
+        patch_cover_rows(
+            &state.featured_rows,
+            state.featured_collections.iter().map(|c| c.thumbnail.as_str()),
+            url,
+            slint_img,
+        );
+    }
+    if patch_search {
+        if state.search_collections.is_empty() {
+            patch_cover_rows(
+                &state.search_rows,
+                state.visible.iter().map(|s| s.track.thumbnail.as_str()),
+                url,
+                slint_img,
+            );
+        } else {
+            patch_cover_rows(
+                &state.search_rows,
+                state.search_collections.iter().map(|c| c.thumbnail.as_str()),
+                url,
+                slint_img,
+            );
+        }
+    }
+    if patch_library {
+        patch_cover_rows(
+            &state.library_rows,
+            state.library_songs.iter().map(|s| s.track.thumbnail.as_str()),
+            url,
+            slint_img,
+        );
+        patch_cover_rows(
+            &state.collection_rows,
+            state.library_collections.iter().map(|c| c.thumbnail.as_str()),
+            url,
+            slint_img,
+        );
+    }
+    if patch_downloads {
+        patch_cover_rows(
+            &state.download_rows,
+            state.saved_tracks(false).map(|d| d.track.thumbnail.as_str()),
+            url,
+            slint_img,
+        );
+    }
+    if patch_recent {
+        patch_cover_rows(
+            &state.recent_rows,
+            state.queue.recent().iter().map(|t| t.thumbnail.as_str()),
+            url,
+            slint_img,
+        );
+    }
+}
+
 fn render_queue(ui: &SoraWindow, state: &State) {
     let queue = &state.queue;
-    ui.set_queue_current(queue.current_index().map_or(-1, |index| index as i32));
+    let cur = queue.current_index();
+    ui.set_queue_current(cur.map_or(-1, |index| index as i32));
+    let next_title = cur
+        .and_then(|idx| queue.tracks().get(idx + 1))
+        .map(|t| t.title.as_str())
+        .unwrap_or("");
+    ui.set_next_track_title(next_title.into());
     ui.set_shuffle(queue.shuffle());
     ui.set_endless(queue.endless_playback());
     ui.set_repeat(match queue.repeat() {
@@ -1466,6 +1641,7 @@ fn render_lyrics(ui: &SoraWindow, lyrics: Option<&Lyrics>) {
     });
     ui.set_plain_lyrics(plain.into());
     ui.set_lyric_rows(ModelRc::new(VecModel::from(rows)));
+    ui.set_lyric_offset_label(format_lyric_offset(lyrics.map_or(0.0, |l| l.offset)).into());
     ui.set_active_lyric(
         lyrics
             .and_then(|lyrics| lyrics.active_line(f64::from(ui.get_elapsed()) / 1000.0))
@@ -1474,11 +1650,25 @@ fn render_lyrics(ui: &SoraWindow, lyrics: Option<&Lyrics>) {
 }
 
 fn request_lyrics(ui: &SoraWindow, state: &mut State, sender: &mpsc::Sender<Event>) {
-    let Some(track) = state.queue.current() else {
+    let Some(track) = state.queue.current().cloned() else {
         return;
     };
-    if ui.get_page() != 5
-        || state.settings.offline
+    if ui.get_page() != 5 {
+        return;
+    }
+    if let Some(ov) = state.lyrics_overrides.get(&track.id).cloned()
+        && track.lyrics.as_ref() != Some(&ov)
+    {
+        let id = track.id.clone();
+        if state.queue.save_current_lyrics(&id, ov.clone()) {
+            ui.set_lyrics_status("".into());
+            ui.set_lyrics_retry(false);
+            render_lyrics(ui, Some(&ov));
+            persist_queue(ui, state);
+            return;
+        }
+    }
+    if state.settings.offline
         || track
             .lyrics
             .as_ref()
@@ -1575,7 +1765,7 @@ fn render_current_download(ui: &SoraWindow, state: &State) {
     ui.set_can_download_current(available);
 }
 
-fn prewarm_next_track(state: &State, downloads: &Downloads) {
+fn prewarm_next_track(state: &State, downloads: &Downloads, events: &mpsc::Sender<Event>) {
     if state.settings.offline || state.desktop.is_some() {
         return;
     }
@@ -1585,8 +1775,10 @@ fn prewarm_next_track(state: &State, downloads: &Downloads) {
         && stream_resolver::valid_video_id(&next.id)
     {
         let next_id = next.id.clone();
-        std::thread::spawn(move || {
-            let _ = stream_resolver::prewarm(&next_id);
+        let next_id_ev = next_id.clone();
+        let ev = events.clone();
+        stream_proxy::prefetch_next_track(next_id, move |proxy_url| {
+            let _ = ev.send(Event::NextStreamReady(next_id_ev, proxy_url, None));
         });
     }
 }
@@ -1641,7 +1833,20 @@ fn play_from(
         player::stop_service();
         return;
     };
-    player::update_service_metadata(&track.title, &track.artist);
+    let cover_disk = state
+        .cover_pool
+        .as_ref()
+        .and_then(|pool| pool.disk_path(&track.thumbnail))
+        .and_then(|p| p.to_str().map(str::to_owned))
+        .unwrap_or_default();
+    state.last_service_progress_ms = resume_ms;
+    player::update_service_metadata_rich(
+        &track.title,
+        &track.artist,
+        &cover_disk,
+        track.duration.saturating_mul(1000),
+        resume_ms,
+    );
 
     // Update cover & ambient immediately
     if track.thumbnail != state.cover_for {
@@ -1704,6 +1909,40 @@ fn play_from(
                 state.opening = state.loaded;
             } else if stream_resolver::valid_video_id(&track.id) {
                 if !force_refresh
+                    && let Some(cached_file) = stream_proxy::cached_audio_file(&track.id)
+                {
+                    ui.set_engine_state(1);
+                    ui.set_status("Đang phát từ bộ nhớ đệm…".into());
+                    state.streaming = false;
+                    state.loaded = controls
+                        .send(Command::Load(
+                            state.playback_generation,
+                            Media::File(cached_file),
+                            vol,
+                            spd,
+                            dsp,
+                            resume_ms,
+                        ))
+                        .is_ok();
+                    state.opening = state.loaded;
+                } else if !force_refresh && !bypass_proxy && resume_ms == 0
+                    && let Some(standby_url) = stream_proxy::take_standby_proxy_url(&track.id)
+                {
+                    ui.set_engine_state(1);
+                    ui.set_status("Đang phát tức thì…".into());
+                    state.streaming = true;
+                    state.loaded = controls
+                        .send(Command::Load(
+                            state.playback_generation,
+                            Media::Online(standby_url),
+                            vol,
+                            spd,
+                            dsp,
+                            0,
+                        ))
+                        .is_ok();
+                    state.opening = state.loaded;
+                } else if !force_refresh
                     && let Some(cached) = stream_resolver::cached(&track.id)
                 {
                     let media = if bypass_proxy {
@@ -1772,7 +2011,7 @@ fn play_from(
             }
         }
     }
-    prewarm_next_track(state, downloads);
+    prewarm_next_track(state, downloads, events);
 }
 
 fn transfer(downloads: &Downloads, song: Song) -> Result<(), Box<dyn std::error::Error>> {
@@ -1898,8 +2137,14 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         let _ = listening_events.send(Event::Listening(update));
     })?;
 
+    stream_proxy::init_audio_cache(data_directory.join("audio_cache"));
     let cover_pool = CoverPool::start(data_directory.join("covers"));
     let (cover_tx, cover_rx) = mpsc::channel::<CoverResult>();
+    let lyrics_overrides_path = data_directory.join("lyrics_overrides.json");
+    let lyrics_overrides = lyrics::LyricsOverrides::load(&lyrics_overrides_path);
+    let home_cache_path = data_directory.join("home_cache.json");
+    let cached_home = load_home_cache(&home_cache_path);
+    let lyric_search_rows = Rc::new(VecModel::default());
 
     let anime_items: Vec<AnimeThemeItem> = ANIME_PRESETS
         .iter()
@@ -1938,10 +2183,18 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         cover_pool: Some(cover_pool),
         cover_tx: Some(cover_tx),
         cover_rx: Some(cover_rx),
+        lyrics_overrides,
+        lyrics_overrides_path,
+        lyric_search_rows: lyric_search_rows.clone(),
+        home_cache_path,
         anime_rows,
         last_synced_page: -1,
         ..State::default()
     };
+    if let Some((cached_songs, cached_featured)) = cached_home {
+        initial_state.ytm_home = cached_songs;
+        initial_state.featured_collections = cached_featured;
+    }
     initial_state.rebuild_combined_home();
     let state = Rc::new(RefCell::new(initial_state));
 
@@ -1973,6 +2226,8 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         ui.set_recent_songs(ModelRc::from(state.recent_rows.clone()));
         ui.set_import_available(cfg!(any(target_os = "android", target_os = "ios")));
         ui.set_queue_rows(ModelRc::from(state.queue_rows.clone()));
+        ui.set_lyric_search_results(ModelRc::from(lyric_search_rows.clone()));
+        update_audio_cache_ui(&ui);
         ui.set_library_tracks(ModelRc::from(state.library_rows.clone()));
         ui.set_library_collections(ModelRc::from(state.collection_rows.clone()));
         sync_hub_counts(&ui, &state);
@@ -2356,6 +2611,22 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             ui.set_status("Đã xóa cache ảnh bìa".into());
         });
     }
+    {
+        let weak = ui.as_weak();
+        ui.on_clear_audio_cache(move || {
+            stream_proxy::clear_audio_cache();
+            player::clear_standby_stream();
+            if let Some(ui) = weak.upgrade() {
+                update_audio_cache_ui(&ui);
+                ui.set_status("Đã xóa cache âm thanh offline".into());
+            }
+        });
+    }
+    {
+        ui.on_haptic(move |kind| {
+            player::perform_haptic(kind);
+        });
+    }
 
     {
         let (state, weak) = (state.clone(), ui.as_weak());
@@ -2642,6 +2913,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             let search_generation = state.search_generation.clone();
             let generation = search_generation.fetch_add(1, Ordering::Relaxed) + 1;
             debounce.stop();
+            ui.set_search_loading(false);
             ui.set_search_status("".into());
             state.search_collections.clear();
             let scope = SearchScope::from_ui(ui.get_search_scope());
@@ -2663,6 +2935,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 None
             };
             let source = state.desktop.clone();
+            ui.set_search_loading(true);
             ui.set_search_status(format!("Đang tìm trên {}…", scope.label()).into());
             let events = events.clone();
             debounce.start(
@@ -3532,6 +3805,17 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     {
+        let (state, ui) = (state.clone(), ui.as_weak());
+        ui.unwrap().on_queue_clear(move || {
+            let mut state = state.borrow_mut();
+            if state.queue.clear_upcoming() {
+                state.search_radio_generation = None;
+                player::clear_standby_stream();
+                save_queue(&ui.unwrap(), &state);
+            }
+        });
+    }
+    {
         let (state, ui, downloads, controls, events) = (
             state.clone(),
             ui.as_weak(),
@@ -3572,7 +3856,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     }
                     ui.set_status("Đã thêm vào Hàng đợi".into());
                 }
-                prewarm_next_track(&state, &downloads);
+                prewarm_next_track(&state, &downloads, &events);
             } else if ui.get_page() == 11 {
                 let status = if state.settings.offline {
                     "Bật Offline · bài này chưa tải"
@@ -3632,6 +3916,73 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 state.last_elapsed_ms = ms;
                 state.pending_seek_ms = ms;
                 let _ = controls.send(Command::Seek(ms));
+            }
+        });
+    }
+    {
+        let (state, weak) = (state.clone(), ui.as_weak());
+        ui.on_adjust_lyric_offset(move |delta_tenths| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut state = state.borrow_mut();
+            let Some(track) = state.queue.current() else { return };
+            let track_id = track.id.clone();
+            let Some(current_lyrics) = track.lyrics.clone() else { return };
+            let new_offset = if delta_tenths == 0 {
+                0.0
+            } else {
+                current_lyrics.offset + (f64::from(delta_tenths) / 10.0)
+            };
+            let updated = state
+                .lyrics_overrides
+                .set_offset(&track_id, &current_lyrics, new_offset);
+            let _ = state.lyrics_overrides.save(&state.lyrics_overrides_path);
+            if state.queue.save_current_lyrics(&track_id, updated.clone()) {
+                render_lyrics(&ui, Some(&updated));
+                persist_queue(&ui, &state);
+            }
+        });
+    }
+    {
+        let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
+        ui.on_search_lyrics(move |query| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut state = state.borrow_mut();
+            state.lyric_search_gen += 1;
+            let generation = state.lyric_search_gen;
+            state.lyric_search_results.clear();
+            state.lyric_search_rows.set_vec(Vec::new());
+            let q = query.trim().to_owned();
+            if q.is_empty() {
+                ui.set_lyric_search_status("Nhập tên bài hát để tìm lời trên LRCLib.".into());
+                return;
+            }
+            ui.set_lyric_search_status(format!("Đang tìm lời cho \"{q}\"…").into());
+            let ev = events.clone();
+            std::thread::spawn(move || {
+                let res = lyrics::search_lrclib(&q);
+                let _ = ev.send(Event::LyricSearchDone(generation, res));
+            });
+        });
+    }
+    {
+        let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
+        ui.on_pick_lyric_result(move |index| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut state = state.borrow_mut();
+            let Some(pick) = state.lyric_search_results.get(index as usize).cloned() else { return };
+            let Some(track_id) = state.queue.current().map(|t| t.id.clone()) else { return };
+            state.lyrics_overrides.set(track_id.clone(), pick.lyrics.clone());
+            let _ = state.lyrics_overrides.save(&state.lyrics_overrides_path);
+            if state.queue.save_current_lyrics(&track_id, pick.lyrics.clone()) {
+                ui.set_plain_mode(pick.synced_count == 0);
+                ui.set_lyrics_status("".into());
+                ui.set_lyrics_retry(false);
+                render_lyrics(&ui, Some(&pick.lyrics));
+                state.translation_attempt = None;
+                render_translation(&ui, &state);
+                request_translation(&ui, &mut state, &events);
+                persist_queue(&ui, &state);
+                ui.set_status("Đã lưu lời bài hát đã chọn".into());
             }
         });
     }
@@ -3807,12 +4158,12 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // Main reactive UI loop (90ms) — zero idle Model churn, targeted cover patching, Now-Playing-only visualizer
+    // Main reactive UI loop (180ms) — visualizer runs natively at 60 FPS in Slint animation-tick()
     let timer = Timer::default();
     let weak = ui.as_weak();
     let event_state = state.clone();
     let bg_events = events.clone();
-    timer.start(TimerMode::Repeated, Duration::from_millis(90), move || {
+    timer.start(TimerMode::Repeated, Duration::from_millis(180), move || {
         let Some(ui) = weak.upgrade() else { return };
         if let Some(login) = ytm_auth::take_login_return() {
             let mut state = event_state.borrow_mut();
@@ -3862,12 +4213,6 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         let mut state = event_state.borrow_mut();
         process_google_oauth_event(&ui, &mut state, &bg_events);
 
-        // Advance visualizer phase ONLY while viewing Now Playing (page == 5) and actively playing
-        if state.playing_active && ui.get_page() == 5 && state.settings.visualizer_mode != "off" {
-            state.viz_phase = (state.viz_phase + 0.36) % 62.83;
-            ui.set_viz_phase(state.viz_phase);
-        }
-
         // Targeted cover patching capped at 4 uploads per tick to keep scrolling at 60 FPS
         let mut arrived_covers = Vec::new();
         if let Some(rx) = &state.cover_rx {
@@ -3904,6 +4249,17 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     ui.set_artwork(slint_img.clone());
                     ui.set_has_art(true);
                     apply_ambient_for_current(&ui, &state);
+                    if let Some(track) = state.queue.current()
+                        && let Some(disk_path) = res.disk_path.as_ref().and_then(|p| p.to_str())
+                    {
+                        player::update_service_metadata_rich(
+                            &track.title,
+                            &track.artist,
+                            disk_path,
+                            track.duration.saturating_mul(1000),
+                            state.last_elapsed_ms,
+                        );
+                    }
                 }
                 // Check anime wallpaper arrival
                 let active_wp_id = state.settings.anime_wallpaper.clone();
@@ -3921,58 +4277,8 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                         state.anime_rows.set_row_data(idx, item);
                     }
                 }
-                // Patch ONLY matching rows in each VecModel
-                patch_cover_rows(
-                    &state.home_rows,
-                    state.combined_home.iter().map(|s| s.track.thumbnail.as_str()),
-                    &res.url,
-                    &slint_img,
-                );
-                patch_cover_rows(
-                    &state.featured_rows,
-                    state.featured_collections.iter().map(|c| c.thumbnail.as_str()),
-                    &res.url,
-                    &slint_img,
-                );
-                if state.search_collections.is_empty() {
-                    patch_cover_rows(
-                        &state.search_rows,
-                        state.visible.iter().map(|s| s.track.thumbnail.as_str()),
-                        &res.url,
-                        &slint_img,
-                    );
-                } else {
-                    patch_cover_rows(
-                        &state.search_rows,
-                        state.search_collections.iter().map(|c| c.thumbnail.as_str()),
-                        &res.url,
-                        &slint_img,
-                    );
-                }
-                patch_cover_rows(
-                    &state.library_rows,
-                    state.library_songs.iter().map(|s| s.track.thumbnail.as_str()),
-                    &res.url,
-                    &slint_img,
-                );
-                patch_cover_rows(
-                    &state.collection_rows,
-                    state.library_collections.iter().map(|c| c.thumbnail.as_str()),
-                    &res.url,
-                    &slint_img,
-                );
-                patch_cover_rows(
-                    &state.download_rows,
-                    state.saved_tracks(false).map(|d| d.track.thumbnail.as_str()),
-                    &res.url,
-                    &slint_img,
-                );
-                patch_cover_rows(
-                    &state.recent_rows,
-                    state.queue.recent().iter().map(|t| t.thumbnail.as_str()),
-                    &res.url,
-                    &slint_img,
-                );
+                // Patch ONLY active page VecModels to eliminate 7-model scan overhead
+                patch_active_page_covers(&ui, &mut state, &res.url, &slint_img);
                 ui.set_cover_count(state.covers.len() as i32);
             }
         }
@@ -4012,6 +4318,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                         let col_urls: Vec<_> = feed.featured.iter().take(12).map(|c| c.thumbnail.clone()).collect();
                         state.ytm_home = feed.quick_picks;
                         state.featured_collections = feed.featured;
+                        save_home_cache(&state.home_cache_path, &state.ytm_home, &state.featured_collections);
                         state.rebuild_combined_home();
                         request_covers(&state, song_urls.into_iter().chain(col_urls));
                         catalog_changed = true;
@@ -4364,7 +4671,8 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                         && !state.settings.offline
                         && state.queue.current().is_some_and(|track| track.id == id) =>
                 {
-                    match lyrics {
+                    let overridden = state.lyrics_overrides.get(&id).cloned();
+                    match overridden.map(Ok).unwrap_or(lyrics) {
                         Ok(lyrics) if !lyrics.is_empty() => {
                             ui.set_lyrics_status("".into());
                             ui.set_lyrics_retry(false);
@@ -4387,6 +4695,58 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 Event::Lyrics(..) => {}
+                Event::LyricSearchDone(search_gen, result) if search_gen == state.lyric_search_gen => {
+                    match result {
+                        Ok(cands) => {
+                            let rows: Vec<SongRow> = cands
+                                .iter()
+                                .map(|c| SongRow {
+                                    id: c.title.clone().into(),
+                                    title: c.title.clone().into(),
+                                    artist: format!(
+                                        "{} • {}",
+                                        c.artist,
+                                        if c.synced_count > 0 {
+                                            format!("SYNCED {}", c.synced_count)
+                                        } else {
+                                            "PLAIN".into()
+                                        }
+                                    )
+                                    .into(),
+                                    artwork: slint::Image::default(),
+                                    has_art: false,
+                                    download_label: "".into(),
+                                    can_download: false,
+                                    needs_source: false,
+                                })
+                                .collect();
+                            state.lyric_search_results = cands;
+                            state.lyric_search_rows.set_vec(rows);
+                            ui.set_lyric_search_status(
+                                if state.lyric_search_results.is_empty() {
+                                    "Không tìm thấy lời khớp. Thử rút gọn tên bài hát.".into()
+                                } else {
+                                    "".into()
+                                },
+                            );
+                        }
+                        Err(err) => {
+                            ui.set_lyric_search_status(err.into());
+                        }
+                    }
+                }
+                Event::LyricSearchDone(..) => {}
+                Event::NextStreamReady(next_id, proxy_url, ua) => {
+                    update_audio_cache_ui(&ui);
+                    let still_next = state
+                        .queue
+                        .current_index()
+                        .and_then(|idx| state.queue.tracks().get(idx + 1))
+                        .is_some_and(|t| t.id == next_id);
+                    if still_next {
+                        player::prepare_next_stream(&proxy_url, ua.as_deref());
+                    }
+                }
                 Event::Translation(desktop, playback, mode, result)
                     if (desktop, playback, mode)
                         == (state.desktop_generation, state.playback_generation, state.settings.lyrics_translation)
@@ -4405,6 +4765,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     if generation == state.search_generation.load(Ordering::Relaxed)
                         && !state.settings.offline =>
                 {
+                    ui.set_search_loading(false);
                     match result {
                         Ok(SearchResults::Songs(songs)) => {
                             let urls: Vec<_> = songs.iter().take(12).map(|s| s.track.thumbnail.clone()).collect();
@@ -4435,7 +4796,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                         state.search_radio_generation = None;
                         if state.queue.append_recommendations(tracks) {
                             save_queue(&ui, &state);
-                            prewarm_next_track(&state, &downloads);
+                            prewarm_next_track(&state, &downloads, &bg_events);
                         }
                     }
                 }
@@ -4703,6 +5064,17 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
 
         // Only evaluate lyrics / translation / rating when page == 5 and context actually changed
         let page = ui.get_page();
+        if page != state.last_synced_page && state.covers_dirty {
+            match page {
+                0 | 1 => refresh_catalog(&ui, &state),
+                2 => render_downloads(&ui, &mut state),
+                7 => render_collections(&state, &state.library_collections, &state.collection_rows),
+                8 => update_catalog_rows(&state, &state.library_songs, &state.library_rows),
+                11 => update_recent_rows(&mut state),
+                _ => {}
+            }
+            state.covers_dirty = false;
+        }
         if page == 5
             && (state.last_synced_page != 5
                 || state.last_synced_playback != state.playback_generation
@@ -4951,6 +5323,10 @@ fn drain_playback_state(
                 }
                 ui.set_elapsed(elapsed.min(duration) as f32);
                 ui.set_duration(duration as f32);
+                if elapsed.abs_diff(state.last_service_progress_ms) >= 2_000 {
+                    state.last_service_progress_ms = elapsed;
+                    player::update_service_progress(elapsed.min(duration), duration);
+                }
                 ui.set_active_lyric(
                     state
                         .queue
@@ -5068,6 +5444,13 @@ fn drain_playback_state(
                         let _ = controls.send(Command::Seek(0));
                     }
                     Previous::Stop => {}
+                }
+            }
+            RemoteCommand::Seek(ms) => {
+                if state.loaded {
+                    state.last_elapsed_ms = ms;
+                    state.pending_seek_ms = ms;
+                    let _ = controls.send(Command::Seek(ms));
                 }
             }
         }

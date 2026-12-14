@@ -296,6 +296,15 @@ impl Queue {
         Some(self.queue.remove(index))
     }
 
+    pub fn clear_upcoming(&mut self) -> bool {
+        let keep = self.current_index.saturating_add(1).min(self.queue.len());
+        if keep >= self.queue.len() {
+            return false;
+        }
+        self.queue.truncate(keep);
+        true
+    }
+
     pub fn move_upcoming(&mut self, from: usize, to: usize) -> bool {
         let upcoming = (self.current_index + 1)..self.queue.len();
         if !upcoming.contains(&from) || !upcoming.contains(&to) {

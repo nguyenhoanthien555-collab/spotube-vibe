@@ -147,6 +147,11 @@ export component VisualizerBars inherits Rectangle {
     visible: root.mode != "off";
     clip: true;
 
+    // Native 60 FPS clock driven by Slint renderer without waking Rust timer threads
+    property <float> anim-phase: root.playing
+        ? mod(animation-tick() / 1ms, 100000) * 0.0042 + root.phase
+        : 0.0;
+
     HorizontalLayout {
         spacing: root.mode == "wave" ? 4px : 5px;
         alignment: center;
@@ -155,7 +160,7 @@ export component VisualizerBars inherits Rectangle {
             height: parent.height;
             Rectangle {
                 property <float> wave-val: root.playing
-                    ? 0.22 + 0.78 * abs(sin((root.phase * (1.0 + mod(idx, 5) * 0.28) + idx * 0.72) * 1rad))
+                    ? 0.20 + 0.80 * abs(sin((root.anim-phase * (1.0 + mod(idx, 5) * 0.27) + idx * 0.72) * 1rad))
                     : 0.14;
                 width: parent.width;
                 height: max(4px, parent.height * self.wave-val);
@@ -164,7 +169,7 @@ export component VisualizerBars inherits Rectangle {
                     : parent.height - self.height;
                 border-radius: root.mode == "wave" ? 4px : 3px;
                 background: idx < 6 ? Theme.current.accent : Theme.current.ready;
-                opacity: root.playing ? 0.88 : 0.28;
+                opacity: root.playing ? 0.90 : 0.28;
             }
         }
     }

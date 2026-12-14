@@ -8,6 +8,8 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.drawable.Icon;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
@@ -17,6 +19,11 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import java.io.File;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public final class SoraPlaybackService extends Service {
     private static final String CHANNEL_ID = "sora_playback";
@@ -40,27 +47,121 @@ public final class SoraPlaybackService extends Service {
     }
 
     private static native void onRemoteCommand(int action);
+    private static native void onRemoteSeek(int positionMs);
 
     private static volatile SoraPlaybackService instance;
     private static volatile String currentTitle = "Sora";
     private static volatile String currentArtist = "\u0110ang ph\u00e1t nh\u1ea1c";
+    private static volatile String currentCoverPath = "";
+    private static volatile long currentDurationMs = 0L;
+    private static volatile long currentPositionMs = 0L;
     private static volatile boolean currentPlaying;
+    private static volatile String cachedCoverPath = "";
+    private static volatile Bitmap cachedCoverBitmap;
+    private static final ExecutorService ART_LOADER = Executors.newSingleThreadExecutor();
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private MediaSession mediaSession;
     private PowerManager.WakeLock wakeLock;
     private boolean foregroundActive;
 
+    public static void performHaptic(Context ctx, int kind) {
+        if (ctx == null) {
+            return;
+        }
+        try {
+            Vibrator vib = (Vibrator) ctx.getApplicationContext().getSystemService(Context.VIBRATOR_SERVICE);
+            if (vib == null || !vib.hasVibrator()) {
+                return;
+            }
+            if (Build.VERSION.SDK_INT >= 29) {
+                int eff = (kind == 2) ? VibrationEffect.EFFECT_CLICK : VibrationEffect.EFFECT_TICK;
+                vib.vibrate(VibrationEffect.createPredefined(eff));
+            } else {
+                vib.vibrate(kind == 2 ? 18L : 10L);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     public static void updateMetadata(Context ctx, String title, String artist) {
+        updateMetadataRich(ctx, title, artist, currentCoverPath, currentDurationMs, currentPositionMs);
+    }
+
+    public static void updateMetadataRich(
+            Context ctx,
+            String title,
+            String artist,
+            String coverPath,
+            long durationMs,
+            long positionMs
+    ) {
         currentTitle = (title != null && !title.trim().isEmpty()) ? title.trim() : "Sora";
         currentArtist = (artist != null && !artist.trim().isEmpty())
                 ? artist.trim()
                 : "\u0110ang ph\u00e1t nh\u1ea1c";
+        currentDurationMs = Math.max(0L, durationMs);
+        currentPositionMs = Math.max(0L, positionMs);
+        String cleanPath = (coverPath != null) ? coverPath.trim() : "";
+        boolean pathChanged = !cleanPath.equals(currentCoverPath);
+        currentCoverPath = cleanPath;
+
+        if (pathChanged && !cleanPath.isEmpty()) {
+            ART_LOADER.execute(() -> {
+                Bitmap decoded = decodeCoverBitmap(cleanPath);
+                if (cleanPath.equals(currentCoverPath)) {
+                    cachedCoverPath = cleanPath;
+                    cachedCoverBitmap = decoded;
+                    SoraPlaybackService svc = instance;
+                    if (svc != null) {
+                        svc.postRefresh(false);
+                    }
+                }
+            });
+        } else if (pathChanged) {
+            cachedCoverPath = "";
+            cachedCoverBitmap = null;
+        }
+
         SoraPlaybackService svc = instance;
         if (svc != null) {
             svc.postRefresh(false);
         } else if (ctx != null && currentPlaying) {
             startOrUpdateService(ctx);
+        }
+    }
+
+    public static void updateProgress(long positionMs, long durationMs) {
+        currentPositionMs = Math.max(0L, positionMs);
+        if (durationMs > 0L) {
+            currentDurationMs = durationMs;
+        }
+        SoraPlaybackService svc = instance;
+        if (svc != null) {
+            svc.mainHandler.post(svc::updateSessionMetadataAndState);
+        }
+    }
+
+    private static Bitmap decodeCoverBitmap(String path) {
+        try {
+            File f = new File(path);
+            if (!f.isFile()) {
+                return null;
+            }
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(path, bounds);
+            int maxSide = Math.max(bounds.outWidth, bounds.outHeight);
+            int sample = 1;
+            while (maxSide / sample > 512) {
+                sample *= 2;
+            }
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = sample;
+            opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+            return BitmapFactory.decodeFile(path, opts);
+        } catch (Throwable ignored) {
+            return null;
         }
     }
 
@@ -222,6 +323,16 @@ public final class SoraPlaybackService extends Service {
                 }
 
                 @Override
+                public void onSeekTo(long pos) {
+                    currentPositionMs = Math.max(0L, pos);
+                    try {
+                        onRemoteSeek((int) Math.min(Integer.MAX_VALUE, Math.max(0L, pos)));
+                    } catch (Throwable ignored) {
+                    }
+                    updateSessionMetadataAndState();
+                }
+
+                @Override
                 public void onStop() {
                     currentPlaying = false;
                     dispatchRemote(CMD_PAUSE);
@@ -300,22 +411,31 @@ public final class SoraPlaybackService extends Service {
             return;
         }
         try {
-            MediaMetadata metadata = new MediaMetadata.Builder()
+            MediaMetadata.Builder metaBuilder = new MediaMetadata.Builder()
                     .putString(MediaMetadata.METADATA_KEY_TITLE, currentTitle)
-                    .putString(MediaMetadata.METADATA_KEY_ARTIST, currentArtist)
-                    .build();
-            session.setMetadata(metadata);
+                    .putString(MediaMetadata.METADATA_KEY_ARTIST, currentArtist);
+            if (currentDurationMs > 0L) {
+                metaBuilder.putLong(MediaMetadata.METADATA_KEY_DURATION, currentDurationMs);
+            }
+            Bitmap art = cachedCoverPath.equals(currentCoverPath) ? cachedCoverBitmap : null;
+            if (art != null && !art.isRecycled()) {
+                metaBuilder.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, art);
+                metaBuilder.putBitmap(MediaMetadata.METADATA_KEY_ART, art);
+            }
+            session.setMetadata(metaBuilder.build());
 
             long actions = PlaybackState.ACTION_PLAY
                     | PlaybackState.ACTION_PAUSE
                     | PlaybackState.ACTION_PLAY_PAUSE
                     | PlaybackState.ACTION_SKIP_TO_NEXT
                     | PlaybackState.ACTION_SKIP_TO_PREVIOUS
+                    | PlaybackState.ACTION_SEEK_TO
                     | PlaybackState.ACTION_STOP;
             int pbState = currentPlaying ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED;
+            long pos = currentDurationMs > 0L ? currentPositionMs : PlaybackState.PLAYBACK_POSITION_UNKNOWN;
             PlaybackState state = new PlaybackState.Builder()
                     .setActions(actions)
-                    .setState(pbState, PlaybackState.PLAYBACK_POSITION_UNKNOWN, currentPlaying ? 1.0f : 0.0f)
+                    .setState(pbState, pos, currentPlaying ? 1.0f : 0.0f)
                     .build();
             session.setPlaybackState(state);
         } catch (RuntimeException ignored) {
@@ -378,6 +498,10 @@ public final class SoraPlaybackService extends Service {
                     .setMediaSession(mediaSession.getSessionToken())
                     .setShowActionsInCompactView(0, 1, 2);
             builder.setStyle(style);
+        }
+        Bitmap art = cachedCoverPath.equals(currentCoverPath) ? cachedCoverBitmap : null;
+        if (art != null && !art.isRecycled()) {
+            builder.setLargeIcon(art);
         }
         return builder.build();
     }

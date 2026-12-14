@@ -3,11 +3,13 @@ use sora_mobile_core::downloads::{AudioFormat, Downloads};
 use sora_mobile_core::queue::Track;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
+    fs,
     io::{self, BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
+    path::{Path, PathBuf},
     sync::{
-        Arc, Condvar, LazyLock, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Condvar, LazyLock, Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     thread,
     time::Duration,
@@ -16,8 +18,256 @@ use std::{
 const CHUNK_SIZE: u64 = 512 * 1024;
 const MAX_CACHED_CHUNKS_PER_STREAM: usize = 32;
 const MAX_ACTIVE_STREAMS: usize = 4;
+const MAX_DISK_AUDIO_BYTES: u64 = 300 * 1024 * 1024;
 
 static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
+static AUDIO_CACHE_DIR: OnceLock<PathBuf> = OnceLock::new();
+static AUDIO_CACHE_WRITES: AtomicUsize = AtomicUsize::new(0);
+static LAST_PREFETCH_ID: LazyLock<Mutex<String>> = LazyLock::new(|| Mutex::new(String::new()));
+static STANDBY_PROXY_URL: LazyLock<Mutex<Option<(String, String)>>> = LazyLock::new(|| Mutex::new(None));
+
+pub fn init_audio_cache(dir: PathBuf) {
+    let _ = fs::create_dir_all(&dir);
+    let _ = AUDIO_CACHE_DIR.set(dir);
+}
+
+fn safe_cache_id(video_id: &str) -> Option<&str> {
+    if video_id.len() == 11
+        && video_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        Some(video_id)
+    } else {
+        None
+    }
+}
+
+pub fn audio_cache_stats() -> (usize, u64) {
+    let Some(dir) = AUDIO_CACHE_DIR.get() else {
+        return (0, 0);
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return (0, 0);
+    };
+    let mut count = 0usize;
+    let mut bytes = 0u64;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if let Ok(meta) = entry.metadata()
+            && meta.is_file()
+        {
+            bytes = bytes.saturating_add(meta.len());
+            if path.extension().and_then(|e| e.to_str()) == Some("full") {
+                count += 1;
+            }
+        }
+    }
+    (count, bytes)
+}
+
+pub fn clear_audio_cache() {
+    if let Ok(mut guard) = STANDBY_PROXY_URL.lock() {
+        *guard = None;
+    }
+    if let Ok(mut guard) = LAST_PREFETCH_ID.lock() {
+        guard.clear();
+    }
+    let Some(dir) = AUDIO_CACHE_DIR.get() else {
+        return;
+    };
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Returns a locally cached complete audio file path (`video_id.full`) if available.
+pub fn cached_audio_file(video_id: &str) -> Option<PathBuf> {
+    let id = safe_cache_id(video_id)?;
+    let dir = AUDIO_CACHE_DIR.get()?;
+    let full = dir.join(format!("{id}.full"));
+    let meta = fs::metadata(&full).ok()?;
+    if meta.is_file() && meta.len() > 32 * 1024 {
+        return Some(full);
+    }
+    None
+}
+
+fn read_head_cache(video_id: &str, total_len: u64) -> Option<Vec<u8>> {
+    let id = safe_cache_id(video_id)?;
+    let dir = AUDIO_CACHE_DIR.get()?;
+    let meta_raw = fs::read_to_string(dir.join(format!("{id}.hmeta"))).ok()?;
+    let recorded_len: u64 = meta_raw.trim().parse().ok()?;
+    if recorded_len != total_len {
+        return None;
+    }
+    let bytes = fs::read(dir.join(format!("{id}.head"))).ok()?;
+    let expected = CHUNK_SIZE.min(total_len) as usize;
+    (bytes.len() == expected).then_some(bytes)
+}
+
+fn save_head_cache(video_id: &str, total_len: u64, bytes: &[u8]) {
+    let Some(id) = safe_cache_id(video_id) else {
+        return;
+    };
+    let Some(dir) = AUDIO_CACHE_DIR.get() else {
+        return;
+    };
+    let expected = CHUNK_SIZE.min(total_len) as usize;
+    if bytes.len() != expected {
+        return;
+    }
+    let tmp = dir.join(format!("{id}.head.tmp"));
+    let dst = dir.join(format!("{id}.head"));
+    if fs::write(&tmp, bytes).is_ok() && fs::rename(&tmp, &dst).is_ok() {
+        let _ = fs::write(dir.join(format!("{id}.hmeta")), total_len.to_string());
+        maybe_prune_audio_cache(dir);
+    }
+}
+
+fn try_persist_full_audio(entry: &StreamEntry, total_len: u64) {
+    let Some(id) = safe_cache_id(&entry.video_id) else {
+        return;
+    };
+    let Some(dir) = AUDIO_CACHE_DIR.get() else {
+        return;
+    };
+    let full_dst = dir.join(format!("{id}.full"));
+    if full_dst.is_file() {
+        return;
+    }
+    let total_chunks = total_len.div_ceil(CHUNK_SIZE) as usize;
+    if total_chunks == 0 || total_chunks > MAX_CACHED_CHUNKS_PER_STREAM {
+        return;
+    }
+    let ordered: Vec<Arc<Vec<u8>>> = {
+        let Ok(guard) = entry.chunks.lock() else {
+            return;
+        };
+        if guard.len() < total_chunks {
+            return;
+        }
+        let mut out = Vec::with_capacity(total_chunks);
+        for idx in 0..total_chunks as u64 {
+            let Some(c) = guard.get(&idx) else {
+                return;
+            };
+            out.push(Arc::clone(c));
+        }
+        out
+    };
+    let sum_len: u64 = ordered.iter().map(|c| c.len() as u64).sum();
+    if sum_len != total_len {
+        return;
+    }
+    let tmp = dir.join(format!("{id}.full.tmp"));
+    if let Ok(mut file) = fs::File::create(&tmp) {
+        let mut ok = true;
+        for chunk in &ordered {
+            if file.write_all(chunk).is_err() {
+                ok = false;
+                break;
+            }
+        }
+        if ok && file.flush().is_ok() {
+            drop(file);
+            if fs::rename(&tmp, &full_dst).is_ok() {
+                let _ = fs::remove_file(dir.join(format!("{id}.head")));
+                let _ = fs::remove_file(dir.join(format!("{id}.hmeta")));
+                maybe_prune_audio_cache(dir);
+            }
+        } else {
+            let _ = fs::remove_file(&tmp);
+        }
+    }
+}
+
+fn maybe_prune_audio_cache(dir: &Path) {
+    let n = AUDIO_CACHE_WRITES.fetch_add(1, Ordering::Relaxed);
+    if n % 4 != 0 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(PathBuf, u64, std::time::SystemTime)> = Vec::new();
+    let mut total: u64 = 0;
+    for entry in entries.flatten() {
+        if let Ok(meta) = entry.metadata()
+            && meta.is_file()
+        {
+            let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+            let len = meta.len();
+            total = total.saturating_add(len);
+            files.push((entry.path(), len, mtime));
+        }
+    }
+    if total <= MAX_DISK_AUDIO_BYTES {
+        return;
+    }
+    files.sort_by_key(|item| item.2);
+    for (path, len, _) in files {
+        if total <= (MAX_DISK_AUDIO_BYTES * 80) / 100 {
+            break;
+        }
+        if fs::remove_file(&path).is_ok() {
+            total = total.saturating_sub(len);
+        }
+    }
+}
+
+pub fn take_standby_proxy_url(video_id: &str) -> Option<String> {
+    let guard = STANDBY_PROXY_URL.lock().ok()?;
+    guard
+        .as_ref()
+        .filter(|(id, _)| id == video_id)
+        .map(|(_, url)| url.clone())
+}
+
+/// Pre-resolves the next queue track, fetches its first 512 KB head chunk to cache,
+/// and invokes `on_ready(proxy_url)` so the Android standby MediaPlayer can pre-prepare it.
+pub fn prefetch_next_track(
+    video_id: String,
+    on_ready: impl FnOnce(String) + Send + 'static,
+) {
+    if !crate::stream_resolver::valid_video_id(&video_id) {
+        return;
+    }
+    if cached_audio_file(&video_id).is_some() {
+        return;
+    }
+    if let Ok(mut last) = LAST_PREFETCH_ID.lock() {
+        if *last == video_id {
+            return;
+        }
+        *last = video_id.clone();
+    }
+    let _ = thread::Builder::new()
+        .name("sora-next-prefetch".into())
+        .spawn(move || {
+            let Ok(resolved) = crate::stream_resolver::resolve(&video_id, false) else {
+                return;
+            };
+            let total_len = resolved.content_length;
+            let Ok(proxy_url) = register(&video_id, resolved) else {
+                return;
+            };
+            if let Some(total) = total_len.filter(|&n| n > 0)
+                && let Ok(server) = &*PROXY
+                && let Ok(parsed) = url::Url::parse(&proxy_url)
+                && let Some(token) = parse_token_from_path(parsed.path())
+                && let Some(entry) = server.streams.lock().ok().and_then(|m| m.get(&token).cloned())
+            {
+                let _ = get_or_fetch_chunk(&entry, 0, total);
+            }
+            if let Ok(mut guard) = STANDBY_PROXY_URL.lock() {
+                *guard = Some((video_id, proxy_url.clone()));
+            }
+            on_ready(proxy_url);
+        });
+}
 
 struct StreamEntry {
     video_id: String,
@@ -131,11 +381,17 @@ pub fn register(video_id: &str, stream: ResolvedStream) -> Result<String, String
         AudioFormat::M4a => "m4a",
     };
     let total = stream.content_length;
+    let mut initial_chunks = HashMap::new();
+    if let Some(len) = total.filter(|&n| n > 0)
+        && let Some(head) = read_head_cache(video_id, len)
+    {
+        initial_chunks.insert(0u64, Arc::new(head));
+    }
     let entry = Arc::new(StreamEntry {
         video_id: video_id.to_owned(),
         stream: Mutex::new(stream),
         total_len: Mutex::new(total),
-        chunks: Mutex::new(HashMap::new()),
+        chunks: Mutex::new(initial_chunks),
         in_flight: Mutex::new(HashSet::new()),
         in_flight_cv: Condvar::new(),
         cancelled: AtomicBool::new(false),
@@ -656,6 +912,12 @@ fn get_or_fetch_chunk(
             }
         }
         guard.insert(chunk_idx, data.clone());
+    }
+    if chunk_idx == 0 && !entry.cancelled.load(Ordering::Relaxed) {
+        save_head_cache(&entry.video_id, total_len, &data);
+    }
+    if !entry.cancelled.load(Ordering::Relaxed) {
+        try_persist_full_audio(entry, total_len);
     }
     Ok(data)
 }

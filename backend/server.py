@@ -11,7 +11,7 @@ from typing import Any, Literal
 import requests
 from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -21,6 +21,7 @@ from .discord_rpc import DiscordRPCService
 from .lyrics_service import LyricsService
 from .mobile_bridge import PLAYLIST_EDITOR_SCOPE, RATING_ACCESS_SCOPE, RATING_EDITOR_SCOPE
 from .mobile_google import router as mobile_google_router
+from .sora_cloud import SoraCloudService
 from .spotube_sync import clear_ytmusic_cookies, save_ytmusic_cookies
 from .stats_service import StatsService
 from .updater import apply_update, check_for_updates, get_local_info
@@ -57,7 +58,7 @@ class _CacheControlMiddleware:
         path = scope.get("path") or ""
         if path.startswith("/static/"):
             cache_val = b"no-cache, must-revalidate"
-        elif path.startswith("/api/mobile/google/"):
+        elif path.startswith("/api/mobile/google/") or path.startswith("/api/cloud/"):
             cache_val = b"no-store"
         else:
             await self.app(scope, receive, send)
@@ -91,6 +92,14 @@ discord_rpc = DiscordRPCService(
     enabled=bool(_desk_boot.get("discordRpc", True)),
     client_id=str(_desk_boot.get("discordClientId") or ""),
 )
+sora_cloud = SoraCloudService(
+    DATA_DIR,
+    state_store=state_store,
+    stats_service=stats_service,
+    ytm_service=ytm_service,
+)
+if sora_cloud.status().get("signedIn"):
+    sora_cloud.schedule_sync(delay_sec=3.0)
 # Seed offline cache metadata index from persisted queue & recent tracks
 try:
     _st_boot = state_store.get()
@@ -289,6 +298,11 @@ def update_state(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
             tracks_to_idx.extend(body["recentTracks"][:30])
         if tracks_to_idx:
             audio_engine.register_track_meta(tracks_to_idx)
+        _sync_keys = {"theme", "audioDsp", "lyricsBilingual", "endlessPlayback"}
+        if any(k in body for k in _sync_keys):
+            sora_cloud.note_settings_changed()
+        elif "likedIds" in body or "localPlaylists" in body or "recentTracks" in body:
+            sora_cloud.schedule_sync(delay_sec=3.0)
     return res
 
 
@@ -368,26 +382,54 @@ def api_lib_playlists() -> dict[str, Any]:
 
 @app.get("/api/library/liked")
 def api_lib_liked() -> dict[str, Any]:
+    cloud_liked = sora_cloud.get_synced_library_overlay().get("likedTracks") or []
     try:
-        return ytm_service.get_liked_songs(limit=120)
+        res = ytm_service.get_liked_songs(limit=120)
+        base_tracks = list(res.get("tracks") or [])
+        seen = {str(t.get("id") or "") for t in base_tracks}
+        for ct in cloud_liked:
+            cid = str(ct.get("id") or "")
+            if cid and cid not in seen:
+                seen.add(cid)
+                base_tracks.append(ct)
+        res["tracks"] = base_tracks
+        return res
     except Exception as exc:
+        if cloud_liked:
+            return {"title": "Liked Songs", "subtitle": f"Sora Cloud • {len(cloud_liked)} bài hát", "thumbnail": cloud_liked[0].get("thumbnail", ""), "tracks": cloud_liked}
         return {"title": "Liked Songs", "subtitle": "Error", "thumbnail": "", "tracks": [], "error": str(exc)}
 
 
 @app.get("/api/library/albums")
 def api_lib_albums() -> dict[str, Any]:
+    cloud_albums = sora_cloud.get_synced_library_overlay().get("savedAlbums") or []
     try:
-        return {"items": ytm_service.get_library_albums(), "authenticated": ytm_service.is_authenticated}
+        items = list(ytm_service.get_library_albums() or [])
+        seen = {str(i.get("id") or i.get("browseId") or "") for i in items}
+        for ca in cloud_albums:
+            cid = str(ca.get("id") or "")
+            if cid and cid not in seen:
+                seen.add(cid)
+                items.append({"kind": "album", "id": cid, "browseId": cid, "title": ca.get("title", ""), "subtitle": ca.get("subtitle", ""), "thumbnail": ca.get("thumbnail", "")})
+        return {"items": items, "authenticated": ytm_service.is_authenticated or bool(cloud_albums)}
     except Exception as exc:
-        return {"items": [], "authenticated": ytm_service.is_authenticated, "error": str(exc)}
+        return {"items": cloud_albums, "authenticated": ytm_service.is_authenticated or bool(cloud_albums), "error": str(exc)}
 
 
 @app.get("/api/library/artists")
 def api_lib_artists() -> dict[str, Any]:
+    cloud_artists = sora_cloud.get_synced_library_overlay().get("savedArtists") or []
     try:
-        return {"items": ytm_service.get_library_artists(), "authenticated": ytm_service.is_authenticated}
+        items = list(ytm_service.get_library_artists() or [])
+        seen = {str(i.get("id") or i.get("channelId") or "") for i in items}
+        for ca in cloud_artists:
+            cid = str(ca.get("id") or "")
+            if cid and cid not in seen:
+                seen.add(cid)
+                items.append({"kind": "artist", "id": cid, "channelId": cid, "title": ca.get("title", ""), "name": ca.get("title", ""), "subtitle": ca.get("subtitle", ""), "thumbnail": ca.get("thumbnail", "")})
+        return {"items": items, "authenticated": ytm_service.is_authenticated or bool(cloud_artists)}
     except Exception as exc:
-        return {"items": [], "authenticated": ytm_service.is_authenticated, "error": str(exc)}
+        return {"items": cloud_artists, "authenticated": ytm_service.is_authenticated or bool(cloud_artists), "error": str(exc)}
 
 
 @app.get("/api/playlist/{playlist_id}")
@@ -455,8 +497,11 @@ def api_playlist_create(body: PlaylistCreateBody) -> dict[str, Any]:
     if not title:
         raise HTTPException(status_code=400, detail="Tên playlist không được để trống")
     if body.syncYtm:
-        return ytm_service.create_playlist(title, body.description, body.privacy)
+        res = ytm_service.create_playlist(title, body.description, body.privacy)
+        sora_cloud.schedule_sync(delay_sec=3.0)
+        return res
     pl = state_store.create_local_playlist(title, body.description)
+    sora_cloud.schedule_sync(delay_sec=3.0)
     return {"ok": True, "id": pl["id"], "title": pl["title"], "isLocal": True, "playlist": pl}
 
 
@@ -466,33 +511,45 @@ def api_playlist_edit(playlist_id: str, body: PlaylistEditBody) -> dict[str, Any
         updated = state_store.edit_local_playlist(playlist_id, body.title, body.description)
         if updated is None:
             raise HTTPException(status_code=404, detail="Local playlist not found")
+        sora_cloud.schedule_sync(delay_sec=3.0)
         return {"ok": True, "playlist": updated}
-    return ytm_service.edit_playlist(playlist_id, body.title, body.description)
+    res = ytm_service.edit_playlist(playlist_id, body.title, body.description)
+    sora_cloud.schedule_sync(delay_sec=3.0)
+    return res
 
 
 @app.delete("/api/playlists/{playlist_id}")
 def api_playlist_delete(playlist_id: str) -> dict[str, Any]:
     if playlist_id.startswith("localpl_"):
         ok = state_store.delete_local_playlist(playlist_id)
+        sora_cloud.schedule_sync(delay_sec=3.0)
         return {"ok": ok}
-    return ytm_service.delete_playlist(playlist_id)
+    res = ytm_service.delete_playlist(playlist_id)
+    sora_cloud.schedule_sync(delay_sec=3.0)
+    return res
 
 
 @app.post("/api/playlists/{playlist_id}/tracks")
 def api_playlist_add_track(playlist_id: str, body: PlaylistTrackBody) -> dict[str, Any]:
     if playlist_id.startswith("localpl_"):
         ok = state_store.add_track_to_local_playlist(playlist_id, body.track)
+        sora_cloud.schedule_sync(delay_sec=3.0)
         return {"ok": ok}
     vid = str(body.track.get("id") or "")
-    return ytm_service.add_playlist_items(playlist_id, [vid])
+    res = ytm_service.add_playlist_items(playlist_id, [vid])
+    sora_cloud.schedule_sync(delay_sec=3.0)
+    return res
 
 
 @app.post("/api/playlists/{playlist_id}/tracks/remove")
 def api_playlist_remove_track(playlist_id: str, body: PlaylistRemoveTrackBody) -> dict[str, Any]:
     if playlist_id.startswith("localpl_"):
         ok = state_store.remove_track_from_local_playlist(playlist_id, body.trackId)
+        sora_cloud.schedule_sync(delay_sec=3.0)
         return {"ok": ok}
-    return ytm_service.remove_playlist_items(playlist_id, body.trackId, body.setVideoId)
+    res = ytm_service.remove_playlist_items(playlist_id, body.trackId, body.setVideoId)
+    sora_cloud.schedule_sync(delay_sec=3.0)
+    return res
 
 
 @app.get("/api/album/{browse_id}")
@@ -530,6 +587,7 @@ def api_ratings() -> dict[str, Any]:
 def api_rate(body: RateBody) -> dict[str, Any]:
     state_store.set_liked(body.id, body.liked)
     remote_ok = ytm_service.rate_song(body.id, "LIKE" if body.liked else "INDIFFERENT")
+    sora_cloud.schedule_sync(delay_sec=3.0)
     return {"ok": True, "liked": body.liked, "remoteSynced": remote_ok}
 
 
@@ -812,7 +870,10 @@ def api_cache_register_meta(body: CacheMetaBody) -> dict[str, Any]:
 
 @app.post("/api/stats/record")
 def api_stats_record(body: StatsRecordBody) -> dict[str, Any]:
-    return stats_service.record(body.track, body.listenedSec, completed=body.completed)
+    res = stats_service.record(body.track, body.listenedSec, completed=body.completed)
+    if res.get("ok"):
+        sora_cloud.schedule_sync(delay_sec=8.0)
+    return res
 
 
 @app.get("/api/stats/summary")
@@ -848,6 +909,134 @@ def api_discord_presence(body: DiscordPresenceBody) -> dict[str, Any]:
 @app.get("/api/discord/status")
 def api_discord_status() -> dict[str, Any]:
     return discord_rpc.status()
+
+
+@app.post("/api/discord/test")
+def api_discord_test() -> dict[str, Any]:
+    st = discord_rpc.test_connection(timeout_sec=1.5)
+    return {"ok": bool(st.get("connected")), "status": st}
+
+
+# --- Sora Cloud Account & Unified PC <-> Mobile Sync ---
+class CloudEmailAuthBody(BaseModel):
+    email: str
+    password: str
+    displayName: str = ""
+
+
+class CloudResetBody(BaseModel):
+    email: str
+
+
+class CloudGoogleCompleteBody(BaseModel):
+    flow: str
+    idToken: str
+    refreshToken: str
+
+
+class CloudSyncBody(BaseModel):
+    includeYtm: bool | None = None
+
+
+class CloudConfigBody(BaseModel):
+    autoMirrorYtm: bool | None = None
+
+
+@app.get("/api/cloud/status")
+def api_cloud_status() -> dict[str, Any]:
+    return sora_cloud.status()
+
+
+@app.post("/api/cloud/config")
+def api_cloud_config(body: CloudConfigBody) -> dict[str, Any]:
+    return sora_cloud.set_config(auto_mirror_ytm=body.autoMirrorYtm)
+
+
+@app.post("/api/cloud/signup")
+def api_cloud_signup(body: CloudEmailAuthBody) -> dict[str, Any]:
+    try:
+        acct = sora_cloud.sign_up_email(body.email, body.password, body.displayName)
+        return {"ok": True, "account": acct, "status": sora_cloud.status()}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
+@app.post("/api/cloud/login")
+def api_cloud_login(body: CloudEmailAuthBody) -> dict[str, Any]:
+    try:
+        acct = sora_cloud.sign_in_email(body.email, body.password)
+        return {"ok": True, "account": acct, "status": sora_cloud.status()}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
+@app.post("/api/cloud/reset-password")
+def api_cloud_reset_password(body: CloudResetBody) -> dict[str, Any]:
+    try:
+        sora_cloud.send_password_reset(body.email)
+        return {"ok": True}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
+@app.post("/api/cloud/google/start")
+def api_cloud_google_start(request: Request, open: int = Query(1)) -> dict[str, Any]:
+    port = request.url.port or 17491
+    data = sora_cloud.start_google_flow(port=port, open_browser=bool(open))
+    return {"ok": True, **data}
+
+
+@app.get("/api/cloud/google/page", response_class=HTMLResponse)
+def api_cloud_google_page(flow: str = Query("")) -> HTMLResponse:
+    if not flow or not sora_cloud.has_valid_flow(flow):
+        return HTMLResponse(
+            "<!doctype html><meta charset='utf-8'><body style='background:#090b10;color:#fca5a5;font-family:system-ui;display:grid;place-items:center;min-height:100vh'><div>Lượt đăng nhập đã hết hạn. Quay lại Sora PC và thử lại.</div></body>",
+            status_code=400,
+        )
+    return HTMLResponse(sora_cloud.render_google_auth_page(flow))
+
+
+@app.post("/api/cloud/google/complete")
+def api_cloud_google_complete(body: CloudGoogleCompleteBody) -> dict[str, Any]:
+    try:
+        acct = sora_cloud.complete_google_flow(body.flow, body.idToken, body.refreshToken)
+        return {"ok": True, "account": acct}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+
+
+@app.get("/api/cloud/google/poll")
+def api_cloud_google_poll(flow: str = Query("")) -> dict[str, Any]:
+    return sora_cloud.poll_google_flow(flow)
+
+
+@app.post("/api/cloud/sync")
+def api_cloud_sync(body: CloudSyncBody = Body(default_factory=CloudSyncBody)) -> dict[str, Any]:
+    try:
+        return sora_cloud.sync_now(include_ytm=body.includeYtm)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+
+
+@app.post("/api/cloud/logout")
+def api_cloud_logout() -> dict[str, Any]:
+    sora_cloud.sign_out()
+    return {"ok": True, "status": sora_cloud.status()}
+
+
+@app.post("/api/cloud/delete")
+def api_cloud_delete() -> dict[str, Any]:
+    try:
+        sora_cloud.delete_account()
+        return {"ok": True, "status": sora_cloud.status()}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
 
 
 @app.post("/api/discord/config")

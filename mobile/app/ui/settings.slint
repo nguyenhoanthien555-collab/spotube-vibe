@@ -130,6 +130,7 @@ export component SettingsPage inherits VerticalLayout {
     in property <bool> offline;
     in property <bool> endless;
     in property <int> cover-count;
+    in property <string> audio-cache-status;
     in property <string> saved-storage;
     in property <string> version;
 
@@ -174,6 +175,7 @@ export component SettingsPage inherits VerticalLayout {
     callback choose-theme(int);
     callback random-theme();
     callback clear-covers();
+    callback clear-audio-cache();
 
     callback select-eq-preset(string);
     callback adjust-eq-band(int, int);
@@ -805,14 +807,14 @@ export component SettingsPage inherits VerticalLayout {
                 HorizontalLayout {
                     spacing: 8px;
                     SettingDescription {
-                        text: root.saved-storage + " · " + root.cover-count + " ảnh";
+                        text: root.saved-storage + " · " + root.cover-count + " ảnh" + (root.audio-cache-status != "" ? " · " + root.audio-cache-status : "");
                         vertical-alignment: center;
                         horizontal-stretch: 1;
                     }
                     Chip {
                         label: "Xóa cache";
-                        enabled: root.cover-count > 0;
-                        selected => { root.clear-covers(); }
+                        enabled: root.cover-count > 0 || root.audio-cache-status != "";
+                        selected => { root.clear-covers(); root.clear-audio-cache(); }
                     }
                 }
             }
