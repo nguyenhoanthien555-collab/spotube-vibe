@@ -1,5 +1,19 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Phát hành chính thức Sora PC v1.8.1 & Sora Mobile v0.4.1 (`versionCode = 6`) (`2026-12-14 21:06 (+07:00)`)
+
+- **Sora PC `v1.8.1`** (`version.json` `1.8.1`, cache-bust `?v=20` trên `frontend/index.html` & `main.py`, `appVersion: "1.8.1"` trong `frontend/app.js`):
+  - Đồng bộ có chọn lọc lên `E:\Spotube` (`version.json`, `frontend/app.js`, `frontend/index.html`, `backend/sora_cloud.py`, giữ patch phẫu thuật `api_home` trong `backend/server.py`, chỉ sửa `/?v=20` trong `main.py`; không kéo `mobile_bridge.py`/`mobile_google.py`).
+  - Kiểm thử `TestClient` trên `E:\Spotube\backend\server.py` (cả chế độ Rust `.pyd` lẫn `FAST_ANYTHING_DISABLE=1`): `/api/health` (`200`, `1.8.1`), `/api/home` (`200`, `12` sections), `/api/cloud/status` (`200`, `sora-vibe-cloud`, `signedIn: True`), `lyrics_service` (`2`, `142.0`), `data/state.json` nguyên vẹn 100% (`834EC791E5D4EAD4178742FC336DD6510585EBD5AC5CBBBAC1B5A9C25ECB7F02`).
+  - Đóng gói `E:\Spotube_released\Sora_Setup.exe` (`25975296` bytes / `24.77 MB`, SHA-256 `022c00361851551d1f2dbd58efa47b0c2581ca75b5051c3c38d553c393f48a89`); kiểm tra Reflection `.NET` xác nhận resource `version.json` = `1.8.1` (UTF-8 không BOM), có `backend/sora_cloud.py`, và chỉ có mục thư mục rỗng `data/` (`0` bytes).
+  - Bao gồm: đồng bộ trang Home YouTube Music cá nhân hóa 2 chiều PC ↔ Mobile (`homePicks`/`homeFeatured`), sửa lỗi Google Sign-In OAuth trên PC (`localhost`/`127.0.0.1` đã cập nhật trên `sora-vibe-cloud`), và chèn gợi ý cá nhân hóa khi PC chưa có cookie YTM.
+- **Sora Mobile `v0.4.1` (`versionCode = 6`)** (`mobile/app/Cargo.toml` `0.4.1`, `mobile/app/android/AndroidManifest.xml` `versionCode="6"` / `versionName="0.4.1"`):
+  - Build `--release` (`aarch64-linux-android`, `NDK 30.0.16248370`, Skia cache `E:\sora_skia_cache\0.157.0`) và ký bằng `debug.keystore` đúng chứng chỉ phát hành (`SHA-1: 1aad3c31ea6fc6a924fa8992ce69f88fca1a3610`).
+  - Kiểm chứng `aapt2 dump badging`: `package='app.soravibe.mobile'`, `versionCode='6'`, `versionName='0.4.1'`, `minSdkVersion:'26'`, `targetSdkVersion:'35'`, `native-code: 'arm64-v8a'`; `llvm-nm -u`: **0** symbol `hash_memory` thiếu.
+  - Xuất `E:\Spotube_released\Sora-Android-ARM64.apk` (`14422660` bytes, SHA-256 `056f91521df75aef61e651469c78f0f43941834918921925ddf229cd0bbf9437`) và cập nhật `E:\Spotube_released\mobile_version.json` (UTF-8 không BOM).
+  - Bao gồm: đồng bộ Home YouTube Music cá nhân hóa từ Sora Cloud (`RDAMVM` + chặn `FEmusic_home` ẩn danh ghi đè), sửa tận gốc vuốt ngang kéo nhầm dọc bằng `home-viewport` khóa trục, lưới Theme 2 cột gọn gàng trong Cài đặt, chuyển lời gọi JNI sang worker nền và gỡ animation thừa.
+- **Lưu ý sau phát hành**: tiến trình `E:\Spotube\Sora.exe` cũ đang chạy trong RAM (PID `34904`) cần cập nhật/khởi động lại 1 lần để nạp `v1.8.1` (`sora_cloud.py` mới).
+
 ### Đồng bộ trang Home YouTube Music cá nhân hóa 2 chiều PC ↔ Mobile (`homePicks` / `homeFeatured`) (`2026-12-14 19:01 (+07:00)`)
 
 - **Nguyên nhân gốc đã xác định**:
