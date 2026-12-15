@@ -4389,6 +4389,12 @@ html[data-tone="light"] .chip-btn.danger-subtle { color: #dc2626; }
   padding-top: 12px;
   border-top: 1px solid var(--border-hairline);
 }
+.jam-steppers-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 .jam-offset-stepper {
   display: inline-flex;
   align-items: center;
@@ -4809,6 +4815,255 @@ html[data-tone="light"] .taste-genre-pill.active {
   color: #ffffff;
   background: #0f172a;
   border-color: #0f172a;
+}
+
+/* Sora Jam — Voice Channel Strip & Discord-style Text Chat */
+.jam-voice-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px 14px;
+}
+.jam-voice-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.jam-voice-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  font-weight: 700;
+}
+.jam-voice-live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+.jam-voice-live-dot.on {
+  background: var(--accent-ready);
+  box-shadow: 0 0 8px rgba(34, 197, 94, 0.75);
+}
+.jam-voice-peers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.jam-voice-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px 4px 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1.5px solid var(--border-hairline);
+  font-size: 11.8px;
+  font-weight: 600;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+.jam-voice-chip.speaking {
+  border-color: #22c55e;
+  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.25);
+}
+.jam-voice-chip-av {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 10px;
+  font-weight: 800;
+  color: #ffffff;
+  background: color-mix(in srgb, var(--rc, #94A3B8) 55%, #111827);
+}
+.jam-voice-flag {
+  font-size: 11px;
+  opacity: 0.78;
+}
+.jam-voice-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.jam-vbtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-hairline);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 11.8px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.jam-vbtn:hover { background: rgba(255, 255, 255, 0.12); }
+.jam-vbtn.off {
+  color: #fda4af;
+  background: rgba(244, 63, 94, 0.14);
+  border-color: rgba(244, 63, 94, 0.35);
+}
+.jam-vbtn.on {
+  color: #86efac;
+  background: rgba(34, 197, 94, 0.14);
+  border-color: rgba(34, 197, 94, 0.35);
+}
+.jam-voice-vol-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.jam-voice-vol-row input[type="range"] {
+  flex: 1;
+  accent-color: #22c55e;
+  height: 4px;
+}
+.jam-voice-err {
+  font-size: 11.5px;
+  color: #fda4af;
+  background: rgba(244, 63, 94, 0.1);
+  border: 1px solid rgba(244, 63, 94, 0.28);
+  border-radius: 9px;
+  padding: 6px 9px;
+}
+
+.jam-side-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border-hairline);
+  margin-bottom: 10px;
+}
+.jam-side-tab {
+  position: relative;
+  height: 30px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: 12.2px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.jam-side-tab.active {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text-primary);
+}
+.jam-unread-badge {
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #22c55e;
+  color: #061109;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.jam-chat-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: 290px;
+  overflow-y: auto;
+  padding-right: 4px;
+  margin-bottom: 10px;
+}
+.jam-chat-msg {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid transparent;
+}
+.jam-chat-msg:hover {
+  background: rgba(255, 255, 255, 0.045);
+  border-color: var(--border-hairline);
+}
+.jam-chat-av {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 800;
+  color: #ffffff;
+  background: color-mix(in srgb, var(--rc, #94A3B8) 45%, #111827);
+  border: 1.5px solid var(--rc, #94A3B8);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.jam-chat-body { flex: 1; min-width: 0; }
+.jam-chat-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 11.5px;
+}
+.jam-chat-author { font-weight: 700; color: var(--rc, var(--text-primary)); }
+.jam-chat-time { font-family: var(--font-mono); font-size: 10px; color: var(--text-muted); margin-left: auto; }
+.jam-chat-text {
+  margin-top: 3px;
+  font-size: 12.6px;
+  line-height: 1.42;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.jam-chat-del {
+  opacity: 0;
+  width: 22px;
+  height: 22px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  transition: opacity 120ms ease, background 120ms ease;
+}
+.jam-chat-msg:hover .jam-chat-del { opacity: 1; }
+.jam-chat-del:hover { background: rgba(244, 63, 94, 0.16); color: #fda4af; }
+.jam-chat-form {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.jam-chat-input { flex: 1; height: 36px; font-size: 12.8px; }
+.jam-chat-send { height: 36px; padding: 0 13px; border-radius: 10px; font-size: 12.5px; flex-shrink: 0; }
+
+html[data-tone="light"] .jam-voice-chip,
+html[data-tone="light"] .jam-side-tabs {
+  background: rgba(15, 23, 42, 0.05);
+}
+html[data-tone="light"] .jam-side-tab.active {
+  background: #ffffff;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
 }
 
 @media (max-width: 1120px) {

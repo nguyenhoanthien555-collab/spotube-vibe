@@ -1057,6 +1057,33 @@ class JamReactBody(BaseModel):
     emoji: str
 
 
+class JamChatBody(BaseModel):
+    text: str
+
+
+class JamChatDeleteBody(BaseModel):
+    messageId: str
+
+
+class JamVoiceJoinBody(BaseModel):
+    sessionId: str = ""
+    muted: bool = False
+    deafened: bool = False
+
+
+class JamVoiceStateBody(BaseModel):
+    muted: bool | None = None
+    deafened: bool | None = None
+    speaking: bool | None = None
+
+
+class JamVoiceSignalBody(BaseModel):
+    toUid: str
+    sessionId: str
+    kind: str
+    sdp: str
+
+
 def _jam_error(exc: Exception) -> HTTPException:
     if isinstance(exc, PermissionError):
         return HTTPException(status_code=403, detail=str(exc))
@@ -1188,6 +1215,59 @@ def api_jam_member_kick(body: JamMemberKickBody) -> dict[str, Any]:
 def api_jam_react(body: JamReactBody) -> dict[str, Any]:
     try:
         return sora_jam.send_reaction(body.emoji)
+    except Exception as exc:
+        raise _jam_error(exc) from None
+
+
+@app.post("/api/jam/chat")
+def api_jam_chat_send(body: JamChatBody) -> dict[str, Any]:
+    try:
+        return sora_jam.send_chat(body.text)
+    except Exception as exc:
+        raise _jam_error(exc) from None
+
+
+@app.post("/api/jam/chat/delete")
+def api_jam_chat_delete(body: JamChatDeleteBody) -> dict[str, Any]:
+    try:
+        return sora_jam.delete_chat(body.messageId)
+    except Exception as exc:
+        raise _jam_error(exc) from None
+
+
+@app.post("/api/jam/voice/join")
+def api_jam_voice_join(body: JamVoiceJoinBody = Body(default_factory=JamVoiceJoinBody)) -> dict[str, Any]:
+    try:
+        return sora_jam.join_voice(body.sessionId, muted=body.muted, deafened=body.deafened)
+    except Exception as exc:
+        raise _jam_error(exc) from None
+
+
+@app.post("/api/jam/voice/state")
+def api_jam_voice_state(body: JamVoiceStateBody) -> dict[str, Any]:
+    try:
+        return sora_jam.update_voice_state(muted=body.muted, deafened=body.deafened, speaking=body.speaking)
+    except Exception as exc:
+        raise _jam_error(exc) from None
+
+
+@app.post("/api/jam/voice/leave")
+def api_jam_voice_leave() -> dict[str, Any]:
+    return sora_jam.leave_voice()
+
+
+@app.post("/api/jam/voice/signal")
+def api_jam_voice_signal(body: JamVoiceSignalBody) -> dict[str, Any]:
+    try:
+        return sora_jam.send_voice_signal(body.toUid, body.sessionId, body.kind, body.sdp)
+    except Exception as exc:
+        raise _jam_error(exc) from None
+
+
+@app.get("/api/jam/voice/poll")
+def api_jam_voice_poll() -> dict[str, Any]:
+    try:
+        return sora_jam.poll_voice()
     except Exception as exc:
         raise _jam_error(exc) from None
 

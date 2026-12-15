@@ -163,7 +163,7 @@ const appState = {
   animeFolderFilter: "all",
   animeSearchQuery: "",
   animeVisibleCount: 24,
-  appVersion: "1.9.0",
+  appVersion: "1.10.0",
   updateInfo: null,
   updatingNow: false,
   lastUpdateCheckAt: 0,
@@ -865,6 +865,7 @@ class DualDeckEngine {
       this.applyVolume();
       this.dsp.applyConfig(appState.audioDsp);
       onTrackChanged(track);
+      window.__jamOnLocalTrackChange?.(track, autoplay);
       if (autoplay) {
         try {
           await newDeck.play();
@@ -883,6 +884,7 @@ class DualDeckEngine {
     this.standby.pause();
     this.isLoading = autoplay;
     onTrackChanged(track);
+    window.__jamOnLocalTrackChange?.(track, autoplay);
     updateTransportUI();
 
     const deck = this.active;

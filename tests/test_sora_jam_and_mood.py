@@ -52,6 +52,7 @@ from backend.sora_jam import (
     is_valid_room_code,
     member_has_permission,
     normalize_room_code,
+    parse_iso_timestamp_ms,
     update_role_in_state,
     validate_role_color,
 )
@@ -115,6 +116,23 @@ class _FakeFirebaseWorld:
             tok = f"tok_{uid}_r{self.version}"
             self.tokens[tok] = uid
             return _FakeResp(200, {"id_token": tok, "refresh_token": ref, "expires_in": "3600"}, self._date_hdr())
+        if ":batchGet" in url:
+            uid = self._uid_from_auth(headers)
+            if not uid:
+                return _FakeResp(403, {"error": {"message": "PERMISSION_DENIED"}})
+            now_dt = datetime.now(timezone.utc)
+            read_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+            out = []
+            for doc_name in (json or {}).get("documents") or []:
+                rel = self._rel_path(str(doc_name))
+                if rel == "jam_meta/guest_counter":
+                    out.append({"found": {"name": doc_name, "fields": {"nextSeq": {"integerValue": str(self.next_seq)}}}, "readTime": read_iso})
+                elif rel in self.docs:
+                    d = self.docs[rel]
+                    out.append({"found": {"name": doc_name, "fields": d["fields"], "updateTime": d["updateTime"]}, "readTime": read_iso})
+                else:
+                    out.append({"missing": doc_name, "readTime": read_iso})
+            return _FakeResp(200, out, self._date_hdr())
         if ":commit" in url:
             uid = self._uid_from_auth(headers)
             if not uid:
@@ -131,7 +149,7 @@ class _FakeFirebaseWorld:
         rel = self._rel_path(url)
         if rel == "jam_meta/guest_counter":
             return _FakeResp(200, {"fields": {"nextSeq": {"integerValue": str(self.next_seq)}}}, self._date_hdr())
-        if rel.endswith("/members"):
+        if rel.endswith(("/members", "/messages", "/voice_peers", "/voice_signals")):
             prefix = rel + "/"
             docs = [
                 {"name": f".../{k}", "fields": v["fields"], "updateTime": v["updateTime"]}
@@ -228,24 +246,36 @@ class SoraJamAndMoodTests(unittest.TestCase):
         local_send = (server_sec - 2) * 1000
         local_recv = local_send + 200
         self.assertTrue(cs.update_from_server_date(local_send, local_recv, date_hdr))
+        self.assertFalse(cs.precise)
         self.assertEqual(cs.rtt_ms, 200)
         self.assertEqual(cs.offset_ms, 1900)
         self.assertEqual(cs.server_now_ms(local_recv), server_sec * 1000 + 100)
         self.assertFalse(cs.needs_refresh(local_recv + 60_000))
         self.assertTrue(cs.needs_refresh(local_recv + 5 * 60 * 1000 + 1))
 
+        # Microsecond readTime upgrades clock and prevents HTTP Date regression
+        iso_ms = parse_iso_timestamp_ms("2026-12-14T19:05:21.480000Z")
+        self.assertIsNotNone(iso_ms)
+        micro = ClockSync()
+        assert iso_ms is not None
+        self.assertTrue(micro.update_from_server_ms(10_000, 10_060, iso_ms, precise=True))
+        self.assertTrue(micro.precise)
+        saved_offset = micro.offset_ms
+        self.assertFalse(micro.update_from_server_date(10_000, 10_100, date_hdr))
+        self.assertEqual(micro.offset_ms, saved_offset)
+
         pb = {"isPlaying": True, "anchorPositionMs": 10_000, "anchorServerMs": 50_000, "playbackRate": 1.0}
         self.assertEqual(compute_target_ms(pb, local_now_ms=52_000, clock_offset_ms=500), 12_500)
         self.assertEqual(compute_target_ms({**pb, "isPlaying": False}, local_now_ms=99_000, clock_offset_ms=500), 10_000)
 
-        self.assertEqual(compute_drift_action(10_000, 9_750)["action"], "none")
-        self.assertEqual(compute_drift_action(10_000, 10_250)["rate"], 1.0)
-        nudge_fwd = compute_drift_action(10_000, 9_200)
-        self.assertEqual((nudge_fwd["action"], nudge_fwd["rate"]), ("nudge", 1.04))
-        nudge_bck = compute_drift_action(10_000, 10_800)
-        self.assertEqual((nudge_bck["action"], nudge_bck["rate"]), ("nudge", 0.96))
+        self.assertEqual(compute_drift_action(10_000, 9_965)["action"], "none")
+        self.assertEqual(compute_drift_action(10_000, 10_040)["rate"], 1.0)
+        nudge_fwd = compute_drift_action(10_000, 9_820)
+        self.assertEqual((nudge_fwd["action"], nudge_fwd["rate"]), ("nudge", 1.06))
+        nudge_bck = compute_drift_action(10_000, 10_054)
+        self.assertEqual((nudge_bck["action"], nudge_bck["rate"]), ("nudge", 0.97))
         seek_res = compute_drift_action(20_000, 15_000)
-        self.assertEqual((seek_res["action"], seek_res["seekMs"]), ("seek", 20_180))
+        self.assertEqual((seek_res["action"], seek_res["seekMs"]), ("seek", 20_100))
 
     def test_role_crud_limits_permissions_and_reactions(self) -> None:
         st = default_jam_state(1000)
@@ -606,6 +636,93 @@ class SoraJamAndMoodTests(unittest.TestCase):
                 my_uid = jn_resp.json()["me"]["uid"]
                 self.assertEqual(client.post("/api/jam/members/kick", json={"uid": my_uid}).status_code, 400)
                 self.assertEqual(client.post("/api/jam/members/role", json={"uid": my_uid, "roleId": "member"}).status_code, 400)
+
+                chat_post = client.post("/api/jam/chat", json={"text": "Xin chào API chat!"})
+                self.assertEqual(chat_post.status_code, 200)
+                self.assertEqual(len(chat_post.json()["messages"]), 1)
+                msg_id = chat_post.json()["message"]["id"]
+                self.assertEqual(client.get("/api/jam/state").json()["messages"][0]["text"], "Xin chào API chat!")
+
+                vj = client.post("/api/jam/voice/join", json={"sessionId": "vs_api_1", "muted": False, "deafened": False})
+                self.assertEqual(vj.status_code, 200)
+                self.assertEqual(len(vj.json()["voicePeers"]), 1)
+
+                vs = client.post("/api/jam/voice/state", json={"muted": True, "deafened": False, "speaking": False})
+                self.assertEqual(vs.status_code, 200)
+                self.assertTrue(vs.json()["muted"])
+
+                vp = client.get("/api/jam/voice/poll")
+                self.assertEqual(vp.status_code, 200)
+                self.assertTrue(vp.json()["voicePeers"][0]["muted"])
+
+                vl = client.post("/api/jam/voice/leave")
+                self.assertEqual(vl.status_code, 200)
+                self.assertFalse(vl.json()["inVoice"])
+                self.assertEqual(len(client.get("/api/jam/state").json()["voicePeers"]), 0)
+
+                cd = client.post("/api/jam/chat/delete", json={"messageId": msg_id})
+                self.assertEqual(cd.status_code, 200)
+                self.assertEqual(len(cd.json()["messages"]), 0)
+
+    def test_sora_jam_chat_and_voice_signaling_lifecycle(self) -> None:
+        with tempfile.TemporaryDirectory() as td1, tempfile.TemporaryDirectory() as td2:
+            world = _FakeFirebaseWorld()
+            host = SoraJamService(Path(td1), sora_cloud=None)
+            guest = SoraJamService(Path(td2), sora_cloud=None)
+            host._http = world  # type: ignore[assignment]
+            guest._http = world  # type: ignore[assignment]
+
+            created = host.create_room(
+                "Voice & Chat Test",
+                display_name="HostA",
+                initial_track=_sample_track("vc111111111", "Song V", "Art V"),
+            )
+            code = created["room"]["roomCode"]
+            joined = guest.join_room(code, display_name="GuestB")
+
+            host_uid = created["me"]["uid"]
+            guest_uid = joined["me"]["uid"]
+            self.assertNotEqual(host_uid, guest_uid)
+
+            # Real-time Chat: host sends, guest sees, guest replies, host deletes own msg
+            m1 = host.send_chat("Hello Mobile!")["message"]
+            with guest._lock:
+                guest._cached_messages_at_ms = 0
+            g_msgs = guest.get_state()["messages"]
+            self.assertEqual(len(g_msgs), 1)
+            self.assertEqual(g_msgs[0]["text"], "Hello Mobile!")
+
+            time.sleep(0.005)
+            m2 = guest.send_chat("Chào Host!")["message"]
+            with host._lock:
+                host._cached_messages_at_ms = 0
+            h_msgs = host.get_state()["messages"]
+            self.assertEqual([m["text"] for m in h_msgs], ["Hello Mobile!", "Chào Host!"])
+
+            host.delete_chat(m1["id"])
+            with guest._lock:
+                guest._cached_messages_at_ms = 0
+            self.assertEqual([m["id"] for m in guest.get_state()["messages"]], [m2["id"]])
+
+            # Real-time WebRTC Signaling: both join voice, exchange offer & answer, cleanup on leave
+            host.join_voice("vs_host_1", muted=False, deafened=False)
+            guest.join_voice("vs_guest_1", muted=True, deafened=False)
+            self.assertEqual(len(host.poll_voice()["voicePeers"]), 2)
+
+            host.send_voice_signal(guest_uid, "vs_host_1", "offer", "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\n")
+            guest_inc = [s for s in guest.poll_voice()["signals"] if s["toUid"] == guest_uid]
+            self.assertEqual(len(guest_inc), 1)
+            self.assertEqual(guest_inc[0]["kind"], "offer")
+
+            guest.send_voice_signal(host_uid, "vs_host_1", "answer", "v=0\r\no=- 2 2 IN IP4 127.0.0.1\r\n")
+            host_inc = [s for s in host.poll_voice()["signals"] if s["toUid"] == host_uid]
+            self.assertEqual(len(host_inc), 1)
+            self.assertEqual(host_inc[0]["kind"], "answer")
+
+            guest.leave_voice()
+            after_leave = host.poll_voice()
+            self.assertEqual([p["uid"] for p in after_leave["voicePeers"]], [host_uid])
+            host.leave_voice()
 
 
 if __name__ == "__main__":

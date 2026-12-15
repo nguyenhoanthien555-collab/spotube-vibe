@@ -758,7 +758,7 @@ def main() -> None:
 
         window = webview.create_window(
             title="Sora",
-            url=f"http://127.0.0.1:{port}/?v=21",
+            url=f"http://127.0.0.1:{port}/?v=22",
             width=width,
             height=height,
             min_size=(960, 620),
@@ -795,9 +795,51 @@ def main() -> None:
             bridge._force_quit = True
             return True
 
+        def _enable_local_mic_permission():
+            if sys.platform != "win32":
+                return
+            try:
+                import webview.platforms.winforms as wf
+                from Microsoft.Web.WebView2.Core import (
+                    CoreWebView2PermissionKind,
+                    CoreWebView2PermissionState,
+                )
+
+                form = wf.BrowserView.instances.get(window.uid)
+                if form is None:
+                    return
+
+                def _wire():
+                    try:
+                        browser = getattr(form, "browser", None)
+                        wv = getattr(browser, "webview", None) if browser else None
+                        core = getattr(wv, "CoreWebView2", None) if wv else None
+                        if core is None:
+                            return
+
+                        def _on_perm(_sender, args):
+                            try:
+                                uri = str(getattr(args, "Uri", "") or "")
+                                kind = getattr(args, "PermissionKind", None)
+                                if kind == CoreWebView2PermissionKind.Microphone and uri.startswith(
+                                    ("http://127.0.0.1", "http://localhost")
+                                ):
+                                    args.State = CoreWebView2PermissionState.Allow
+                            except Exception:
+                                pass
+
+                        core.PermissionRequested += _on_perm
+                        _log("BOOT: WebView2 Microphone PermissionRequested hook active")
+                    except Exception as exc:
+                        _log(f"BOOT: mic hook warn: {exc}")
+
+                form.BeginInvoke(wf.Func[wf.Type](lambda: (_wire(), wf.Type)[1]))
+            except Exception as exc:
+                _log(f"BOOT: mic permission init skipped: {exc}")
+
         window.events.closing += _on_window_closing
-        window.events.shown += lambda: _log("BOOT: window SHOWN on screen")
-        window.events.loaded += lambda: _log("BOOT: UI loaded")
+        window.events.shown += lambda: (_log("BOOT: window SHOWN on screen"), _enable_local_mic_permission())
+        window.events.loaded += lambda: (_log("BOOT: UI loaded"), _enable_local_mic_permission())
 
         tray.start()
         threading.Thread(target=style_windows_native_chrome, args=("Sora", ico_path), daemon=True).start()
