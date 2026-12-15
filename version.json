@@ -1,7 +1,7 @@
 {
-  "version": "1.9.0",
+  "version": "1.10.0",
   "repo": "nguyenhoanthien555-collab/spotube-vibe",
   "releaseRepo": "nguyenhoanthien555-collab/Spotube_released",
   "branch": "main",
-  "changelog": "Ra mắt Sora Jam (phòng nghe nhạc chung PC ↔ Mobile đồng bộ < 300ms không cần đăng nhập, tự cấp User-00000, Role tùy chỉnh màu & quyền kiểu Discord, hàng đợi chung & reaction bay nổi), Sora Mood Flow 6 tâm trạng 1 chạm (Ngủ sâu tự hẹn giờ 30p) + Gu nhạc cá nhân đồng bộ 2 chiều, đồng bộ bảng màu Obsidian/Velvet mới, icon Sora Jam riêng và thông báo Micro-Pill gọn trên đỉnh màn hình."
+  "changelog": "Nâng cấp Sora Jam PC ↔ Mobile: đồng bộ siêu chính xác < 40ms (microsecond Firestore :batchGet, PLL 250ms giữ nguyên cao độ, bù write-lag & nút Trễ loa ±25ms từng máy), Chat chữ phòng kiểu Discord (màu/nhãn role, xóa tin nhắn, badge chưa đọc) và Voice Chat WebRTC Opus trực tiếp (STUN + lọc ồn/vọng phần cứng, vòng xanh khi nói, Mic/Loa, slider âm lượng 0–150%, tự giảm nhỏ nhạc nền 45%)."
 }

@@ -692,6 +692,7 @@ class SoraJamAndMoodTests(unittest.TestCase):
             self.assertEqual(len(g_msgs), 1)
             self.assertEqual(g_msgs[0]["text"], "Hello Mobile!")
 
+            time.sleep(0.005)
             m2 = guest.send_chat("Chào Host!")["message"]
             with host._lock:
                 host._cached_messages_at_ms = 0

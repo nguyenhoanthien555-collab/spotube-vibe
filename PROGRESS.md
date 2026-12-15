@@ -1,5 +1,23 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Phát hành chính thức **Sora PC v1.10.0** & **Sora Mobile v0.7.0 (`versionCode = 9`)** (`2026-12-15 07:41 (+07:00)`)
+
+- **Sora PC `v1.10.0`**:
+  - Đồng bộ mã nguồn sạch sang `E:\Spotube` (không đụng `data/` cá nhân hay `.venv/`), nâng `version.json` & `frontend/app.js` lên `"1.10.0"`, cache-bust `?v=22` (`frontend/index.html`, `main.py`).
+  - Kiểm thử trên `E:\Spotube`: `tests/test_sora_jam_and_mood.py` **10/10 OK** (`0.935s`), `backend.lyrics_service` cả Rust `.fast` và Python fallback (`FAST_ANYTHING_DISABLE=1`) đều pass, smoke check `PYTHONNOUSERSITE=1` import OK.
+  - Xuất [Sora_Setup.exe](file:///E:/Spotube_released/Sora_Setup.exe): `26,031,616` bytes (`24.83 MB`), SHA-256 `5b18bb4483b9d512faef996e8665b8dd6fb075cf5367586bfc62196d685ee337`, kèm [version.json](file:///E:/Spotube_released/version.json) & `README.md`.
+- **Sora Mobile `v0.7.0` (`versionCode = 9`)**:
+  - Cập nhật `mobile/app/Cargo.toml` (`version = "0.7.0"`), `mobile/app/Cargo.lock`, và `mobile/app/android/AndroidManifest.xml` (`android:versionCode="9"`, `android:versionName="0.7.0"`).
+  - Build ARM64 release (`aarch64-linux-android --release`, `NDK 30.0.16248370`, Skia cache `E:\sora_skia_cache\0.157.0`), **0 Rust warnings/errors**.
+  - Xuất [Sora-Android-ARM64.apk](file:///E:/Spotube_released/Sora-Android-ARM64.apk): `15,708,804` bytes, SHA-256 `882ce049d2bb36b1254fd1ac4a5a74eb16a60e9186ceb996d75ca107cd359759`.
+  - `apksigner verify --print-certs`: SHA-1 `1aad3c31ea6fc6a924fa8992ce69f88fca1a3610` (khớp chứng chỉ `v0.6.0`, cài đè giữ nguyên đăng nhập Google & khách `User-0000X`).
+  - `aapt2 dump badging`: `package='app.soravibe.mobile'`, `versionCode='9'`, `versionName='0.7.0'`, `minSdkVersion:'26'`, `targetSdkVersion:'35'`, `arm64-v8a`, quyền `RECORD_AUDIO` & `FOREGROUND_SERVICE_MICROPHONE`.
+  - Cập nhật [mobile_version.json](file:///E:/Spotube_released/mobile_version.json) (UTF-8 không BOM).
+- **Tính năng mới phát hành trong bản này**:
+  - **Đồng bộ Sora Jam `< 40ms` (PC ↔ Mobile)**: Firestore `:batchGet` microsecond clock sync (`jitter 3ms`), bù anchor write-lag, PLL `250ms` giữ cao độ (`0.94x–1.06x`), `MediaPlayer.SEEK_CLOSEST` trên Android, pre-warm stream + lyrics & nút **`Trễ loa ±25ms`** riêng từng thiết bị.
+  - **Chat chữ phòng thời gian thực**: tab `Chat` (badge đếm tin chưa đọc, giữ nguyên cuộn/focus) với tên/nhãn/màu Role kiểu Discord, nền tảng `pc`/`mobile`, giờ gửi `HH:MM`, tác giả hoặc Chủ phòng có quyền xóa.
+  - **Voice Chat WebRTC Opus xuyên nền tảng (PC ↔ Mobile)**: lưới P2P STUN + Complete-ICE (`≤ 1.5s`), lọc ồn/vọng phần cứng, WebAudio VAD `120ms` làm sáng vòng xanh khi nói, nút `Mic` / `Loa` / `Giảm nhạc` (tự hạ nhạc nền về `45%`) và slider âm lượng `0–150%`.
+
 ### Chat Chữ Phòng & Voice Chat WebRTC Xuyên Nền Tảng PC ↔ Mobile trong Sora Jam (`2026-12-15 07:24 (+07:00)`)
 
 - **Phiên bản (GIỮ NGUYÊN theo `AGENTS.md` / `RELEASE_RULES.md`, chưa nâng version / chưa push `E:\Spotube_released`)**: Sora PC `v1.9.0`, Sora Mobile `v0.6.0` (`versionCode = 8`). Mọi thay đổi được đẩy lên nhánh dev `nguyenhoanthien555-collab/Spotube` chờ anh kiểm tra & duyệt phát hành (`PC v1.10.0` / `Mobile v0.7.0`).
