@@ -7,6 +7,7 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -56,6 +57,7 @@ public final class SoraPlaybackService extends Service {
     private static volatile long currentDurationMs = 0L;
     private static volatile long currentPositionMs = 0L;
     private static volatile boolean currentPlaying;
+    private static volatile boolean voiceActive;
     private static volatile String cachedCoverPath = "";
     private static volatile Bitmap cachedCoverBitmap;
     private static final ExecutorService ART_LOADER = Executors.newSingleThreadExecutor();
@@ -86,6 +88,23 @@ public final class SoraPlaybackService extends Service {
 
     public static void updateMetadata(Context ctx, String title, String artist) {
         updateMetadataRich(ctx, title, artist, currentCoverPath, currentDurationMs, currentPositionMs);
+    }
+
+    public static void setVoiceActive(Context ctx, boolean active) {
+        voiceActive = active;
+        if (ctx == null) {
+            return;
+        }
+        SoraPlaybackService svc = instance;
+        if (svc != null && (svc.foregroundActive || active || currentPlaying)) {
+            svc.mainHandler.post(() -> {
+                if (active || currentPlaying) {
+                    svc.startForegroundCompat(svc.buildNotification());
+                } else {
+                    svc.stopForegroundCompat();
+                }
+            });
+        }
     }
 
     public static void updateMetadataRich(
@@ -518,7 +537,15 @@ public final class SoraPlaybackService extends Service {
 
     private void startForegroundCompat(Notification notification) {
         try {
-            if (Build.VERSION.SDK_INT >= 29) {
+            if (Build.VERSION.SDK_INT >= 30) {
+                int fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
+                if (voiceActive
+                        && checkSelfPermission("android.permission.RECORD_AUDIO")
+                                == PackageManager.PERMISSION_GRANTED) {
+                    fgsType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+                }
+                startForeground(NOTIF_ID, notification, fgsType);
+            } else if (Build.VERSION.SDK_INT >= 29) {
                 startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
             } else {
                 startForeground(NOTIF_ID, notification);

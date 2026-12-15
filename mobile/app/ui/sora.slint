@@ -1,10 +1,19 @@
 import { Theme, AnimeThemeItem } from "theme.slint";
 import { Chip, IconButton, VisualizerBars } from "controls.slint";
 import { AccountPage } from "account.slint";
-import { FloatingReactionItem, FloatingReactionsOverlay, JamMemberRow, JamPage, JamQueueRow, JamRoleRow } from "jam.slint";
+import {
+    FloatingReactionItem,
+    FloatingReactionsOverlay,
+    JamChatRow,
+    JamMemberRow,
+    JamPage,
+    JamQueueRow,
+    JamRoleRow,
+    JamVoicePeerRow,
+} from "jam.slint";
 import { SettingsPage } from "settings.slint";
 import { ListeningDay, ListeningPage, ListeningRow } from "stats.slint";
-export { FloatingReactionItem, JamMemberRow, JamQueueRow, JamRoleRow }
+export { FloatingReactionItem, JamChatRow, JamMemberRow, JamQueueRow, JamRoleRow, JamVoicePeerRow }
 export { ListeningDay, ListeningRow }
 export { Theme, AnimeThemeItem } from "theme.slint";
 import { LineEdit, ListView, Palette, ScrollView, Slider } from "std-widgets.slint";
@@ -655,6 +664,15 @@ export component SoraWindow inherits Window {
     in property <[JamMemberRow]> jam-members;
     in property <[JamRoleRow]> jam-roles;
     in property <[FloatingReactionItem]> jam-floating-reactions;
+    in property <[JamChatRow]> jam-messages;
+    in property <int> jam-chat-unread;
+    in property <[JamVoicePeerRow]> jam-voice-peers;
+    in property <bool> jam-in-voice;
+    in property <bool> jam-voice-connecting;
+    in property <bool> jam-voice-muted;
+    in property <bool> jam-voice-deafened;
+    in property <bool> jam-voice-auto-duck: true;
+    in property <string> jam-voice-status;
 
     // Mood Flow & Taste Picker bindings
     in property <string> mood-loading-id;
@@ -770,6 +788,15 @@ export component SoraWindow inherits Window {
     callback jam-kick-member(string);
     callback jam-save-role(string, string, string, bool, bool, bool, bool);
     callback jam-delete-role(string);
+    callback jam-send-chat(string);
+    callback jam-delete-chat(string);
+    callback jam-clear-chat-unread();
+    callback jam-join-voice();
+    callback jam-leave-voice();
+    callback jam-toggle-voice-mute();
+    callback jam-toggle-voice-deafen();
+    callback jam-toggle-voice-auto-duck();
+    callback jam-chat-tab-selected(bool);
 
     // Mood Flow & Taste Picker callbacks
     callback start-mood-flow(string);
@@ -1273,6 +1300,15 @@ export component SoraWindow inherits Window {
             jam-members: root.jam-members;
             jam-roles: root.jam-roles;
             floating-reactions: root.jam-floating-reactions;
+            jam-messages: root.jam-messages;
+            jam-chat-unread: root.jam-chat-unread;
+            jam-voice-peers: root.jam-voice-peers;
+            jam-in-voice: root.jam-in-voice;
+            jam-voice-connecting: root.jam-voice-connecting;
+            jam-voice-muted: root.jam-voice-muted;
+            jam-voice-deafened: root.jam-voice-deafened;
+            jam-voice-auto-duck: root.jam-voice-auto-duck;
+            jam-voice-status: root.jam-voice-status;
 
             create-room(name, nick) => { root.jam-create-room(name, nick); }
             join-room(code, nick) => { root.jam-join-room(code, nick); }
@@ -1288,6 +1324,15 @@ export component SoraWindow inherits Window {
             kick-member(uid) => { root.jam-kick-member(uid); }
             save-role(rid, name, color, p1, p2, p3, p4) => { root.jam-save-role(rid, name, color, p1, p2, p3, p4); }
             delete-role(rid) => { root.jam-delete-role(rid); }
+            send-chat(txt) => { root.jam-send-chat(txt); }
+            delete-chat(mid) => { root.jam-delete-chat(mid); }
+            clear-chat-unread => { root.jam-clear-chat-unread(); }
+            join-voice => { root.jam-join-voice(); }
+            leave-voice => { root.jam-leave-voice(); }
+            toggle-voice-mute => { root.jam-toggle-voice-mute(); }
+            toggle-voice-deafen => { root.jam-toggle-voice-deafen(); }
+            toggle-voice-auto-duck => { root.jam-toggle-voice-auto-duck(); }
+            chat-tab-selected(active) => { root.jam-chat-tab-selected(active); }
         }
 
         // Home Screen (page == 0) — Velvet Editorial Axis-Locked Viewport (zero nested Flickable)

@@ -13,6 +13,7 @@ mod sora_cloud;
 mod stats;
 mod stream_proxy;
 mod stream_resolver;
+mod voice;
 mod youtube;
 mod ytm_auth;
 
@@ -222,6 +223,20 @@ struct State {
     jam_audio_offset_ms: i32,
     jam_reactions_model: Rc<VecModel<FloatingReactionItem>>,
     jam_active_reactions: Vec<ActiveFloatingReaction>,
+    jam_messages: Vec<jam::JamChatMessage>,
+    jam_voice_peers: Vec<jam::JamVoicePeer>,
+    jam_seen_chat_ids: HashSet<String>,
+    jam_chat_unread: i32,
+    jam_chat_tab_hidden: bool,
+    jam_in_voice: bool,
+    jam_voice_connecting: bool,
+    jam_voice_muted: bool,
+    jam_voice_deafened: bool,
+    jam_voice_duck_off: bool,
+    jam_voice_ducked: bool,
+    jam_voice_speaking: bool,
+    jam_voice_session_id: String,
+    jam_voice_status: String,
     // Mood Flow & Taste Picker draft state
     mood_loading_id: String,
     taste_draft_genres: [bool; 9],
@@ -273,6 +288,33 @@ enum JamCmd {
         is_playing: bool,
         position_ms: u64,
         captured_local_ms: i64,
+    },
+    SendChat {
+        text: String,
+        role_name: String,
+        role_color: String,
+    },
+    DeleteChat(String),
+    JoinVoice {
+        session_id: String,
+        muted: bool,
+        deafened: bool,
+        role_name: String,
+        role_color: String,
+    },
+    LeaveVoice,
+    UpdateVoiceState {
+        muted: bool,
+        deafened: bool,
+        speaking: bool,
+        role_name: String,
+        role_color: String,
+    },
+    SendVoiceSignal {
+        to_uid: String,
+        session_id: String,
+        kind: String,
+        sdp: String,
     },
 }
 
@@ -573,6 +615,13 @@ enum Event {
     JamLeft,
     JamNextLyricsReady(String, Lyrics),
     JamSoraRefreshed(sora_cloud::SoraAccountSession),
+    JamChatUpdated(Vec<jam::JamChatMessage>),
+    JamVoiceUpdated {
+        peers: Vec<jam::JamVoicePeer>,
+        signals: Vec<jam::JamVoiceSignal>,
+    },
+    JamVoiceJoined(String),
+    JamVoiceLeft,
     MoodFlowReady {
         mood_id: String,
         mood_label: String,
@@ -1112,6 +1161,7 @@ fn render_jam_ui(ui: &SoraWindow, state: &State) {
         ui.set_jam_queue(ModelRc::new(VecModel::default()));
         ui.set_jam_members(ModelRc::new(VecModel::default()));
         ui.set_jam_roles(ModelRc::new(VecModel::default()));
+        render_jam_chat_and_voice_ui(ui, state);
         return;
     };
 
@@ -1216,6 +1266,211 @@ fn render_jam_ui(ui: &SoraWindow, state: &State) {
         })
         .collect();
     ui.set_jam_roles(ModelRc::new(VecModel::from(r_rows)));
+    render_jam_chat_and_voice_ui(ui, state);
+}
+
+fn current_jam_role_info(state: &State) -> (String, String) {
+    let Some(room) = &state.jam_room else {
+        return ("Thành viên".to_owned(), "#94A3B8".to_owned());
+    };
+    if room.host_uid == state.jam_self_uid {
+        if let Some(host_role) = room.state.roles.iter().find(|r| r.id == "host") {
+            return (host_role.name.clone(), host_role.color.clone());
+        }
+        return ("Chủ phòng".to_owned(), "#F59E0B".to_owned());
+    }
+    if let Some(me) = room.members.iter().find(|m| m.uid == state.jam_self_uid) {
+        let role = room.state.role_for_member(me);
+        return (role.name, role.color);
+    }
+    ("Thành viên".to_owned(), "#94A3B8".to_owned())
+}
+
+fn render_jam_chat_and_voice_ui(ui: &SoraWindow, state: &State) {
+    let is_host = state
+        .jam_room
+        .as_ref()
+        .is_some_and(|r| r.host_uid == state.jam_self_uid);
+    let chat_rows: Vec<JamChatRow> = state
+        .jam_messages
+        .iter()
+        .map(|m| {
+            let is_self = !state.jam_self_uid.is_empty() && m.uid == state.jam_self_uid;
+            let initial: String = m
+                .display_name
+                .chars()
+                .find(|c| !c.is_whitespace())
+                .map(|c| c.to_uppercase().to_string())
+                .unwrap_or_else(|| "K".into());
+            JamChatRow {
+                id: m.id.as_str().into(),
+                uid: m.uid.as_str().into(),
+                initial: initial.into(),
+                display_name: m.display_name.as_str().into(),
+                role_name: m.role_name.as_str().into(),
+                role_color: parse_hex_color(&m.role_color),
+                platform: m.platform.as_str().into(),
+                text: m.text.as_str().into(),
+                time_label: jam::format_chat_hhmm(m.sent_at_ms).into(),
+                is_self,
+                can_delete: is_self || is_host,
+            }
+        })
+        .collect();
+    ui.set_jam_messages(ModelRc::new(VecModel::from(chat_rows)));
+    ui.set_jam_chat_unread(state.jam_chat_unread.max(0));
+
+    let voice_rows: Vec<JamVoicePeerRow> = state
+        .jam_voice_peers
+        .iter()
+        .map(|p| {
+            let is_self = !state.jam_self_uid.is_empty() && p.uid == state.jam_self_uid;
+            let initial: String = p
+                .display_name
+                .chars()
+                .find(|c| !c.is_whitespace())
+                .map(|c| c.to_uppercase().to_string())
+                .unwrap_or_else(|| "K".into());
+            JamVoicePeerRow {
+                uid: p.uid.as_str().into(),
+                initial: initial.into(),
+                display_name: p.display_name.as_str().into(),
+                role_color: parse_hex_color(&p.role_color),
+                platform: p.platform.as_str().into(),
+                muted: if is_self { state.jam_voice_muted } else { p.muted },
+                deafened: if is_self { state.jam_voice_deafened } else { p.deafened },
+                speaking: if is_self {
+                    state.jam_voice_speaking && !state.jam_voice_muted
+                } else {
+                    p.speaking && !p.muted
+                },
+                is_self,
+            }
+        })
+        .collect();
+    ui.set_jam_voice_peers(ModelRc::new(VecModel::from(voice_rows)));
+    ui.set_jam_in_voice(state.jam_in_voice);
+    ui.set_jam_voice_connecting(state.jam_voice_connecting);
+    ui.set_jam_voice_muted(state.jam_voice_muted);
+    ui.set_jam_voice_deafened(state.jam_voice_deafened);
+    ui.set_jam_voice_auto_duck(!state.jam_voice_duck_off);
+    ui.set_jam_voice_status(state.jam_voice_status.as_str().into());
+}
+
+fn apply_jam_voice_ducking(state: &State, controls: &mpsc::Sender<Command>) {
+    let base = (f32::from(state.settings.volume) / 100.0).clamp(0.0, 1.0);
+    let target = if state.jam_in_voice && !state.jam_voice_duck_off && state.jam_voice_ducked {
+        (base * 0.45).clamp(0.0, 1.0)
+    } else {
+        base
+    };
+    let _ = controls.send(Command::SetVolume(target));
+}
+
+fn reset_jam_voice_local(
+    ui: &SoraWindow,
+    state: &mut State,
+    controls: &mpsc::Sender<Command>,
+) {
+    state.jam_in_voice = false;
+    state.jam_voice_connecting = false;
+    state.jam_voice_speaking = false;
+    state.jam_voice_ducked = false;
+    state.jam_voice_session_id.clear();
+    state.jam_voice_status.clear();
+    apply_jam_voice_ducking(state, controls);
+    render_jam_chat_and_voice_ui(ui, state);
+}
+
+fn drain_voice_engine(
+    ui: &SoraWindow,
+    state: &mut State,
+    controls: &mpsc::Sender<Command>,
+) {
+    let signals = voice::take_outbound_signals();
+    if !signals.is_empty()
+        && (state.jam_in_voice || state.jam_voice_connecting)
+        && state.jam_room.is_some()
+        && let Some(tx) = &state.jam_tx
+    {
+        for sig in signals {
+            let _ = tx.send(JamCmd::SendVoiceSignal {
+                to_uid: sig.to_uid,
+                session_id: sig.session_id,
+                kind: sig.kind,
+                sdp: sig.sdp,
+            });
+        }
+    }
+
+    let events = voice::take_engine_events();
+    if events.is_empty() {
+        return;
+    }
+    let mut dirty = false;
+    for ev in events {
+        if ev.status == "permission_requested" {
+            state.jam_in_voice = false;
+            state.jam_voice_connecting = false;
+            state.jam_voice_speaking = false;
+            state.jam_voice_ducked = false;
+            state.jam_voice_status = "Cần cấp quyền Micro để nói chuyện".into();
+            apply_jam_voice_ducking(state, controls);
+            ui.set_status("Hãy cấp quyền Micro rồi bấm Vào thoại".into());
+            if let Some(tx) = &state.jam_tx {
+                let _ = tx.send(JamCmd::LeaveVoice);
+            }
+            dirty = true;
+            continue;
+        }
+        if ev.status == "denied" {
+            state.jam_in_voice = false;
+            state.jam_voice_connecting = false;
+            state.jam_voice_speaking = false;
+            state.jam_voice_ducked = false;
+            state.jam_voice_status = "Chưa có quyền Micro".into();
+            apply_jam_voice_ducking(state, controls);
+            if let Some(tx) = &state.jam_tx {
+                let _ = tx.send(JamCmd::LeaveVoice);
+            }
+            dirty = true;
+            continue;
+        }
+        if ev.active {
+            if !state.jam_in_voice || state.jam_voice_connecting {
+                state.jam_in_voice = true;
+                state.jam_voice_connecting = false;
+                state.jam_voice_status = if ev.status == "listen_only" {
+                    "Chế độ chỉ nghe (thiết bị chưa có mic)".into()
+                } else {
+                    String::new()
+                };
+                dirty = true;
+            }
+            if state.jam_voice_speaking != ev.speaking {
+                state.jam_voice_speaking = ev.speaking;
+                if let Some(tx) = &state.jam_tx {
+                    let (role_name, role_color) = current_jam_role_info(state);
+                    let _ = tx.send(JamCmd::UpdateVoiceState {
+                        muted: state.jam_voice_muted,
+                        deafened: state.jam_voice_deafened,
+                        speaking: state.jam_voice_speaking,
+                        role_name,
+                        role_color,
+                    });
+                }
+                dirty = true;
+            }
+            let should_duck = ev.remote_speaking && !state.jam_voice_deafened && !state.jam_voice_duck_off;
+            if state.jam_voice_ducked != should_duck {
+                state.jam_voice_ducked = should_duck;
+                apply_jam_voice_ducking(state, controls);
+            }
+        }
+    }
+    if dirty {
+        render_jam_chat_and_voice_ui(ui, state);
+    }
 }
 
 fn push_floating_reactions(
@@ -1352,6 +1607,18 @@ fn spawn_jam_worker(data_dir: PathBuf, events: mpsc::Sender<Event>) -> mpsc::Sen
             let mut first_room_snapshot = true;
             let mut cached_members: Vec<jam::JamMember> = Vec::new();
             let mut cached_members_at: Option<Instant> = None;
+            let mut worker_in_voice = false;
+            let mut worker_voice_sid = String::new();
+            let mut worker_voice_joined_ms: i64 = 0;
+            let mut worker_voice_muted = false;
+            let mut worker_voice_deafened = false;
+            let mut worker_voice_speaking = false;
+            let mut worker_voice_role_name = "Thành viên".to_owned();
+            let mut worker_voice_role_color = "#94A3B8".to_owned();
+            let mut last_room_poll_at: Option<Instant> = None;
+            let mut last_chat_poll_at: Option<Instant> = None;
+            let mut last_voice_poll_at: Option<Instant> = None;
+            let mut last_voice_hb_at = Instant::now();
 
             let emit_room = |room: &jam::JamRoom,
                              ident: &jam_client::JamIdentity,
@@ -1390,21 +1657,38 @@ fn spawn_jam_worker(data_dir: PathBuf, events: mpsc::Sender<Event>) -> mpsc::Sen
                                seen: &mut HashSet<String>,
                                first_snap: &mut bool,
                                cached_m: &mut Vec<jam::JamMember>,
-                               cached_m_at: &mut Option<Instant>| {
+                               cached_m_at: &mut Option<Instant>,
+                               in_voice: &mut bool,
+                               voice_sid: &mut String,
+                               voice_joined_ms: &mut i64,
+                               room_poll: &mut Option<Instant>,
+                               chat_poll: &mut Option<Instant>,
+                               voice_poll: &mut Option<Instant>| {
                 *room_code = None;
                 *is_playing = false;
                 seen.clear();
                 *first_snap = true;
                 cached_m.clear();
                 *cached_m_at = None;
+                *in_voice = false;
+                voice_sid.clear();
+                *voice_joined_ms = 0;
+                *room_poll = None;
+                *chat_poll = None;
+                *voice_poll = None;
             };
 
             loop {
+                let room_wait = if is_playing {
+                    Duration::from_millis(1000)
+                } else {
+                    Duration::from_millis(2200)
+                };
                 let next_cmd = if room_code.is_some() {
-                    let wait = if is_playing {
-                        Duration::from_millis(1000)
+                    let wait = if worker_in_voice {
+                        Duration::from_millis(650)
                     } else {
-                        Duration::from_millis(2200)
+                        room_wait
                     };
                     match rx.recv_timeout(wait) {
                         Ok(cmd) => Some(cmd),
@@ -1418,6 +1702,7 @@ fn spawn_jam_worker(data_dir: PathBuf, events: mpsc::Sender<Event>) -> mpsc::Sen
                     }
                 };
 
+                let had_cmd = next_cmd.is_some();
                 if let Some(cmd) = next_cmd {
                     match cmd {
                         JamCmd::CreateRoom {
@@ -1516,6 +1801,10 @@ fn spawn_jam_worker(data_dir: PathBuf, events: mpsc::Sender<Event>) -> mpsc::Sen
                         }
                         JamCmd::LeaveRoom => {
                             if let (Some(ident), Some(code)) = (identity.as_ref(), room_code.as_deref()) {
+                                if worker_in_voice {
+                                    let _ = jam_client::delete_voice_peer(&cfg, &ident.id_token, code, &ident.uid);
+                                    jam_client::delete_outgoing_voice_signals(&cfg, &ident.id_token, code, &ident.uid);
+                                }
                                 let _ = jam_client::leave_room(&cfg, ident, code);
                             }
                             leave_local(
@@ -1525,6 +1814,12 @@ fn spawn_jam_worker(data_dir: PathBuf, events: mpsc::Sender<Event>) -> mpsc::Sen
                                 &mut first_room_snapshot,
                                 &mut cached_members,
                                 &mut cached_members_at,
+                                &mut worker_in_voice,
+                                &mut worker_voice_sid,
+                                &mut worker_voice_joined_ms,
+                                &mut last_room_poll_at,
+                                &mut last_chat_poll_at,
+                                &mut last_voice_poll_at,
                             );
                             let _ = events.send(Event::JamLeft);
                         }
@@ -1934,67 +2229,304 @@ fn spawn_jam_worker(data_dir: PathBuf, events: mpsc::Sender<Event>) -> mpsc::Sen
                                 }
                             }
                         }
-                    }
-                    continue;
-                }
-
-                // Periodic adaptive poll when inside an active room
-                if let (Some(ident), Some(code)) = (identity.as_ref(), room_code.clone()) {
-                    if clock.needs_resync(jam_client::local_now_ms()) {
-                        let _ = jam_client::calibrate_clock(&cfg, &ident.id_token, &mut clock);
-                    }
-                    let do_hb = last_heartbeat.elapsed() >= Duration::from_secs(12);
-                    if do_hb {
-                        let now_srv = clock.server_now_ms(jam_client::local_now_ms()).max(0);
-                        let _ = jam_client::heartbeat_member(&cfg, ident, &code, now_srv);
-                        last_heartbeat = Instant::now();
-                    }
-                    let refresh_members = do_hb
-                        || cached_members.is_empty()
-                        || cached_members_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(5));
-                    let cached_slice = (!refresh_members).then_some(cached_members.as_slice());
-                    match jam_client::fetch_room_state_fast(&cfg, &ident.id_token, &code, &mut clock, cached_slice) {
-                        Ok(room) => {
-                            if refresh_members {
-                                cached_members = room.members.clone();
-                                cached_members_at = Some(Instant::now());
-                            }
-                            if room.state.is_kicked(&ident.uid) {
-                                leave_local(
-                                    &mut room_code,
-                                    &mut is_playing,
-                                    &mut seen_reactions,
-                                    &mut first_room_snapshot,
-                                    &mut cached_members,
-                                    &mut cached_members_at,
-                                );
-                                let _ = events.send(Event::JamKicked(
-                                    "Bạn đã bị mời khỏi phòng Sora Jam.".into(),
-                                ));
-                            } else {
-                                is_playing = room.state.playback.is_playing;
-                                emit_room(
-                                    &room,
+                        JamCmd::SendChat {
+                            text,
+                            role_name,
+                            role_color,
+                        } => {
+                            if let (Some(ident), Some(code)) = (identity.as_ref(), room_code.as_deref()) {
+                                let now_srv = clock.server_now_ms(jam_client::local_now_ms()).max(0);
+                                match jam_client::send_chat_message(
+                                    &cfg,
                                     ident,
-                                    &clock,
-                                    &mut seen_reactions,
-                                    &mut first_room_snapshot,
-                                    &events,
+                                    code,
+                                    &role_name,
+                                    &role_color,
+                                    &text,
+                                    now_srv,
+                                ) {
+                                    Ok(_) => {
+                                        if let Ok(msgs) = jam_client::list_chat_messages(&cfg, &ident.id_token, code) {
+                                            last_chat_poll_at = Some(Instant::now());
+                                            let _ = events.send(Event::JamChatUpdated(msgs));
+                                        }
+                                    }
+                                    Err(err) => {
+                                        let _ = events.send(Event::JamNotice(err));
+                                    }
+                                }
+                            }
+                        }
+                        JamCmd::DeleteChat(msg_id) => {
+                            if let (Some(ident), Some(code)) = (identity.as_ref(), room_code.as_deref()) {
+                                match jam_client::delete_chat_message(&cfg, &ident.id_token, code, &msg_id) {
+                                    Ok(()) => {
+                                        if let Ok(msgs) = jam_client::list_chat_messages(&cfg, &ident.id_token, code) {
+                                            last_chat_poll_at = Some(Instant::now());
+                                            let _ = events.send(Event::JamChatUpdated(msgs));
+                                        }
+                                    }
+                                    Err(err) => {
+                                        let _ = events.send(Event::JamNotice(err));
+                                    }
+                                }
+                            }
+                        }
+                        JamCmd::JoinVoice {
+                            session_id,
+                            muted,
+                            deafened,
+                            role_name,
+                            role_color,
+                        } => {
+                            if let (Some(ident), Some(code)) = (identity.as_ref(), room_code.as_deref()) {
+                                let now_srv = clock.server_now_ms(jam_client::local_now_ms()).max(0);
+                                let peer = jam::JamVoicePeer {
+                                    uid: ident.uid.clone(),
+                                    display_name: ident.display_name.clone(),
+                                    role_name: role_name.clone(),
+                                    role_color: role_color.clone(),
+                                    platform: "mobile".into(),
+                                    muted,
+                                    deafened,
+                                    speaking: false,
+                                    session_id: session_id.clone(),
+                                    joined_at_ms: now_srv,
+                                    last_seen_ms: now_srv,
+                                };
+                                match jam_client::upsert_voice_peer(&cfg, ident, code, &peer) {
+                                    Ok(()) => {
+                                        worker_in_voice = true;
+                                        worker_voice_sid = session_id.clone();
+                                        worker_voice_joined_ms = now_srv;
+                                        worker_voice_muted = muted;
+                                        worker_voice_deafened = deafened;
+                                        worker_voice_speaking = false;
+                                        worker_voice_role_name = role_name;
+                                        worker_voice_role_color = role_color;
+                                        last_voice_hb_at = Instant::now();
+                                        last_voice_poll_at = Some(Instant::now());
+                                        let _ = events.send(Event::JamVoiceJoined(session_id));
+                                        let peers = jam_client::list_voice_peers(&cfg, &ident.id_token, code, now_srv)
+                                            .unwrap_or_else(|_| vec![peer]);
+                                        let signals = jam_client::list_voice_signals_for_uid(
+                                            &cfg,
+                                            &ident.id_token,
+                                            code,
+                                            &ident.uid,
+                                        )
+                                        .unwrap_or_default();
+                                        let _ = events.send(Event::JamVoiceUpdated { peers, signals });
+                                    }
+                                    Err(err) => {
+                                        let _ = events.send(Event::JamVoiceLeft);
+                                        let _ = events.send(Event::JamNotice(err));
+                                    }
+                                }
+                            }
+                        }
+                        JamCmd::LeaveVoice => {
+                            if let (Some(ident), Some(code)) = (identity.as_ref(), room_code.as_deref()) {
+                                let _ = jam_client::delete_voice_peer(&cfg, &ident.id_token, code, &ident.uid);
+                                jam_client::delete_outgoing_voice_signals(&cfg, &ident.id_token, code, &ident.uid);
+                                let now_srv = clock.server_now_ms(jam_client::local_now_ms()).max(0);
+                                if let Ok(peers) = jam_client::list_voice_peers(&cfg, &ident.id_token, code, now_srv) {
+                                    let _ = events.send(Event::JamVoiceUpdated {
+                                        peers,
+                                        signals: Vec::new(),
+                                    });
+                                }
+                            }
+                            worker_in_voice = false;
+                            worker_voice_sid.clear();
+                            worker_voice_joined_ms = 0;
+                            worker_voice_speaking = false;
+                            let _ = events.send(Event::JamVoiceLeft);
+                        }
+                        JamCmd::UpdateVoiceState {
+                            muted,
+                            deafened,
+                            speaking,
+                            role_name,
+                            role_color,
+                        } => {
+                            worker_voice_muted = muted;
+                            worker_voice_deafened = deafened;
+                            worker_voice_speaking = speaking;
+                            worker_voice_role_name = role_name.clone();
+                            worker_voice_role_color = role_color.clone();
+                            if worker_in_voice
+                                && let (Some(ident), Some(code)) = (identity.as_ref(), room_code.as_deref())
+                            {
+                                let now_srv = clock.server_now_ms(jam_client::local_now_ms()).max(0);
+                                let _ = jam_client::update_voice_peer_state(
+                                    &cfg,
+                                    ident,
+                                    code,
+                                    &role_name,
+                                    &role_color,
+                                    &worker_voice_sid,
+                                    worker_voice_joined_ms,
+                                    muted,
+                                    deafened,
+                                    speaking,
+                                    now_srv,
+                                );
+                                last_voice_hb_at = Instant::now();
+                            }
+                        }
+                        JamCmd::SendVoiceSignal {
+                            to_uid,
+                            session_id,
+                            kind,
+                            sdp,
+                        } => {
+                            if let (Some(ident), Some(code)) = (identity.as_ref(), room_code.as_deref()) {
+                                let now_srv = clock.server_now_ms(jam_client::local_now_ms()).max(0);
+                                let _ = jam_client::send_voice_signal(
+                                    &cfg,
+                                    ident,
+                                    code,
+                                    &to_uid,
+                                    &session_id,
+                                    &kind,
+                                    &sdp,
+                                    now_srv,
                                 );
                             }
                         }
-                        Err(err) => {
-                            if err.contains("đã đóng") || err.contains("không tồn tại") {
-                                leave_local(
-                                    &mut room_code,
-                                    &mut is_playing,
-                                    &mut seen_reactions,
-                                    &mut first_room_snapshot,
-                                    &mut cached_members,
-                                    &mut cached_members_at,
-                                );
-                                let _ = events.send(Event::JamKicked(err));
+                    }
+                    if room_code.is_none() {
+                        continue;
+                    }
+                }
+
+                let poll_room_due = !had_cmd
+                    || last_room_poll_at.is_none_or(|t| t.elapsed() >= room_wait);
+
+                // Periodic adaptive poll when inside an active room
+                if let (Some(ident), Some(code)) = (identity.as_ref(), room_code.clone()) {
+                    let mut active_in_room = true;
+                    if poll_room_due {
+                        if clock.needs_resync(jam_client::local_now_ms()) {
+                            let _ = jam_client::calibrate_clock(&cfg, &ident.id_token, &mut clock);
+                        }
+                        let do_hb = last_heartbeat.elapsed() >= Duration::from_secs(12);
+                        if do_hb {
+                            let now_srv = clock.server_now_ms(jam_client::local_now_ms()).max(0);
+                            let _ = jam_client::heartbeat_member(&cfg, ident, &code, now_srv);
+                            last_heartbeat = Instant::now();
+                        }
+                        let refresh_members = do_hb
+                            || cached_members.is_empty()
+                            || cached_members_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(5));
+                        let cached_slice = (!refresh_members).then_some(cached_members.as_slice());
+                        last_room_poll_at = Some(Instant::now());
+                        match jam_client::fetch_room_state_fast(&cfg, &ident.id_token, &code, &mut clock, cached_slice) {
+                            Ok(room) => {
+                                if refresh_members {
+                                    cached_members = room.members.clone();
+                                    cached_members_at = Some(Instant::now());
+                                }
+                                if room.state.is_kicked(&ident.uid) {
+                                    if worker_in_voice {
+                                        let _ = jam_client::delete_voice_peer(&cfg, &ident.id_token, &code, &ident.uid);
+                                        jam_client::delete_outgoing_voice_signals(&cfg, &ident.id_token, &code, &ident.uid);
+                                    }
+                                    leave_local(
+                                        &mut room_code,
+                                        &mut is_playing,
+                                        &mut seen_reactions,
+                                        &mut first_room_snapshot,
+                                        &mut cached_members,
+                                        &mut cached_members_at,
+                                        &mut worker_in_voice,
+                                        &mut worker_voice_sid,
+                                        &mut worker_voice_joined_ms,
+                                        &mut last_room_poll_at,
+                                        &mut last_chat_poll_at,
+                                        &mut last_voice_poll_at,
+                                    );
+                                    let _ = events.send(Event::JamKicked(
+                                        "Bạn đã bị mời khỏi phòng Sora Jam.".into(),
+                                    ));
+                                    active_in_room = false;
+                                } else {
+                                    is_playing = room.state.playback.is_playing;
+                                    emit_room(
+                                        &room,
+                                        ident,
+                                        &clock,
+                                        &mut seen_reactions,
+                                        &mut first_room_snapshot,
+                                        &events,
+                                    );
+                                }
                             }
+                            Err(err) => {
+                                if err.contains("đã đóng") || err.contains("không tồn tại") {
+                                    if worker_in_voice {
+                                        let _ = jam_client::delete_voice_peer(&cfg, &ident.id_token, &code, &ident.uid);
+                                        jam_client::delete_outgoing_voice_signals(&cfg, &ident.id_token, &code, &ident.uid);
+                                    }
+                                    leave_local(
+                                        &mut room_code,
+                                        &mut is_playing,
+                                        &mut seen_reactions,
+                                        &mut first_room_snapshot,
+                                        &mut cached_members,
+                                        &mut cached_members_at,
+                                        &mut worker_in_voice,
+                                        &mut worker_voice_sid,
+                                        &mut worker_voice_joined_ms,
+                                        &mut last_room_poll_at,
+                                        &mut last_chat_poll_at,
+                                        &mut last_voice_poll_at,
+                                    );
+                                    let _ = events.send(Event::JamKicked(err));
+                                    active_in_room = false;
+                                }
+                            }
+                        }
+                    }
+
+                    if active_in_room && last_chat_poll_at.is_none_or(|t| t.elapsed() >= Duration::from_millis(1500)) {
+                        last_chat_poll_at = Some(Instant::now());
+                        if let Ok(msgs) = jam_client::list_chat_messages(&cfg, &ident.id_token, &code) {
+                            let _ = events.send(Event::JamChatUpdated(msgs));
+                        }
+                    }
+
+                    let voice_interval = Duration::from_millis(if worker_in_voice { 950 } else { 2200 });
+                    if active_in_room && last_voice_poll_at.is_none_or(|t| t.elapsed() >= voice_interval) {
+                        last_voice_poll_at = Some(Instant::now());
+                        let now_srv = clock.server_now_ms(jam_client::local_now_ms()).max(0);
+                        if worker_in_voice
+                            && last_voice_hb_at.elapsed() >= Duration::from_millis(jam::VOICE_HEARTBEAT_INTERVAL_MS as u64)
+                        {
+                            let _ = jam_client::update_voice_peer_state(
+                                &cfg,
+                                ident,
+                                &code,
+                                &worker_voice_role_name,
+                                &worker_voice_role_color,
+                                &worker_voice_sid,
+                                worker_voice_joined_ms,
+                                worker_voice_muted,
+                                worker_voice_deafened,
+                                worker_voice_speaking,
+                                now_srv,
+                            );
+                            last_voice_hb_at = Instant::now();
+                        }
+                        if let Ok(peers) = jam_client::list_voice_peers(&cfg, &ident.id_token, &code, now_srv) {
+                            let signals = if worker_in_voice {
+                                jam_client::list_voice_signals_for_uid(&cfg, &ident.id_token, &code, &ident.uid)
+                                    .unwrap_or_default()
+                            } else {
+                                Vec::new()
+                            };
+                            let _ = events.send(Event::JamVoiceUpdated { peers, signals });
                         }
                     }
                 }
@@ -4193,7 +4725,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         ui.on_change_volume(move |value| {
             let mut state = state.borrow_mut();
             state.settings.volume = value.round().clamp(0.0, 100.0) as u8;
-            let _ = controls.send(Command::SetVolume(f32::from(state.settings.volume) / 100.0));
+            apply_jam_voice_ducking(&state, &controls);
         });
     }
     {
@@ -4573,6 +5105,173 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             let st = state.borrow();
             if let Some(tx) = &st.jam_tx {
                 let _ = tx.send(JamCmd::DeleteRole(rid.into()));
+            }
+        });
+    }
+    {
+        let (state, weak) = (state.clone(), ui.as_weak());
+        ui.on_jam_send_chat(move |txt| {
+            let st = state.borrow();
+            let clean = txt.trim();
+            if clean.is_empty() || st.jam_room.is_none() {
+                return;
+            }
+            let (role_name, role_color) = current_jam_role_info(&st);
+            if let Some(tx) = &st.jam_tx {
+                let _ = tx.send(JamCmd::SendChat {
+                    text: clean.to_owned(),
+                    role_name,
+                    role_color,
+                });
+            } else if let Some(ui) = weak.upgrade() {
+                ui.set_jam_notice("Chưa sẵn sàng kết nối phòng chat.".into());
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        ui.on_jam_delete_chat(move |mid| {
+            let st = state.borrow();
+            if let Some(tx) = &st.jam_tx {
+                let _ = tx.send(JamCmd::DeleteChat(mid.into()));
+            }
+        });
+    }
+    {
+        let (state, weak) = (state.clone(), ui.as_weak());
+        ui.on_jam_clear_chat_unread(move || {
+            let mut st = state.borrow_mut();
+            st.jam_chat_unread = 0;
+            if let Some(ui) = weak.upgrade() {
+                ui.set_jam_chat_unread(0);
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        ui.on_jam_chat_tab_selected(move |active| {
+            let mut st = state.borrow_mut();
+            st.jam_chat_tab_hidden = !active;
+            if active {
+                st.jam_chat_unread = 0;
+            }
+        });
+    }
+    {
+        let (state, weak) = (state.clone(), ui.as_weak());
+        ui.on_jam_join_voice(move || {
+            let mut st = state.borrow_mut();
+            if st.jam_room.is_none() || st.jam_in_voice || st.jam_voice_connecting {
+                return;
+            }
+            let my_uid = st.jam_self_uid.clone();
+            if my_uid.is_empty() {
+                return;
+            }
+            let session_id = jam::make_voice_session_id(&my_uid);
+            let muted = st.jam_voice_muted;
+            let deafened = st.jam_voice_deafened;
+            let (role_name, role_color) = current_jam_role_info(&st);
+            st.jam_voice_connecting = true;
+            st.jam_voice_session_id = session_id.clone();
+            st.jam_voice_status.clear();
+            if let Some(ui) = weak.upgrade() {
+                render_jam_chat_and_voice_ui(&ui, &st);
+            }
+            voice::join(&my_uid, &session_id, muted, deafened, 1.0);
+            if let Some(tx) = &st.jam_tx {
+                let _ = tx.send(JamCmd::JoinVoice {
+                    session_id,
+                    muted,
+                    deafened,
+                    role_name,
+                    role_color,
+                });
+            }
+        });
+    }
+    {
+        let (state, weak, controls) = (state.clone(), ui.as_weak(), controls.clone());
+        ui.on_jam_leave_voice(move || {
+            voice::leave();
+            let mut st = state.borrow_mut();
+            if let Some(ui) = weak.upgrade() {
+                reset_jam_voice_local(&ui, &mut st, &controls);
+            } else {
+                st.jam_in_voice = false;
+                st.jam_voice_connecting = false;
+                st.jam_voice_ducked = false;
+                apply_jam_voice_ducking(&st, &controls);
+            }
+            if let Some(tx) = &st.jam_tx {
+                let _ = tx.send(JamCmd::LeaveVoice);
+            }
+        });
+    }
+    {
+        let (state, weak) = (state.clone(), ui.as_weak());
+        ui.on_jam_toggle_voice_mute(move || {
+            let mut st = state.borrow_mut();
+            st.jam_voice_muted = !st.jam_voice_muted;
+            if st.jam_voice_muted {
+                st.jam_voice_speaking = false;
+            }
+            voice::set_muted(st.jam_voice_muted);
+            let (role_name, role_color) = current_jam_role_info(&st);
+            if st.jam_in_voice
+                && let Some(tx) = &st.jam_tx
+            {
+                let _ = tx.send(JamCmd::UpdateVoiceState {
+                    muted: st.jam_voice_muted,
+                    deafened: st.jam_voice_deafened,
+                    speaking: st.jam_voice_speaking,
+                    role_name,
+                    role_color,
+                });
+            }
+            if let Some(ui) = weak.upgrade() {
+                render_jam_chat_and_voice_ui(&ui, &st);
+            }
+        });
+    }
+    {
+        let (state, weak, controls) = (state.clone(), ui.as_weak(), controls.clone());
+        ui.on_jam_toggle_voice_deafen(move || {
+            let mut st = state.borrow_mut();
+            st.jam_voice_deafened = !st.jam_voice_deafened;
+            if st.jam_voice_deafened {
+                st.jam_voice_ducked = false;
+                apply_jam_voice_ducking(&st, &controls);
+            }
+            voice::set_deafened(st.jam_voice_deafened);
+            let (role_name, role_color) = current_jam_role_info(&st);
+            if st.jam_in_voice
+                && let Some(tx) = &st.jam_tx
+            {
+                let _ = tx.send(JamCmd::UpdateVoiceState {
+                    muted: st.jam_voice_muted,
+                    deafened: st.jam_voice_deafened,
+                    speaking: st.jam_voice_speaking,
+                    role_name,
+                    role_color,
+                });
+            }
+            if let Some(ui) = weak.upgrade() {
+                render_jam_chat_and_voice_ui(&ui, &st);
+            }
+        });
+    }
+    {
+        let (state, weak, controls) = (state.clone(), ui.as_weak(), controls.clone());
+        ui.on_jam_toggle_voice_auto_duck(move || {
+            let mut st = state.borrow_mut();
+            st.jam_voice_duck_off = !st.jam_voice_duck_off;
+            if st.jam_voice_duck_off {
+                st.jam_voice_ducked = false;
+            }
+            apply_jam_voice_ducking(&st, &controls);
+            if let Some(ui) = weak.upgrade() {
+                render_jam_chat_and_voice_ui(&ui, &st);
             }
         });
     }
@@ -6283,6 +6982,15 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 });
             });
         }));
+        voice::set_wake_callback(|| {
+            let _ = slint::invoke_from_event_loop(|| {
+                UI_PLAYBACK_WAKE.with(|slot| {
+                    if let Some(cb) = slot.borrow().as_ref().cloned() {
+                        cb();
+                    }
+                });
+            });
+        });
         google_oauth::register_wake_handler(|| {
             let _ = slint::invoke_from_event_loop(|| {
                 UI_PLAYBACK_WAKE.with(|slot| {
@@ -7150,6 +7858,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 Event::JamKicked(msg) => {
+                    voice::leave();
                     state.jam_room = None;
                     state.jam_applied_track_id.clear();
                     state.jam_applied_is_playing = false;
@@ -7159,12 +7868,18 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     state.jam_suppress_broadcast_until = None;
                     state.jam_last_pll_at = None;
                     state.jam_last_drift_seek_at = None;
+                    state.jam_messages.clear();
+                    state.jam_seen_chat_ids.clear();
+                    state.jam_chat_unread = 0;
+                    state.jam_voice_peers.clear();
+                    reset_jam_voice_local(&ui, &mut state, &controls);
                     let _ = controls.send(Command::SetSpeed(f32::from(state.settings.speed) / 100.0));
                     render_jam_ui(&ui, &state);
                     ui.set_jam_notice(msg.clone().into());
                     ui.set_status(msg.into());
                 }
                 Event::JamLeft => {
+                    voice::leave();
                     state.jam_room = None;
                     state.jam_applied_track_id.clear();
                     state.jam_applied_is_playing = false;
@@ -7174,6 +7889,11 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     state.jam_suppress_broadcast_until = None;
                     state.jam_last_pll_at = None;
                     state.jam_last_drift_seek_at = None;
+                    state.jam_messages.clear();
+                    state.jam_seen_chat_ids.clear();
+                    state.jam_chat_unread = 0;
+                    state.jam_voice_peers.clear();
+                    reset_jam_voice_local(&ui, &mut state, &controls);
                     let _ = controls.send(Command::SetSpeed(f32::from(state.settings.speed) / 100.0));
                     render_jam_ui(&ui, &state);
                     ui.set_status("Đã rời phòng Sora Jam".into());
@@ -7183,6 +7903,49 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                         state.jam_prebuffered_lyrics.clear();
                     }
                     state.jam_prebuffered_lyrics.insert(track_id, lyr);
+                }
+                Event::JamChatUpdated(msgs) => {
+                    let had_baseline = !state.jam_seen_chat_ids.is_empty();
+                    let chat_visible = ui.get_page() == 15 && !state.jam_chat_tab_hidden;
+                    if had_baseline && !chat_visible {
+                        let new_others = msgs
+                            .iter()
+                            .filter(|m| {
+                                !state.jam_seen_chat_ids.contains(&m.id)
+                                    && m.uid != state.jam_self_uid
+                            })
+                            .count() as i32;
+                        state.jam_chat_unread = (state.jam_chat_unread + new_others).min(99);
+                    } else if chat_visible {
+                        state.jam_chat_unread = 0;
+                    }
+                    state.jam_seen_chat_ids.clear();
+                    for m in &msgs {
+                        state.jam_seen_chat_ids.insert(m.id.clone());
+                    }
+                    state.jam_messages = msgs;
+                    render_jam_chat_and_voice_ui(&ui, &state);
+                }
+                Event::JamVoiceUpdated { peers, signals } => {
+                    state.jam_voice_peers = peers;
+                    render_jam_chat_and_voice_ui(&ui, &state);
+                    if state.jam_in_voice || state.jam_voice_connecting {
+                        let peers_json =
+                            serde_json::to_string(&state.jam_voice_peers).unwrap_or_else(|_| "[]".into());
+                        let sigs_json =
+                            serde_json::to_string(&signals).unwrap_or_else(|_| "[]".into());
+                        voice::sync_peers_and_signals(&peers_json, &sigs_json);
+                    }
+                }
+                Event::JamVoiceJoined(sid) => {
+                    state.jam_voice_session_id = sid;
+                    if !state.jam_voice_connecting {
+                        state.jam_in_voice = true;
+                    }
+                    render_jam_chat_and_voice_ui(&ui, &state);
+                }
+                Event::JamVoiceLeft => {
+                    reset_jam_voice_local(&ui, &mut state, &controls);
                 }
                 Event::MoodFlowReady {
                     mood_id,
@@ -7618,6 +8381,7 @@ fn drain_playback_state(
     controls: &mpsc::Sender<Command>,
     events: &mpsc::Sender<Event>,
 ) {
+    drain_voice_engine(ui, state, controls);
     let reports = playback.borrow_mut().drain();
     for (generation, status) in reports {
         if generation != state.playback_generation

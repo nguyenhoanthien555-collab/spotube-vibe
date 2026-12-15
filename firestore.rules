@@ -46,6 +46,43 @@ rules_version = '2';
 //   - lastSeenMs: int (required, >= 0) - Heartbeat timestamp (epoch ms)
 //   - platform: string (required, enum: 'pc' | 'mobile') - Client platform
 //
+// Subcollection: jam_rooms/{roomCode}/messages
+// Document ID: {msgId} (1..40 chars)
+// Fields:
+//   - id: string (required, immutable, 1..40 chars, must equal msgId) - Message ID
+//   - uid: string (required, immutable, 1..128 chars; equals auth.uid on create) - Sender Auth UID
+//   - displayName: string (required, immutable, 1..60 chars) - Sender display name (no PII)
+//   - roleName: string (required, immutable, 1..32 chars) - Sender room role name snapshot
+//   - roleColor: string (required, immutable, matches ^#[0-9A-Fa-f]{6}$) - Sender role hex color
+//   - platform: string (required, immutable, enum: 'pc' | 'mobile') - Client platform
+//   - text: string (required, immutable, 1..500 chars) - Chat message body
+//   - sentAtMs: int (required, immutable, >= 0) - Message timestamp (epoch ms)
+//
+// Subcollection: jam_rooms/{roomCode}/voice_peers
+// Document ID: {peerUid} (1..128 chars, Firebase Auth UID)
+// Fields:
+//   - uid: string (required, immutable, 1..128 chars, must equal peerUid) - Peer Auth UID
+//   - displayName: string (required, 1..60 chars) - Peer display name (no PII)
+//   - roleName: string (required, 1..32 chars) - Peer room role name snapshot
+//   - roleColor: string (required, matches ^#[0-9A-Fa-f]{6}$) - Peer role hex color
+//   - platform: string (required, enum: 'pc' | 'mobile') - Client platform
+//   - muted: bool (required) - Self microphone mute state
+//   - deafened: bool (required) - Self deafen state
+//   - speaking: bool (required) - Active voice activity state
+//   - sessionId: string (required, 1..40 chars; updatable on voice rejoin) - Voice peer session ID
+//   - joinedAtMs: int (required, >= 0; updatable on voice rejoin) - Voice join timestamp (epoch ms)
+//   - lastSeenMs: int (required, >= 0) - Voice heartbeat timestamp (epoch ms)
+//
+// Subcollection: jam_rooms/{roomCode}/voice_signals
+// Document ID: {signalId} (must equal fromUid + '__' + toUid)
+// Fields:
+//   - fromUid: string (required, immutable, 1..128 chars; equals auth.uid; != toUid) - Sender Auth UID
+//   - toUid: string (required, immutable, 1..128 chars; != fromUid) - Recipient Auth UID
+//   - sessionId: string (required, 1..40 chars) - WebRTC session correlation ID
+//   - kind: string (required, enum: 'offer' | 'answer') - SDP signaling payload type
+//   - sdp: string (required, 1..25000 chars) - Serialized SDP offer/answer string
+//   - createdAtMs: int (required, >= 0) - Signal timestamp (epoch ms)
+//
 // ===============================================================
 
 service cloud.firestore {
@@ -100,6 +137,16 @@ service cloud.firestore {
     // Validate non-negative integer
     function isNonNegativeInt(val) {
       return val is int && val >= 0;
+    }
+
+    // Validate #RRGGBB hex color string
+    function isValidHexColor(val) {
+      return val is string && val.matches('^#[0-9A-Fa-f]{6}$');
+    }
+
+    // Validate Sora Jam client platform identifier
+    function isValidPlatform(val) {
+      return val is string && val in ['pc', 'mobile'];
     }
 
     // ===============================================================
@@ -191,6 +238,85 @@ service cloud.firestore {
              isNonNegativeInt(data.lastSeenMs) &&
              data.platform is string &&
              data.platform in ['pc', 'mobile'];
+    }
+
+    // Validate /jam_rooms/{roomCode}/messages/{msgId} document schema, types, and size bounds
+    function isValidJamMessage(data, msgId) {
+      let allowedKeys = [
+        'id',
+        'uid',
+        'displayName',
+        'roleName',
+        'roleColor',
+        'platform',
+        'text',
+        'sentAtMs'
+      ];
+      return hasRequiredFields(allowedKeys) &&
+             hasOnlyAllowedFields(allowedKeys) &&
+             isValidStringBounds(data.id, 1, 40) &&
+             data.id == msgId &&
+             isValidStringBounds(data.uid, 1, 128) &&
+             isValidStringBounds(data.displayName, 1, 60) &&
+             isValidStringBounds(data.roleName, 1, 32) &&
+             isValidHexColor(data.roleColor) &&
+             isValidPlatform(data.platform) &&
+             isValidStringBounds(data.text, 1, 500) &&
+             isNonNegativeInt(data.sentAtMs);
+    }
+
+    // Validate /jam_rooms/{roomCode}/voice_peers/{peerUid} document schema, types, and size bounds
+    function isValidVoicePeer(data, peerUid) {
+      let allowedKeys = [
+        'uid',
+        'displayName',
+        'roleName',
+        'roleColor',
+        'platform',
+        'muted',
+        'deafened',
+        'speaking',
+        'sessionId',
+        'joinedAtMs',
+        'lastSeenMs'
+      ];
+      return hasRequiredFields(allowedKeys) &&
+             hasOnlyAllowedFields(allowedKeys) &&
+             isValidStringBounds(data.uid, 1, 128) &&
+             data.uid == peerUid &&
+             isValidStringBounds(data.displayName, 1, 60) &&
+             isValidStringBounds(data.roleName, 1, 32) &&
+             isValidHexColor(data.roleColor) &&
+             isValidPlatform(data.platform) &&
+             data.muted is bool &&
+             data.deafened is bool &&
+             data.speaking is bool &&
+             isValidStringBounds(data.sessionId, 1, 40) &&
+             isNonNegativeInt(data.joinedAtMs) &&
+             isNonNegativeInt(data.lastSeenMs);
+    }
+
+    // Validate /jam_rooms/{roomCode}/voice_signals/{signalId} document schema, types, and size bounds
+    function isValidVoiceSignal(data, signalId) {
+      let allowedKeys = [
+        'fromUid',
+        'toUid',
+        'sessionId',
+        'kind',
+        'sdp',
+        'createdAtMs'
+      ];
+      return hasRequiredFields(allowedKeys) &&
+             hasOnlyAllowedFields(allowedKeys) &&
+             isValidStringBounds(data.fromUid, 1, 128) &&
+             isValidStringBounds(data.toUid, 1, 128) &&
+             data.fromUid != data.toUid &&
+             signalId == data.fromUid + '__' + data.toUid &&
+             isValidStringBounds(data.sessionId, 1, 40) &&
+             data.kind is string &&
+             data.kind in ['offer', 'answer'] &&
+             isValidStringBounds(data.sdp, 1, 25000) &&
+             isNonNegativeInt(data.createdAtMs);
     }
 
     // ===============================================================
@@ -296,6 +422,94 @@ service cloud.firestore {
                          isValidStringBounds(memberUid, 1, 128) &&
                          (
                            request.auth.uid == memberUid ||
+                           (
+                             exists(/databases/$(database)/documents/jam_rooms/$(roomCode)) &&
+                             get(/databases/$(database)/documents/jam_rooms/$(roomCode)).data.hostUid == request.auth.uid
+                           )
+                         );
+      }
+
+      // Sora Jam room chat messages: scoped to existing room; member-only create, immutable body, author or host delete
+      match /messages/{msgId} {
+        allow get, list: if isAuthenticated() &&
+                            isValidRoomCode(roomCode) &&
+                            exists(/databases/$(database)/documents/jam_rooms/$(roomCode));
+        allow create: if isAuthenticated() &&
+                         isValidRoomCode(roomCode) &&
+                         exists(/databases/$(database)/documents/jam_rooms/$(roomCode)) &&
+                         exists(/databases/$(database)/documents/jam_rooms/$(roomCode)/members/$(request.auth.uid)) &&
+                         request.resource.data.uid == request.auth.uid &&
+                         isValidJamMessage(request.resource.data, msgId);
+        allow update: if false;
+        allow delete: if isAuthenticated() &&
+                         isValidRoomCode(roomCode) &&
+                         (
+                           resource.data.uid == request.auth.uid ||
+                           (
+                             exists(/databases/$(database)/documents/jam_rooms/$(roomCode)) &&
+                             get(/databases/$(database)/documents/jam_rooms/$(roomCode)).data.hostUid == request.auth.uid
+                           )
+                         );
+      }
+
+      // Sora Jam WebRTC voice peers: scoped to existing room; self-managed active member presence (rejoin-safe) or host delete
+      match /voice_peers/{peerUid} {
+        allow get, list: if isAuthenticated() &&
+                            isValidRoomCode(roomCode) &&
+                            exists(/databases/$(database)/documents/jam_rooms/$(roomCode));
+        allow create: if isAuthenticated() &&
+                         isValidRoomCode(roomCode) &&
+                         isValidStringBounds(peerUid, 1, 128) &&
+                         request.auth.uid == peerUid &&
+                         exists(/databases/$(database)/documents/jam_rooms/$(roomCode)) &&
+                         exists(/databases/$(database)/documents/jam_rooms/$(roomCode)/members/$(request.auth.uid)) &&
+                         isValidVoicePeer(request.resource.data, peerUid);
+        allow update: if isAuthenticated() &&
+                         isValidRoomCode(roomCode) &&
+                         isValidStringBounds(peerUid, 1, 128) &&
+                         request.auth.uid == peerUid &&
+                         exists(/databases/$(database)/documents/jam_rooms/$(roomCode)) &&
+                         exists(/databases/$(database)/documents/jam_rooms/$(roomCode)/members/$(request.auth.uid)) &&
+                         isValidVoicePeer(request.resource.data, peerUid) &&
+                         request.resource.data.uid == resource.data.uid;
+        allow delete: if isAuthenticated() &&
+                         isValidRoomCode(roomCode) &&
+                         isValidStringBounds(peerUid, 1, 128) &&
+                         (
+                           request.auth.uid == peerUid ||
+                           (
+                             exists(/databases/$(database)/documents/jam_rooms/$(roomCode)) &&
+                             get(/databases/$(database)/documents/jam_rooms/$(roomCode)).data.hostUid == request.auth.uid
+                           )
+                         );
+      }
+
+      // Sora Jam WebRTC voice signaling: room-member read/write; sender creates/updates {fromUid}__{toUid}, sender/recipient/host delete
+      match /voice_signals/{signalId} {
+        allow get, list: if isAuthenticated() &&
+                            isValidRoomCode(roomCode) &&
+                            exists(/databases/$(database)/documents/jam_rooms/$(roomCode)) &&
+                            exists(/databases/$(database)/documents/jam_rooms/$(roomCode)/members/$(request.auth.uid));
+        allow create: if isAuthenticated() &&
+                         isValidRoomCode(roomCode) &&
+                         exists(/databases/$(database)/documents/jam_rooms/$(roomCode)) &&
+                         exists(/databases/$(database)/documents/jam_rooms/$(roomCode)/members/$(request.auth.uid)) &&
+                         request.resource.data.fromUid == request.auth.uid &&
+                         isValidVoiceSignal(request.resource.data, signalId);
+        allow update: if isAuthenticated() &&
+                         isValidRoomCode(roomCode) &&
+                         exists(/databases/$(database)/documents/jam_rooms/$(roomCode)) &&
+                         exists(/databases/$(database)/documents/jam_rooms/$(roomCode)/members/$(request.auth.uid)) &&
+                         resource.data.fromUid == request.auth.uid &&
+                         request.resource.data.fromUid == request.auth.uid &&
+                         request.resource.data.fromUid == resource.data.fromUid &&
+                         request.resource.data.toUid == resource.data.toUid &&
+                         isValidVoiceSignal(request.resource.data, signalId);
+        allow delete: if isAuthenticated() &&
+                         isValidRoomCode(roomCode) &&
+                         (
+                           resource.data.fromUid == request.auth.uid ||
+                           resource.data.toUid == request.auth.uid ||
                            (
                              exists(/databases/$(database)/documents/jam_rooms/$(roomCode)) &&
                              get(/databases/$(database)/documents/jam_rooms/$(roomCode)).data.hostUid == request.auth.uid

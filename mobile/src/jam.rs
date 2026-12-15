@@ -214,6 +214,23 @@ pub fn make_reaction_id(sender_uid: &str) -> String {
     generate_item_id("r", sender_uid)
 }
 
+pub fn make_chat_message_id(sender_uid: &str) -> String {
+    generate_item_id("m", sender_uid)
+}
+
+pub fn make_voice_session_id(uid: &str) -> String {
+    generate_item_id("vs", uid)
+}
+
+pub fn format_chat_hhmm(sent_at_ms: i64) -> String {
+    if sent_at_ms <= 0 {
+        return String::new();
+    }
+    DateTime::from_timestamp_millis(sent_at_ms)
+        .map(|utc| utc.with_timezone(&chrono::Local).format("%H:%M").to_string())
+        .unwrap_or_default()
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct JamTrack {
@@ -519,6 +536,60 @@ impl JamState {
         }
         Ok(parsed)
     }
+}
+
+pub const MAX_CHAT_TEXT_CHARS: usize = 500;
+pub const MAX_CHAT_MESSAGES: usize = 80;
+pub const MAX_SDP_CHARS: usize = 25_000;
+pub const VOICE_PEER_TTL_MS: i64 = 45_000;
+pub const VOICE_HEARTBEAT_INTERVAL_MS: i64 = 10_000;
+
+fn default_chat_role_color() -> String {
+    "#94A3B8".to_owned()
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct JamChatMessage {
+    pub id: String,
+    pub uid: String,
+    pub display_name: String,
+    pub role_name: String,
+    #[serde(default = "default_chat_role_color")]
+    pub role_color: String,
+    #[serde(default = "default_platform")]
+    pub platform: String,
+    pub text: String,
+    pub sent_at_ms: i64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct JamVoicePeer {
+    pub uid: String,
+    pub display_name: String,
+    pub role_name: String,
+    #[serde(default = "default_chat_role_color")]
+    pub role_color: String,
+    #[serde(default = "default_platform")]
+    pub platform: String,
+    pub muted: bool,
+    pub deafened: bool,
+    pub speaking: bool,
+    pub session_id: String,
+    pub joined_at_ms: i64,
+    pub last_seen_ms: i64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct JamVoiceSignal {
+    pub from_uid: String,
+    pub to_uid: String,
+    pub session_id: String,
+    pub kind: String,
+    pub sdp: String,
+    pub created_at_ms: i64,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -997,5 +1068,47 @@ mod tests {
 
         let decoded = JamState::from_state_json(&encoded).unwrap();
         assert_eq!(decoded, state);
+    }
+
+    #[test]
+    fn chat_and_voice_structs_serialize_camelcase_and_bounded_ids() {
+        let msg_id = make_chat_message_id("uid_test");
+        assert!(msg_id.starts_with("m_"));
+        assert!(msg_id.len() <= 40);
+        let vs_id = make_voice_session_id("uid_test");
+        assert!(vs_id.starts_with("vs_"));
+        assert!(vs_id.len() <= 40);
+
+        let peer = JamVoicePeer {
+            uid: "u1".into(),
+            display_name: "Alice".into(),
+            role_name: "Chủ phòng".into(),
+            role_color: "#F59E0B".into(),
+            platform: "mobile".into(),
+            muted: false,
+            deafened: true,
+            speaking: false,
+            session_id: vs_id.clone(),
+            joined_at_ms: 1000,
+            last_seen_ms: 2000,
+        };
+        let peer_json: serde_json::Value = serde_json::to_value(&peer).unwrap();
+        assert_eq!(peer_json["displayName"], "Alice");
+        assert_eq!(peer_json["roleColor"], "#F59E0B");
+        assert_eq!(peer_json["sessionId"], vs_id);
+        assert_eq!(peer_json["deafened"], true);
+
+        let sig = JamVoiceSignal {
+            from_uid: "u1".into(),
+            to_uid: "u2".into(),
+            session_id: "vs_1".into(),
+            kind: "offer".into(),
+            sdp: "v=0".into(),
+            created_at_ms: 5000,
+        };
+        let sig_json: serde_json::Value = serde_json::to_value(&sig).unwrap();
+        assert_eq!(sig_json["fromUid"], "u1");
+        assert_eq!(sig_json["toUid"], "u2");
+        assert_eq!(sig_json["createdAtMs"], 5000);
     }
 }

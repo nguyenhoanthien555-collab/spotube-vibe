@@ -1590,6 +1590,14 @@
     lastDriftSeekAt: 0,
     lastRenderKey: "",
     audioOffsetMs: loadStoredAudioOffsetMs(),
+    messages: [],
+    voicePeers: [],
+    sideTab: "chat",
+    unreadChatCount: 0,
+    seenChatIds: new Set(),
+    chatPrimed: false,
+    chatDraft: "",
+    chatSending: false,
     seenReactionIds: new Set(),
     reactionsPrimed: false,
     prebufferedTrackId: "",
@@ -1626,6 +1634,13 @@
     jamState.lastRenderKey = "";
     jamState.lastDriftMs = 0;
     jamState.lastDriftAction = "none";
+    jamState.messages = [];
+    jamState.voicePeers = [];
+    jamState.unreadChatCount = 0;
+    jamState.seenChatIds.clear();
+    jamState.chatPrimed = false;
+    jamState.chatDraft = "";
+    jamState.chatSending = false;
   }
 
   function updateJamIndicators() {
@@ -1685,6 +1700,7 @@
     if (data.status) jamState.status = data.status;
     if (data.kicked) {
       stopJamPolling();
+      window.SoraJamVoice?.leave?.();
       jamState.inRoom = false;
       jamState.room = null;
       jamState.members = [];
@@ -1700,6 +1716,7 @@
     if (data.closed || !data.inRoom || !data.room) {
       const wasIn = jamState.inRoom;
       stopJamPolling();
+      window.SoraJamVoice?.leave?.();
       jamState.inRoom = false;
       jamState.room = null;
       jamState.members = [];
@@ -1717,6 +1734,29 @@
     jamState.room = data.room;
     jamState.members = Array.isArray(data.members) ? data.members : [];
     jamState.me = data.me || null;
+    if (Array.isArray(data.voicePeers)) jamState.voicePeers = data.voicePeers;
+    if (Array.isArray(data.messages)) {
+      const prevLen = jamState.messages.length;
+      jamState.messages = data.messages;
+      if (isInitialJoin || !jamState.chatPrimed) {
+        jamState.seenChatIds.clear();
+        data.messages.forEach((m) => m?.id && jamState.seenChatIds.add(m.id));
+        jamState.chatPrimed = true;
+        jamState.unreadChatCount = 0;
+      } else {
+        let freshCount = 0;
+        data.messages.forEach((m) => {
+          if (m?.id && !jamState.seenChatIds.has(m.id)) {
+            jamState.seenChatIds.add(m.id);
+            if (m.uid !== jamState.me?.uid) freshCount++;
+          }
+        });
+        if (freshCount > 0 && (appState.view !== "jam" || jamState.sideTab !== "chat")) {
+          jamState.unreadChatCount = Math.min(99, jamState.unreadChatCount + freshCount);
+        }
+      }
+      if (data.messages.length !== prevLen) jamState._scrollChatBottom = true;
+    }
     if (Number.isFinite(Number(data.clockOffsetMs))) jamState.clockOffsetMs = Number(data.clockOffsetMs);
     if (Number.isFinite(Number(data.rttMs))) jamState.rttMs = Number(data.rttMs);
 
@@ -1739,16 +1779,20 @@
 
     syncJamAudioAndLyrics();
     updateJamIndicators();
-    if (appState.view === "jam" && document.activeElement?.id !== "jam-search-input") {
+    if (appState.view === "jam") {
       const mSig = jamState.members
         .map((m) => `${m.uid}:${m.roleId}:${m.online ? 1 : 0}:${m.displayName || ""}`)
         .join(",");
       const nextKey = `${jamState.room?.roomCode || ""}|${jamState.room?.revision || 0}|${mSig}|${jamState.me?.roleId || ""}`;
-      if (jamState.lastRenderKey !== nextKey || !$("#jam-sync-badge-el")) {
+      const typingSearch = document.activeElement?.id === "jam-search-input";
+      const typingChat = document.activeElement?.id === "jam-chat-input";
+      if (!typingSearch && !typingChat && (jamState.lastRenderKey !== nextKey || !$("#jam-sync-badge-el"))) {
         jamState.lastRenderKey = nextKey;
         renderJamView();
       } else {
         updateJamSyncBadgeDom();
+        renderJamChatListDom();
+        renderJamVoiceDom();
       }
     }
   }
@@ -2141,6 +2185,183 @@
     return { cls: "lag", text: `Đang tua ${absD}ms • RTT ${rtt}ms` };
   }
 
+  function formatJamTime(ms) {
+    try {
+      const d = new Date(Number(ms || Date.now()));
+      return d.toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit", hour12: false });
+    } catch {
+      return "";
+    }
+  }
+
+  function renderJamVoiceMarkup() {
+    const v = window.SoraJamVoice ? window.SoraJamVoice.getState() : { inVoice: false, connecting: false, muted: false, deafened: false, autoDuck: true, voiceVolume: 1.0, error: "", remotePeers: [], speakingUids: new Set() };
+    const myUid = jamState.me?.uid || "";
+    const rawPeers = v.inVoice && v.remotePeers.length ? v.remotePeers : (jamState.voicePeers || []);
+    const peerMap = new Map();
+    rawPeers.forEach((p) => p?.uid && peerMap.set(p.uid, p));
+    if (v.inVoice && myUid && !peerMap.has(myUid)) {
+      peerMap.set(myUid, {
+        uid: myUid,
+        displayName: jamState.me?.displayName || "Bạn",
+        roleColor: jamState.me?.roleColor || "#94A3B8",
+        muted: v.muted,
+        deafened: v.deafened,
+        speaking: v.speakingUids.has(myUid),
+      });
+    }
+    const peers = Array.from(peerMap.values());
+    const volPct = Math.round((v.voiceVolume ?? 1.0) * 100);
+    const activeCount = peers.length;
+    return `
+      <div class="jam-voice-head">
+        <div class="jam-voice-title">
+          <span class="jam-voice-live-dot ${activeCount > 0 ? "on" : ""}"></span>
+          <span>Kênh thoại <span class="muted-mono">(${activeCount})</span></span>
+        </div>
+        ${v.inVoice
+          ? `<button type="button" class="jam-vbtn off" id="btn-jam-voice-leave">Rời thoại</button>`
+          : `<button type="button" class="primary-btn" style="height:30px;padding:0 12px;font-size:12px" id="btn-jam-voice-join" ${v.connecting ? "disabled" : ""}>${v.connecting ? "Đang kết nối..." : "Vào thoại"}</button>`}
+      </div>
+      ${peers.length ? `
+        <div class="jam-voice-peers">
+          ${peers.map((p) => {
+            const sp = (p.uid === myUid ? v.speakingUids.has(myUid) : (v.speakingUids.has(p.uid) || !!p.speaking)) && !p.muted && !p.deafened;
+            const rColor = safeHex(p.roleColor, "#94A3B8");
+            const init = (p.displayName || "U").slice(0, 1).toUpperCase();
+            return `
+              <span class="jam-voice-chip ${sp ? "speaking" : ""}">
+                <span class="jam-voice-chip-av" style="--rc:${rColor}">${esc(init)}</span>
+                <span>${esc(p.displayName)}${p.uid === myUid ? " (Bạn)" : ""}</span>
+                ${p.deafened ? `<span class="jam-voice-flag" title="Đang tắt loa">🔇</span>` : (p.muted ? `<span class="jam-voice-flag" title="Đang tắt mic">🎙✕</span>` : "")}
+              </span>`;
+          }).join("")}
+        </div>` : `<div class="setting-desc" style="font-size:11.8px">Chưa có ai trong kênh thoại — bấm Vào thoại để nói chuyện trực tiếp.</div>`}
+      ${v.inVoice ? `
+        <div class="jam-voice-controls">
+          <button type="button" class="jam-vbtn ${v.muted ? "off" : "on"}" id="btn-jam-voice-mute">${v.muted ? "Tắt mic" : "Mic bật"}</button>
+          <button type="button" class="jam-vbtn ${v.deafened ? "off" : ""}" id="btn-jam-voice-deaf">${v.deafened ? "Tắt loa" : "Loa bật"}</button>
+          <button type="button" class="jam-vbtn ${v.autoDuck ? "on" : ""}" id="btn-jam-voice-duck" title="Tự giảm nhỏ nhạc nền khi có người nói">Giảm nhạc</button>
+        </div>
+        <div class="jam-voice-vol-row">
+          <span>Âm lượng thoại</span>
+          <input type="range" id="jam-voice-vol" min="0" max="150" step="5" value="${volPct}" />
+          <span class="muted-mono" id="jam-voice-vol-lbl">${volPct}%</span>
+        </div>` : ""}
+      ${v.error ? `<div class="jam-voice-err">${esc(v.error)}</div>` : ""}
+    `;
+  }
+
+  function renderJamChatMarkup() {
+    const msgs = jamState.messages || [];
+    const myUid = jamState.me?.uid || "";
+    const isHost = !!jamState.me?.isHost;
+    if (!msgs.length) {
+      return `<div class="jam-empty">Chưa có tin nhắn nào. Hãy gửi lời chào phòng nghe nhé!</div>`;
+    }
+    return msgs.map((m) => {
+      const rColor = safeHex(m.roleColor, "#94A3B8");
+      const init = (m.displayName || "U").slice(0, 1).toUpperCase();
+      const canDel = isHost || m.uid === myUid;
+      return `
+        <div class="jam-chat-msg" data-mid="${esc(m.id)}">
+          <span class="jam-chat-av" style="--rc:${rColor}">${esc(init)}</span>
+          <div class="jam-chat-body">
+            <div class="jam-chat-meta">
+              <span class="jam-chat-author" style="--rc:${rColor}">${esc(m.displayName)}</span>
+              <span class="jam-role-badge" style="--rc:${rColor}">${esc(m.roleName)}</span>
+              <span class="jam-plat-tag">${m.platform === "mobile" ? "Mobile" : "PC"}</span>
+              <span class="jam-chat-time">${esc(formatJamTime(m.sentAtMs))}</span>
+            </div>
+            <div class="jam-chat-text">${esc(m.text)}</div>
+          </div>
+          ${canDel ? `<button type="button" class="jam-chat-del" data-del-mid="${esc(m.id)}" title="Xóa tin nhắn"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>` : ""}
+        </div>`;
+    }).join("");
+  }
+
+  function bindJamVoiceHandlers() {
+    $("#btn-jam-voice-join")?.addEventListener("click", () => {
+      window.SoraJamVoice?.join?.(jamState.me?.uid || "");
+    });
+    $("#btn-jam-voice-leave")?.addEventListener("click", () => {
+      window.SoraJamVoice?.leave?.();
+    });
+    $("#btn-jam-voice-mute")?.addEventListener("click", () => {
+      const cur = window.SoraJamVoice?.getState?.();
+      window.SoraJamVoice?.setMuted?.(!cur?.muted);
+    });
+    $("#btn-jam-voice-deaf")?.addEventListener("click", () => {
+      const cur = window.SoraJamVoice?.getState?.();
+      window.SoraJamVoice?.setDeafened?.(!cur?.deafened);
+    });
+    $("#btn-jam-voice-duck")?.addEventListener("click", () => {
+      const cur = window.SoraJamVoice?.getState?.();
+      window.SoraJamVoice?.setAutoDuck?.(!cur?.autoDuck);
+    });
+    const volInp = $("#jam-voice-vol");
+    volInp?.addEventListener("input", () => {
+      const pct = Math.max(0, Math.min(150, Number(volInp.value || 100)));
+      const lbl = $("#jam-voice-vol-lbl");
+      if (lbl) lbl.textContent = `${pct}%`;
+      window.SoraJamVoice?.setVoiceVolume?.(pct / 100);
+    });
+  }
+
+  function renderJamVoiceDom() {
+    const box = $("#jam-voice-box");
+    if (!box) return;
+    if (document.activeElement?.id === "jam-voice-vol") return;
+    box.innerHTML = renderJamVoiceMarkup();
+    bindJamVoiceHandlers();
+  }
+
+  function bindJamChatMessageHandlers() {
+    const list = $("#jam-chat-list");
+    if (!list) return;
+    list.querySelectorAll("[data-del-mid]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const mid = btn.dataset.delMid;
+        if (!mid) return;
+        try {
+          const data = await api("/api/jam/chat/delete", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ messageId: mid }),
+          });
+          if (Array.isArray(data.messages)) jamState.messages = data.messages;
+          renderJamChatListDom();
+        } catch {
+          toast("Không xóa được tin nhắn");
+        }
+      });
+    });
+  }
+
+  function renderJamChatListDom() {
+    const badge = $("#jam-chat-unread-badge");
+    if (badge) {
+      badge.textContent = String(jamState.unreadChatCount || 0);
+      badge.style.display = jamState.unreadChatCount > 0 && jamState.sideTab !== "chat" ? "inline-flex" : "none";
+    }
+    const list = $("#jam-chat-list");
+    if (!list) return;
+    const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 48;
+    list.innerHTML = renderJamChatMarkup();
+    bindJamChatMessageHandlers();
+    if (jamState._scrollChatBottom || nearBottom) {
+      list.scrollTop = list.scrollHeight;
+      jamState._scrollChatBottom = false;
+    }
+  }
+
+  if (window.SoraJamVoice && !window.__jamVoiceSubscribed) {
+    window.__jamVoiceSubscribed = true;
+    window.SoraJamVoice.onChange(() => {
+      if (jamState.inRoom && appState.view === "jam") renderJamVoiceDom();
+    });
+  }
+
   function renderJamView() {
     const stage = $("#main-stage");
     if (!stage) return;
@@ -2299,8 +2520,9 @@
     const offsetSec = (Number(pb.lyricOffsetMs || 0) / 1000).toFixed(1);
     const lat = latencyBadgeInfo();
 
-    // Preserve active search input focus/value across 2s polls
+    // Preserve active search or chat input focus across 1s polls
     const activeSearch = document.activeElement?.id === "jam-search-input";
+    const activeChat = document.activeElement?.id === "jam-chat-input";
     const prevScroll = stage.scrollTop;
 
     stage.innerHTML = `
@@ -2414,32 +2636,54 @@
           </div>
 
           <div class="jam-col-side">
+            <div id="jam-voice-box" class="jam-panel jam-voice-card">
+              ${renderJamVoiceMarkup()}
+            </div>
+
             <div class="jam-panel">
-              <div class="jam-panel-head">
-                <h3>Thành viên <span class="muted-mono">(${jamState.members.length})</span></h3>
-                <button class="chip-btn" id="btn-jam-roles">${canRoles ? "Quản lý Role (Discord)" : "Xem Role"}</button>
+              <div class="jam-side-tabs">
+                <button type="button" class="jam-side-tab ${jamState.sideTab !== "members" ? "active" : ""}" data-jam-stab="chat">
+                  <span>Chat phòng</span>
+                  <span id="jam-chat-unread-badge" class="jam-unread-badge" style="${jamState.unreadChatCount > 0 && jamState.sideTab !== "chat" ? "display:inline-flex" : "display:none"}">${jamState.unreadChatCount}</span>
+                </button>
+                <button type="button" class="jam-side-tab ${jamState.sideTab === "members" ? "active" : ""}" data-jam-stab="members">
+                  <span>Thành viên (${jamState.members.length})</span>
+                </button>
               </div>
-              <div class="jam-members-list">
-                ${jamState.members.map((m) => {
-                  const rColor = safeHex(m.roleColor, "#94A3B8");
-                  const init = (m.displayName || "U").slice(0, 1).toUpperCase();
-                  return `
-                    <div class="jam-member-row">
-                      <span class="jam-member-avatar" style="--rc:${rColor}">${esc(init)}</span>
-                      <div class="jam-member-meta">
-                        <div class="jam-member-name">
-                          <span>${esc(m.displayName)}</span>
-                          ${m.isMe ? `<span class="jam-you-tag">Bạn</span>` : ""}
+
+              ${jamState.sideTab !== "members" ? `
+                <div id="jam-chat-list" class="jam-chat-list">${renderJamChatMarkup()}</div>
+                <form id="jam-chat-form" class="jam-chat-form" autocomplete="off">
+                  <input id="jam-chat-input" class="modal-input jam-chat-input" maxlength="500" value="${esc(jamState.chatDraft)}" placeholder="Nhắn tin trong phòng..." />
+                  <button type="submit" class="primary-btn jam-chat-send" id="btn-jam-chat-send" ${jamState.chatSending ? "disabled" : ""}>Gửi</button>
+                </form>
+              ` : `
+                <div class="jam-panel-head" style="margin-bottom:8px">
+                  <h3>Thành viên <span class="muted-mono">(${jamState.members.length})</span></h3>
+                  <button class="chip-btn" id="btn-jam-roles">${canRoles ? "Quản lý Role (Discord)" : "Xem Role"}</button>
+                </div>
+                <div class="jam-members-list">
+                  ${jamState.members.map((m) => {
+                    const rColor = safeHex(m.roleColor, "#94A3B8");
+                    const init = (m.displayName || "U").slice(0, 1).toUpperCase();
+                    return `
+                      <div class="jam-member-row">
+                        <span class="jam-member-avatar" style="--rc:${rColor}">${esc(init)}</span>
+                        <div class="jam-member-meta">
+                          <div class="jam-member-name">
+                            <span>${esc(m.displayName)}</span>
+                            ${m.isMe ? `<span class="jam-you-tag">Bạn</span>` : ""}
+                          </div>
+                          <div class="jam-member-sub">
+                            <span class="jam-role-badge" style="--rc:${rColor}">${esc(m.roleName)}</span>
+                            <span class="jam-plat-tag">${m.platform === "mobile" ? "Mobile" : "PC"}</span>
+                          </div>
                         </div>
-                        <div class="jam-member-sub">
-                          <span class="jam-role-badge" style="--rc:${rColor}">${esc(m.roleName)}</span>
-                          <span class="jam-plat-tag">${m.platform === "mobile" ? "Mobile" : "PC"}</span>
-                        </div>
-                      </div>
-                      <span class="jam-online-dot ${m.online ? "on" : ""}" title="${m.online ? "Đang trực tuyến" : "Tạm vắng"}"></span>
-                    </div>`;
-                }).join("")}
-              </div>
+                        <span class="jam-online-dot ${m.online ? "on" : ""}" title="${m.online ? "Đang trực tuyến" : "Tạm vắng"}"></span>
+                      </div>`;
+                  }).join("")}
+                </div>
+              `}
             </div>
           </div>
         </div>
@@ -2453,6 +2697,12 @@
         inp.focus();
         inp.setSelectionRange(inp.value.length, inp.value.length);
       }
+    } else if (activeChat) {
+      const cinp = $("#jam-chat-input");
+      if (cinp) {
+        cinp.focus();
+        cinp.setSelectionRange(cinp.value.length, cinp.value.length);
+      }
     }
 
     $("#btn-jam-copy-code")?.addEventListener("click", async () => {
@@ -2465,6 +2715,7 @@
     });
     $("#btn-jam-leave")?.addEventListener("click", async () => {
       stopJamPolling();
+      await window.SoraJamVoice?.leave?.();
       await api("/api/jam/leave", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) }).catch(() => {});
       jamState.inRoom = false;
       jamState.room = null;
@@ -2599,6 +2850,53 @@
     });
 
     $("#btn-jam-roles")?.addEventListener("click", openJamRolesModal);
+
+    bindJamVoiceHandlers();
+    bindJamChatMessageHandlers();
+    const chatList = $("#jam-chat-list");
+    if (chatList) chatList.scrollTop = chatList.scrollHeight;
+
+    stage.querySelectorAll("[data-jam-stab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        jamState.sideTab = btn.dataset.jamStab === "members" ? "members" : "chat";
+        if (jamState.sideTab === "chat") {
+          jamState.unreadChatCount = 0;
+          jamState._scrollChatBottom = true;
+        }
+        renderJamView();
+      });
+    });
+
+    const chatInp = $("#jam-chat-input");
+    chatInp?.addEventListener("input", () => {
+      jamState.chatDraft = chatInp.value;
+    });
+    $("#jam-chat-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const txt = (chatInp?.value || jamState.chatDraft || "").trim();
+      if (!txt || jamState.chatSending) return;
+      jamState.chatSending = true;
+      const sendBtn = $("#btn-jam-chat-send");
+      if (sendBtn) sendBtn.disabled = true;
+      try {
+        const data = await api("/api/jam/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: txt }),
+        });
+        jamState.chatDraft = "";
+        if (chatInp) chatInp.value = "";
+        if (Array.isArray(data.messages)) jamState.messages = data.messages;
+        jamState._scrollChatBottom = true;
+        renderJamChatListDom();
+      } catch (err) {
+        toast(err?.message || "Không gửi được tin nhắn");
+      } finally {
+        jamState.chatSending = false;
+        if (sendBtn) sendBtn.disabled = false;
+        chatInp?.focus();
+      }
+    });
   }
   window.__renderJamView = renderJamView;
 

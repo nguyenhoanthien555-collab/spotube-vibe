@@ -1,5 +1,26 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Chat Chữ Phòng & Voice Chat WebRTC Xuyên Nền Tảng PC ↔ Mobile trong Sora Jam (`2026-12-15 07:24 (+07:00)`)
+
+- **Phiên bản (GIỮ NGUYÊN theo `AGENTS.md` / `RELEASE_RULES.md`, chưa nâng version / chưa push `E:\Spotube_released`)**: Sora PC `v1.9.0`, Sora Mobile `v0.6.0` (`versionCode = 8`). Mọi thay đổi được đẩy lên nhánh dev `nguyenhoanthien555-collab/Spotube` chờ anh kiểm tra & duyệt phát hành (`PC v1.10.0` / `Mobile v0.7.0`).
+- **Firestore Security Rules đã triển khai trực tiếp lên `sora-vibe-cloud` (`firestore.rules`)**:
+  - Mở rộng 3 subcollection dưới `/jam_rooms/{roomCode}` với kiểm tra schema nghiêm ngặt: `/messages/{msgId}` (`allow update: false`, tác giả hoặc Chủ phòng được xóa), `/voice_peers/{peerUid}` (hồ sơ kênh thoại tự quản lý + rejoin an toàn), `/voice_signals/{signalId}` (`{fromUid}__{toUid}`, `offer` / `answer`, `sdp <= 25,000` ký tự, thành viên đọc/ghi, hai đầu hoặc Chủ phòng dọn dẹp).
+- **PC Chat Chữ & WebRTC Voice Mesh (`backend/sora_jam.py`, `backend/server.py`, `main.py`, `frontend/jam_voice.js`, `frontend/features.js`, `frontend/styles.css`, `frontend/index.html`)**:
+  - Backend thêm API `/api/jam/chat`, `/api/jam/chat/delete`, `/api/jam/voice/join`, `/api/jam/voice/state`, `/api/jam/voice/leave`, `/api/jam/voice/signal`, `/api/jam/voice/poll` cùng cache nhắn `1.5s` / voice peer `2s` (TTL `45s`, heartbeat `10s`) và tự dọn signaling khi rời phòng.
+  - WebView2 (`main.py`) tự động cấp quyền Microphone cho `http://127.0.0.1` / `http://localhost`.
+  - Frontend `SoraJamVoice` (`frontend/jam_voice.js`): lưới P2P WebRTC Opus (`echoCancellation`, `noiseSuppression`, `autoGainControl`, Complete-ICE `≤ 1.5s`, tie-break offerer theo `myUid < peer.uid`), WebAudio VAD `120ms` làm sáng vòng xanh khi nói, slider âm lượng `0–150%`, tự giảm nhạc nền `45%` (`Giảm nhạc`), hai tab **`Chat phòng | Thành viên`** có badge đếm tin chưa đọc & giữ nguyên focus khi poll `1s`.
+- **Mobile Chat Chữ & Headless WebRTC Voice Engine (`mobile/src/jam.rs`, `mobile/app/src/jam_client.rs`, `mobile/app/android/.../SoraVoiceEngine.java`, `SoraPlaybackService.java`, `AndroidManifest.xml`, `mobile/app/src/voice.rs`, `mobile/app/src/lib.rs`, `mobile/app/ui/jam.slint`, `sora.slint`, `icons/mic.svg`)**:
+  - `SoraVoiceEngine.java` dùng WebView ẩn `1×1px` (`alpha = 0`) chạy cùng giao thức STUN / Complete-ICE / Opus / VAD 1-1 với PC, tự động định tuyến loa ngoài hoặc tai nghe Bluetooth/dây, xin quyền runtime `RECORD_AUDIO`, và bảo vệ `FOREGROUND_SERVICE_TYPE_MICROPHONE` trong `SoraPlaybackService.java` trên Android 14/15.
+  - Cầu nối JNI `mobile/app/src/voice.rs` + worker `spawn_jam_worker` đồng bộ chat (`1.5s`) và signaling voice (`~1s`), kèm auto-ducking nhạc `45%` không ghi đè `settings.volume` và tự thoát kênh thoại khi bị mời/rời phòng.
+  - Giao diện Mobile `jam.slint`: thanh **Kênh thoại phòng** gọn gàng phía trên dải **4 tab `Chat` (badge chưa đọc) | `Hàng đợi` | `Thành viên` | `Role`** với tin nhắn màu role kiểu Discord.
+- **Kiểm chứng thực tế**:
+  - `node --check frontend/jam_voice.js` & `frontend/features.js`: exit `0`; `py_compile main.py backend/sora_jam.py backend/server.py`: exit `0`.
+  - `tests/test_sora_jam_and_mood.py`: **10/10 OK** (`1.418s`), gồm vòng đời 2 khách & các route `/api/jam/chat`, `/api/jam/voice/*`.
+  - `cargo test --manifest-path mobile\Cargo.toml --target-dir E:\sora_cargo_target`: **44/44 OK (0 warnings)**; `cargo check --manifest-path mobile\app\Cargo.toml --tests`: **0 warnings/errors**.
+  - Live Firestore `sora-vibe-cloud` (`JA6U9Y`): verified HTTP 200 cho `/messages` (gửi/đọc/xóa) + `/voice_peers` + `/voice_signals` (`offer`/`answer` & dọn sạch sau thoát).
+  - Playwright Chrome PC loopback (`v18_pc_jam_chat_voice.png`): `SoraJamVoice.inVoice=true`, slider `125%`, chat + peer vòng xanh đang nói, `0` lỗi console/page.
+  - Build `x86_64` APK: **0 Rust warnings/errors**; kiểm thử trực tiếp trên `Yuna_API35` (`v18_mob_jam_chat_voice.png`, phòng live `5L3DCQ`): gửi tin nhắn thật, chạm `Vào thoại` kích hoạt micro Android 15 (chấm xanh trạng thái), **0 lỗi `logcat`**.
+
 ### Tối ưu đồng bộ Sora Jam `< 40ms` (Microsecond Clock, 250ms PLL, `SEEK_CLOSEST` & Trễ loa) (`2026-12-15 02:42 (+07:00)`)
 
 - **Phiên bản (GIỮ NGUYÊN theo `AGENTS.md`, chưa nâng version / chưa push `E:\Spotube_released`)**: Sora PC `v1.9.0`, Sora Mobile `v0.6.0` (`versionCode = 8`). Mọi thay đổi được đẩy lên nhánh dev `nguyenhoanthien555-collab/Spotube` chờ anh test & duyệt phát hành (`PC v1.9.1` / `Mobile v0.6.1`).

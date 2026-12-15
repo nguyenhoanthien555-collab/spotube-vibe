@@ -1071,6 +1071,501 @@ pub fn send_reaction(
     Ok(room)
 }
 
+use sora_mobile_core::jam::{
+    JamChatMessage, JamVoicePeer, JamVoiceSignal, MAX_CHAT_MESSAGES, MAX_CHAT_TEXT_CHARS,
+    MAX_SDP_CHARS, VOICE_PEER_TTL_MS, make_chat_message_id, normalize_hex_color,
+};
+
+fn parse_bool_field(field: &Value) -> bool {
+    field["booleanValue"].as_bool().unwrap_or(false)
+}
+
+fn clamp_role_name_clean(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        "Thành viên".to_owned()
+    } else {
+        trimmed.chars().take(32).collect()
+    }
+}
+
+fn clean_role_color(raw: &str) -> String {
+    normalize_hex_color(raw).unwrap_or_else(|| "#94A3B8".to_owned())
+}
+
+fn clean_platform(raw: &str) -> &'static str {
+    if raw == "pc" { "pc" } else { PLATFORM_MOBILE }
+}
+
+fn encode_chat_fields(msg: &JamChatMessage) -> Value {
+    json!({
+        "fields": {
+            "id": { "stringValue": msg.id },
+            "uid": { "stringValue": msg.uid },
+            "displayName": { "stringValue": clamp_display_name(&msg.display_name, "Khách") },
+            "roleName": { "stringValue": clamp_role_name_clean(&msg.role_name) },
+            "roleColor": { "stringValue": clean_role_color(&msg.role_color) },
+            "platform": { "stringValue": clean_platform(&msg.platform) },
+            "text": { "stringValue": msg.text },
+            "sentAtMs": { "integerValue": msg.sent_at_ms.max(0).to_string() },
+        }
+    })
+}
+
+fn decode_chat_doc(doc: &Value) -> Option<JamChatMessage> {
+    let fields = doc.get("fields")?.as_object()?;
+    let id = fields.get("id")?.get("stringValue")?.as_str()?.to_owned();
+    let uid = fields.get("uid")?.get("stringValue")?.as_str()?.to_owned();
+    let text = fields.get("text")?.get("stringValue")?.as_str()?.to_owned();
+    if id.is_empty() || uid.is_empty() || text.is_empty() {
+        return None;
+    }
+    Some(JamChatMessage {
+        id,
+        uid,
+        display_name: fields
+            .get("displayName")
+            .and_then(|v| v["stringValue"].as_str())
+            .unwrap_or("Khách")
+            .to_owned(),
+        role_name: fields
+            .get("roleName")
+            .and_then(|v| v["stringValue"].as_str())
+            .unwrap_or("Thành viên")
+            .to_owned(),
+        role_color: clean_role_color(
+            fields
+                .get("roleColor")
+                .and_then(|v| v["stringValue"].as_str())
+                .unwrap_or("#94A3B8"),
+        ),
+        platform: clean_platform(
+            fields
+                .get("platform")
+                .and_then(|v| v["stringValue"].as_str())
+                .unwrap_or("pc"),
+        )
+        .to_owned(),
+        text,
+        sent_at_ms: fields.get("sentAtMs").map_or(0, parse_int_field).max(0),
+    })
+}
+
+fn encode_voice_peer_fields(peer: &JamVoicePeer) -> Value {
+    json!({
+        "fields": {
+            "uid": { "stringValue": peer.uid },
+            "displayName": { "stringValue": clamp_display_name(&peer.display_name, "Khách") },
+            "roleName": { "stringValue": clamp_role_name_clean(&peer.role_name) },
+            "roleColor": { "stringValue": clean_role_color(&peer.role_color) },
+            "platform": { "stringValue": clean_platform(&peer.platform) },
+            "muted": { "booleanValue": peer.muted },
+            "deafened": { "booleanValue": peer.deafened },
+            "speaking": { "booleanValue": peer.speaking },
+            "sessionId": { "stringValue": peer.session_id.chars().take(40).collect::<String>() },
+            "joinedAtMs": { "integerValue": peer.joined_at_ms.max(0).to_string() },
+            "lastSeenMs": { "integerValue": peer.last_seen_ms.max(0).to_string() },
+        }
+    })
+}
+
+fn decode_voice_peer_doc(doc: &Value) -> Option<JamVoicePeer> {
+    let fields = doc.get("fields")?.as_object()?;
+    let uid = fields.get("uid")?.get("stringValue")?.as_str()?.to_owned();
+    let session_id = fields
+        .get("sessionId")
+        .and_then(|v| v["stringValue"].as_str())
+        .unwrap_or("")
+        .to_owned();
+    if uid.is_empty() || session_id.is_empty() {
+        return None;
+    }
+    Some(JamVoicePeer {
+        uid,
+        display_name: fields
+            .get("displayName")
+            .and_then(|v| v["stringValue"].as_str())
+            .unwrap_or("Khách")
+            .to_owned(),
+        role_name: fields
+            .get("roleName")
+            .and_then(|v| v["stringValue"].as_str())
+            .unwrap_or("Thành viên")
+            .to_owned(),
+        role_color: clean_role_color(
+            fields
+                .get("roleColor")
+                .and_then(|v| v["stringValue"].as_str())
+                .unwrap_or("#94A3B8"),
+        ),
+        platform: clean_platform(
+            fields
+                .get("platform")
+                .and_then(|v| v["stringValue"].as_str())
+                .unwrap_or("pc"),
+        )
+        .to_owned(),
+        muted: fields.get("muted").is_some_and(parse_bool_field),
+        deafened: fields.get("deafened").is_some_and(parse_bool_field),
+        speaking: fields.get("speaking").is_some_and(parse_bool_field),
+        session_id,
+        joined_at_ms: fields.get("joinedAtMs").map_or(0, parse_int_field).max(0),
+        last_seen_ms: fields.get("lastSeenMs").map_or(0, parse_int_field).max(0),
+    })
+}
+
+fn encode_voice_signal_fields(sig: &JamVoiceSignal) -> Result<Value, String> {
+    let from_uid = validate_uid(&sig.from_uid)?;
+    let to_uid = validate_uid(&sig.to_uid)?;
+    if from_uid == to_uid {
+        return Err("Không thể gửi tín hiệu WebRTC cho chính mình.".into());
+    }
+    let kind = sig.kind.trim().to_ascii_lowercase();
+    if kind != "offer" && kind != "answer" {
+        return Err("Loại tín hiệu WebRTC không hợp lệ.".into());
+    }
+    let session_id: String = sig
+        .session_id
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(40)
+        .collect();
+    if session_id.is_empty() {
+        return Err("Thiếu sessionId WebRTC.".into());
+    }
+    if sig.sdp.is_empty() || sig.sdp.len() > MAX_SDP_CHARS {
+        return Err("SDP WebRTC vượt quá giới hạn.".into());
+    }
+    Ok(json!({
+        "fields": {
+            "fromUid": { "stringValue": from_uid },
+            "toUid": { "stringValue": to_uid },
+            "sessionId": { "stringValue": session_id },
+            "kind": { "stringValue": kind },
+            "sdp": { "stringValue": sig.sdp },
+            "createdAtMs": { "integerValue": sig.created_at_ms.max(0).to_string() },
+        }
+    }))
+}
+
+fn decode_voice_signal_doc(doc: &Value) -> Option<JamVoiceSignal> {
+    let fields = doc.get("fields")?.as_object()?;
+    let from_uid = fields.get("fromUid")?.get("stringValue")?.as_str()?.to_owned();
+    let to_uid = fields.get("toUid")?.get("stringValue")?.as_str()?.to_owned();
+    let session_id = fields
+        .get("sessionId")?
+        .get("stringValue")?
+        .as_str()?
+        .to_owned();
+    let kind = fields.get("kind")?.get("stringValue")?.as_str()?.to_owned();
+    let sdp = fields.get("sdp")?.get("stringValue")?.as_str()?.to_owned();
+    if from_uid.is_empty() || to_uid.is_empty() || sdp.is_empty() {
+        return None;
+    }
+    Some(JamVoiceSignal {
+        from_uid,
+        to_uid,
+        session_id,
+        kind,
+        sdp,
+        created_at_ms: fields.get("createdAtMs").map_or(0, parse_int_field).max(0),
+    })
+}
+
+pub fn send_chat_message(
+    cfg: &JamConfig,
+    identity: &JamIdentity,
+    room_code: &str,
+    role_name: &str,
+    role_color: &str,
+    text: &str,
+    now_server_ms: i64,
+) -> Result<JamChatMessage, String> {
+    let code = validate_room_code(room_code)?;
+    let uid = validate_uid(&identity.uid)?;
+    let clean_text = text.trim();
+    if clean_text.is_empty() {
+        return Err("Nội dung tin nhắn không được để trống.".into());
+    }
+    if clean_text.chars().count() > MAX_CHAT_TEXT_CHARS {
+        return Err(format!("Tin nhắn tối đa {MAX_CHAT_TEXT_CHARS} ký tự."));
+    }
+    let msg_id = make_chat_message_id(uid);
+    let msg = JamChatMessage {
+        id: msg_id.clone(),
+        uid: uid.to_owned(),
+        display_name: clamp_display_name(&identity.display_name, "Khách"),
+        role_name: clamp_role_name_clean(role_name),
+        role_color: clean_role_color(role_color),
+        platform: PLATFORM_MOBILE.to_owned(),
+        text: clean_text.to_owned(),
+        sent_at_ms: now_server_ms.max(0),
+    };
+    let body = encode_chat_fields(&msg);
+    let url = format!(
+        "{}/jam_rooms/{code}/messages/{msg_id}?currentDocument.exists=false",
+        cfg.firestore_base_url()
+    );
+    let reply = patch_fields(&url, &identity.id_token, &[], &body)?;
+    if !(200..300).contains(&reply.status) {
+        return Err(parse_firebase_error(reply.status, &reply.body));
+    }
+    Ok(msg)
+}
+
+pub fn list_chat_messages(
+    cfg: &JamConfig,
+    id_token: &str,
+    room_code: &str,
+) -> Result<Vec<JamChatMessage>, String> {
+    let code = validate_room_code(room_code)?;
+    let url = format!(
+        "{}/jam_rooms/{code}/messages?pageSize=120",
+        cfg.firestore_base_url()
+    );
+    let (doc_opt, _) = get_doc(&url, id_token)?;
+    let Some(doc) = doc_opt else {
+        return Ok(Vec::new());
+    };
+    let mut msgs: Vec<JamChatMessage> = doc["documents"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(decode_chat_doc)
+        .collect();
+    msgs.sort_by(|a, b| a.sent_at_ms.cmp(&b.sent_at_ms).then_with(|| a.id.cmp(&b.id)));
+    if msgs.len() > MAX_CHAT_MESSAGES {
+        let extra = msgs.len() - MAX_CHAT_MESSAGES;
+        msgs.drain(..extra);
+    }
+    Ok(msgs)
+}
+
+pub fn delete_chat_message(
+    cfg: &JamConfig,
+    id_token: &str,
+    room_code: &str,
+    msg_id: &str,
+) -> Result<(), String> {
+    let code = validate_room_code(room_code)?;
+    let clean_id = msg_id.trim();
+    if clean_id.is_empty()
+        || clean_id.len() > 40
+        || !clean_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err("Mã tin nhắn không hợp lệ.".into());
+    }
+    let url = format!(
+        "{}/jam_rooms/{code}/messages/{clean_id}",
+        cfg.firestore_base_url()
+    );
+    delete_ignore_404(&url, id_token)
+}
+
+pub fn upsert_voice_peer(
+    cfg: &JamConfig,
+    identity: &JamIdentity,
+    room_code: &str,
+    peer: &JamVoicePeer,
+) -> Result<(), String> {
+    let code = validate_room_code(room_code)?;
+    let uid = validate_uid(&identity.uid)?;
+    if peer.uid != uid {
+        return Err("UID kênh thoại không khớp tài khoản hiện tại.".into());
+    }
+    let body = encode_voice_peer_fields(peer);
+    let url = format!(
+        "{}/jam_rooms/{code}/voice_peers/{uid}",
+        cfg.firestore_base_url()
+    );
+    let reply = patch_fields(&url, &identity.id_token, &[], &body)?;
+    if !(200..300).contains(&reply.status) {
+        return Err(parse_firebase_error(reply.status, &reply.body));
+    }
+    Ok(())
+}
+
+pub fn update_voice_peer_state(
+    cfg: &JamConfig,
+    identity: &JamIdentity,
+    room_code: &str,
+    role_name: &str,
+    role_color: &str,
+    session_id: &str,
+    joined_at_ms: i64,
+    muted: bool,
+    deafened: bool,
+    speaking: bool,
+    last_seen_ms: i64,
+) -> Result<(), String> {
+    let code = validate_room_code(room_code)?;
+    let uid = validate_uid(&identity.uid)?;
+    let peer = JamVoicePeer {
+        uid: uid.to_owned(),
+        display_name: clamp_display_name(&identity.display_name, "Khách"),
+        role_name: clamp_role_name_clean(role_name),
+        role_color: clean_role_color(role_color),
+        platform: PLATFORM_MOBILE.to_owned(),
+        muted,
+        deafened,
+        speaking,
+        session_id: session_id.to_owned(),
+        joined_at_ms: joined_at_ms.max(0),
+        last_seen_ms: last_seen_ms.max(0),
+    };
+    let body = encode_voice_peer_fields(&peer);
+    let url = format!(
+        "{}/jam_rooms/{code}/voice_peers/{uid}",
+        cfg.firestore_base_url()
+    );
+    let reply = patch_fields(
+        &url,
+        &identity.id_token,
+        &["muted", "deafened", "speaking", "lastSeenMs"],
+        &body,
+    )?;
+    if !(200..300).contains(&reply.status) {
+        return Err(parse_firebase_error(reply.status, &reply.body));
+    }
+    Ok(())
+}
+
+pub fn delete_voice_peer(
+    cfg: &JamConfig,
+    id_token: &str,
+    room_code: &str,
+    uid: &str,
+) -> Result<(), String> {
+    let code = validate_room_code(room_code)?;
+    let clean_uid = validate_uid(uid)?;
+    let url = format!(
+        "{}/jam_rooms/{code}/voice_peers/{clean_uid}",
+        cfg.firestore_base_url()
+    );
+    delete_ignore_404(&url, id_token)
+}
+
+pub fn list_voice_peers(
+    cfg: &JamConfig,
+    id_token: &str,
+    room_code: &str,
+    server_now_ms: i64,
+) -> Result<Vec<JamVoicePeer>, String> {
+    let code = validate_room_code(room_code)?;
+    let url = format!(
+        "{}/jam_rooms/{code}/voice_peers?pageSize=60",
+        cfg.firestore_base_url()
+    );
+    let (doc_opt, _) = get_doc(&url, id_token)?;
+    let Some(doc) = doc_opt else {
+        return Ok(Vec::new());
+    };
+    let mut peers: Vec<JamVoicePeer> = doc["documents"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(decode_voice_peer_doc)
+        .filter(|p| (server_now_ms - p.last_seen_ms) <= VOICE_PEER_TTL_MS)
+        .collect();
+    peers.sort_by(|a, b| a.joined_at_ms.cmp(&b.joined_at_ms).then_with(|| a.uid.cmp(&b.uid)));
+    Ok(peers)
+}
+
+pub fn send_voice_signal(
+    cfg: &JamConfig,
+    identity: &JamIdentity,
+    room_code: &str,
+    to_uid: &str,
+    session_id: &str,
+    kind: &str,
+    sdp: &str,
+    created_at_ms: i64,
+) -> Result<(), String> {
+    let code = validate_room_code(room_code)?;
+    let from_uid = validate_uid(&identity.uid)?;
+    let clean_to = validate_uid(to_uid)?;
+    let sig = JamVoiceSignal {
+        from_uid: from_uid.to_owned(),
+        to_uid: clean_to.to_owned(),
+        session_id: session_id.to_owned(),
+        kind: kind.to_owned(),
+        sdp: sdp.to_owned(),
+        created_at_ms,
+    };
+    let body = encode_voice_signal_fields(&sig)?;
+    let sig_id = format!("{from_uid}__{clean_to}");
+    let url = format!(
+        "{}/jam_rooms/{code}/voice_signals/{sig_id}",
+        cfg.firestore_base_url()
+    );
+    let reply = patch_fields(&url, &identity.id_token, &[], &body)?;
+    if !(200..300).contains(&reply.status) {
+        return Err(parse_firebase_error(reply.status, &reply.body));
+    }
+    Ok(())
+}
+
+pub fn list_voice_signals_for_uid(
+    cfg: &JamConfig,
+    id_token: &str,
+    room_code: &str,
+    my_uid: &str,
+) -> Result<Vec<JamVoiceSignal>, String> {
+    let code = validate_room_code(room_code)?;
+    let clean_uid = validate_uid(my_uid)?;
+    let url = format!(
+        "{}/jam_rooms/{code}/voice_signals?pageSize=100",
+        cfg.firestore_base_url()
+    );
+    let (doc_opt, _) = get_doc(&url, id_token)?;
+    let Some(doc) = doc_opt else {
+        return Ok(Vec::new());
+    };
+    Ok(doc["documents"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(decode_voice_signal_doc)
+        .filter(|s| s.to_uid == clean_uid)
+        .collect())
+}
+
+pub fn delete_outgoing_voice_signals(
+    cfg: &JamConfig,
+    id_token: &str,
+    room_code: &str,
+    my_uid: &str,
+) {
+    let Ok(code) = validate_room_code(room_code) else {
+        return;
+    };
+    let Ok(clean_uid) = validate_uid(my_uid) else {
+        return;
+    };
+    let url = format!(
+        "{}/jam_rooms/{code}/voice_signals?pageSize=100",
+        cfg.firestore_base_url()
+    );
+    let Ok((Some(doc), _)) = get_doc(&url, id_token) else {
+        return;
+    };
+    for raw in doc["documents"].as_array().into_iter().flatten() {
+        if let Some(sig) = decode_voice_signal_doc(raw)
+            && sig.from_uid == clean_uid
+            && let Ok(clean_to) = validate_uid(&sig.to_uid)
+        {
+            let del_url = format!(
+                "{}/jam_rooms/{code}/voice_signals/{clean_uid}__{clean_to}",
+                cfg.firestore_base_url()
+            );
+            let _ = delete_ignore_404(&del_url, id_token);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1118,5 +1613,65 @@ mod tests {
         assert!(validate_uid("guest_abc-12.3").is_ok());
         assert!(validate_uid("../evil").is_err());
         assert!(validate_uid("").is_err());
+    }
+
+    #[test]
+    fn encodes_and_decodes_chat_voice_peer_and_signal_matching_firestore_rules() {
+        let msg = JamChatMessage {
+            id: "m_1234567890".into(),
+            uid: "user_a".into(),
+            display_name: "Alice".into(),
+            role_name: "DJ".into(),
+            role_color: "#22C55E".into(),
+            platform: "mobile".into(),
+            text: "Xin chào phòng Jam!".into(),
+            sent_at_ms: 1_700_000_001_000,
+        };
+        let encoded_msg = encode_chat_fields(&msg);
+        assert_eq!(encoded_msg["fields"].as_object().unwrap().len(), 8);
+        assert_eq!(decode_chat_doc(&encoded_msg).unwrap(), msg);
+
+        let peer = JamVoicePeer {
+            uid: "user_a".into(),
+            display_name: "Alice".into(),
+            role_name: "DJ".into(),
+            role_color: "#22C55E".into(),
+            platform: "mobile".into(),
+            muted: false,
+            deafened: true,
+            speaking: true,
+            session_id: "vs_abc123".into(),
+            joined_at_ms: 1000,
+            last_seen_ms: 2000,
+        };
+        let encoded_peer = encode_voice_peer_fields(&peer);
+        let p_fields = encoded_peer["fields"].as_object().unwrap();
+        assert_eq!(p_fields.len(), 11);
+        assert_eq!(p_fields["deafened"]["booleanValue"], true);
+        assert_eq!(decode_voice_peer_doc(&encoded_peer).unwrap(), peer);
+
+        let sig = JamVoiceSignal {
+            from_uid: "user_a".into(),
+            to_uid: "user_b".into(),
+            session_id: "vs_abc123".into(),
+            kind: "offer".into(),
+            sdp: "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n".into(),
+            created_at_ms: 3000,
+        };
+        let encoded_sig = encode_voice_signal_fields(&sig).unwrap();
+        assert_eq!(encoded_sig["fields"].as_object().unwrap().len(), 6);
+        assert_eq!(decode_voice_signal_doc(&encoded_sig).unwrap(), sig);
+
+        let bad_self = JamVoiceSignal {
+            to_uid: "user_a".into(),
+            ..sig.clone()
+        };
+        assert!(encode_voice_signal_fields(&bad_self).is_err());
+
+        let bad_kind = JamVoiceSignal {
+            kind: "candidate".into(),
+            ..sig
+        };
+        assert!(encode_voice_signal_fields(&bad_kind).is_err());
     }
 }

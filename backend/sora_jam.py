@@ -60,6 +60,11 @@ MAX_ROLES = 10
 MAX_REACTIONS = 12
 MAX_KICKED_UIDS = 50
 MAX_STATE_JSON_CHARS = 220_000
+MAX_CHAT_TEXT_CHARS = 500
+MAX_CHAT_MESSAGES = 80
+MAX_SDP_CHARS = 25_000
+VOICE_PEER_TTL_MS = 45_000
+VOICE_HEARTBEAT_INTERVAL_MS = 10_000
 
 CLOCK_REFRESH_MS = 5 * 60 * 1000
 HEARTBEAT_INTERVAL_MS = 12_000
@@ -582,6 +587,136 @@ def _fs_str(fields: dict[str, Any], key: str, default: str = "") -> str:
     return default
 
 
+def _fs_bool(fields: dict[str, Any], key: str, default: bool = False) -> bool:
+    val = fields.get(key)
+    if isinstance(val, dict) and "booleanValue" in val:
+        return bool(val["booleanValue"])
+    return default
+
+
+def encode_chat_fields(
+    *,
+    msg_id: str,
+    uid: str,
+    display_name: str,
+    role_name: str,
+    role_color: str,
+    platform: str,
+    text: str,
+    sent_at_ms: int,
+) -> dict[str, Any]:
+    clean_text = "\n".join(ln.rstrip() for ln in str(text or "").replace("\r\n", "\n").split("\n")).strip()
+    if not clean_text:
+        raise ValueError("Nội dung tin nhắn không được để trống.")
+    return {
+        "id": {"stringValue": str(msg_id)[:40]},
+        "uid": {"stringValue": str(uid)[:128]},
+        "displayName": {"stringValue": sanitize_display_name(display_name, "User")},
+        "roleName": {"stringValue": (str(role_name or "Thành viên").strip()[:MAX_ROLE_NAME_CHARS] or "Thành viên")},
+        "roleColor": {"stringValue": validate_role_color(role_color)},
+        "platform": {"stringValue": "mobile" if platform == "mobile" else "pc"},
+        "text": {"stringValue": clean_text[:MAX_CHAT_TEXT_CHARS]},
+        "sentAtMs": {"integerValue": str(max(0, int(sent_at_ms)))},
+    }
+
+
+def decode_chat_doc(doc: dict[str, Any]) -> dict[str, Any]:
+    fields = doc.get("fields") if isinstance(doc.get("fields"), dict) else {}
+    return {
+        "id": _fs_str(fields, "id", ""),
+        "uid": _fs_str(fields, "uid", ""),
+        "displayName": _fs_str(fields, "displayName", "User"),
+        "roleName": _fs_str(fields, "roleName", "Thành viên"),
+        "roleColor": validate_role_color(_fs_str(fields, "roleColor", "#94A3B8")),
+        "platform": _fs_str(fields, "platform", "pc"),
+        "text": _fs_str(fields, "text", ""),
+        "sentAtMs": max(0, _fs_int(fields, "sentAtMs", 0)),
+    }
+
+
+def encode_voice_peer_fields(
+    *,
+    uid: str,
+    display_name: str,
+    role_name: str,
+    role_color: str,
+    platform: str,
+    muted: bool,
+    deafened: bool,
+    speaking: bool,
+    session_id: str,
+    joined_at_ms: int,
+    last_seen_ms: int,
+) -> dict[str, Any]:
+    return {
+        "uid": {"stringValue": str(uid)[:128]},
+        "displayName": {"stringValue": sanitize_display_name(display_name, "User")},
+        "roleName": {"stringValue": (str(role_name or "Thành viên").strip()[:MAX_ROLE_NAME_CHARS] or "Thành viên")},
+        "roleColor": {"stringValue": validate_role_color(role_color)},
+        "platform": {"stringValue": "mobile" if platform == "mobile" else "pc"},
+        "muted": {"booleanValue": bool(muted)},
+        "deafened": {"booleanValue": bool(deafened)},
+        "speaking": {"booleanValue": bool(speaking)},
+        "sessionId": {"stringValue": str(session_id)[:40]},
+        "joinedAtMs": {"integerValue": str(max(0, int(joined_at_ms)))},
+        "lastSeenMs": {"integerValue": str(max(0, int(last_seen_ms)))},
+    }
+
+
+def decode_voice_peer_doc(doc: dict[str, Any]) -> dict[str, Any]:
+    fields = doc.get("fields") if isinstance(doc.get("fields"), dict) else {}
+    return {
+        "uid": _fs_str(fields, "uid", ""),
+        "displayName": _fs_str(fields, "displayName", "User"),
+        "roleName": _fs_str(fields, "roleName", "Thành viên"),
+        "roleColor": validate_role_color(_fs_str(fields, "roleColor", "#94A3B8")),
+        "platform": _fs_str(fields, "platform", "pc"),
+        "muted": _fs_bool(fields, "muted", False),
+        "deafened": _fs_bool(fields, "deafened", False),
+        "speaking": _fs_bool(fields, "speaking", False),
+        "sessionId": _fs_str(fields, "sessionId", ""),
+        "joinedAtMs": max(0, _fs_int(fields, "joinedAtMs", 0)),
+        "lastSeenMs": max(0, _fs_int(fields, "lastSeenMs", 0)),
+    }
+
+
+def encode_voice_signal_fields(
+    *,
+    from_uid: str,
+    to_uid: str,
+    session_id: str,
+    kind: str,
+    sdp: str,
+    created_at_ms: int,
+) -> dict[str, Any]:
+    clean_kind = str(kind or "").strip().lower()
+    if clean_kind not in ("offer", "answer"):
+        raise ValueError("Loại tín hiệu WebRTC không hợp lệ.")
+    clean_sdp = str(sdp or "")
+    if not clean_sdp or len(clean_sdp) > MAX_SDP_CHARS:
+        raise ValueError("SDP WebRTC không hợp lệ hoặc vượt quá giới hạn.")
+    return {
+        "fromUid": {"stringValue": str(from_uid)[:128]},
+        "toUid": {"stringValue": str(to_uid)[:128]},
+        "sessionId": {"stringValue": str(session_id)[:40]},
+        "kind": {"stringValue": clean_kind},
+        "sdp": {"stringValue": clean_sdp},
+        "createdAtMs": {"integerValue": str(max(0, int(created_at_ms)))},
+    }
+
+
+def decode_voice_signal_doc(doc: dict[str, Any]) -> dict[str, Any]:
+    fields = doc.get("fields") if isinstance(doc.get("fields"), dict) else {}
+    return {
+        "fromUid": _fs_str(fields, "fromUid", ""),
+        "toUid": _fs_str(fields, "toUid", ""),
+        "sessionId": _fs_str(fields, "sessionId", ""),
+        "kind": _fs_str(fields, "kind", ""),
+        "sdp": _fs_str(fields, "sdp", ""),
+        "createdAtMs": max(0, _fs_int(fields, "createdAtMs", 0)),
+    }
+
+
 def encode_room_fields(
     *,
     room_code: str,
@@ -696,6 +831,19 @@ class SoraJamService:
         self._cached_members: list[dict[str, Any]] = []
         self._cached_members_at_ms: int = 0
         self._cached_members_room: str = ""
+        self._cached_messages: list[dict[str, Any]] = []
+        self._cached_messages_at_ms: int = 0
+        self._cached_messages_room: str = ""
+        self._cached_voice_peers: list[dict[str, Any]] = []
+        self._cached_voice_peers_at_ms: int = 0
+        self._cached_voice_peers_room: str = ""
+        self._in_voice: bool = False
+        self._voice_session_id: str = ""
+        self._voice_muted: bool = False
+        self._voice_deafened: bool = False
+        self._voice_speaking: bool = False
+        self._voice_joined_at_ms: int = 0
+        self._last_voice_hb_ms: int = 0
         self._load_guest()
 
     def _invalidate_members_cache(self) -> None:
@@ -703,6 +851,24 @@ class SoraJamService:
             self._cached_members = []
             self._cached_members_at_ms = 0
             self._cached_members_room = ""
+
+    def _invalidate_room_subcaches(self, *, reset_voice: bool = False) -> None:
+        with self._lock:
+            self._cached_members = []
+            self._cached_members_at_ms = 0
+            self._cached_members_room = ""
+            self._cached_messages = []
+            self._cached_messages_at_ms = 0
+            self._cached_messages_room = ""
+            self._cached_voice_peers = []
+            self._cached_voice_peers_at_ms = 0
+            self._cached_voice_peers_room = ""
+            if reset_voice:
+                self._in_voice = False
+                self._voice_session_id = ""
+                self._voice_speaking = False
+                self._voice_joined_at_ms = 0
+                self._last_voice_hb_ms = 0
 
     def _load_guest(self) -> None:
         if not self.guest_path.exists():
@@ -1123,12 +1289,19 @@ class SoraJamService:
         with self._lock:
             offset_ms = self._clock.offset_ms
             rtt_ms = self._clock.rtt_ms
+            code = room_pub.get("roomCode") or ""
+            messages = list(self._cached_messages) if (not kicked and self._cached_messages_room == code) else []
+            voice_peers = list(self._cached_voice_peers) if (not kicked and self._cached_voice_peers_room == code) else []
+            in_voice = bool(self._in_voice and not kicked)
         return {
             "inRoom": not kicked,
             "kicked": kicked,
             "room": room_pub,
             "members": enriched_members,
             "me": my_member,
+            "messages": messages,
+            "voicePeers": voice_peers,
+            "inVoice": in_voice,
             "clockOffsetMs": offset_ms,
             "rttMs": rtt_ms,
             "serverNowMs": srv_now,
@@ -1361,12 +1534,14 @@ class SoraJamService:
     def leave_room(self, *, delete_room: bool = False) -> dict[str, Any]:
         with self._lock:
             code = self._active_room_code
+            was_voice = self._in_voice
             self._active_room_code = ""
             self._last_heartbeat_ms = 0
-        self._invalidate_members_cache()
         if code and is_valid_room_code(code):
             try:
                 ident = self._ensure_identity()
+                if was_voice:
+                    self._cleanup_voice_remote(code, ident)
                 try:
                     self._fs_delete(f"jam_rooms/{code}/members/{ident['uid']}", ident["idToken"])
                 except Exception:
@@ -1377,13 +1552,14 @@ class SoraJamService:
                         self._fs_delete(f"jam_rooms/{code}", ident["idToken"])
             except Exception:
                 pass
+        self._invalidate_room_subcaches(reset_voice=True)
         return {"ok": True, "inRoom": False, "status": self.status()}
 
     def get_state(self) -> dict[str, Any]:
         with self._lock:
             code = self._active_room_code
         if not code:
-            return {"inRoom": False, "kicked": False, "room": None, "members": [], "me": None, "status": self.status()}
+            return {"inRoom": False, "kicked": False, "room": None, "members": [], "me": None, "messages": [], "voicePeers": [], "inVoice": False, "status": self.status()}
         ident = self._ensure_identity()
         with self._lock:
             should_sync_clock = self._clock.needs_refresh()
@@ -1397,14 +1573,14 @@ class SoraJamService:
         if not raw_room:
             with self._lock:
                 self._active_room_code = ""
-            self._invalidate_members_cache()
-            return {"inRoom": False, "kicked": False, "closed": True, "room": None, "members": [], "me": None, "status": self.status()}
+            self._invalidate_room_subcaches(reset_voice=True)
+            return {"inRoom": False, "kicked": False, "closed": True, "room": None, "members": [], "me": None, "messages": [], "voicePeers": [], "inVoice": False, "status": self.status()}
 
         room = decode_room_doc(raw_room)
         if ident["uid"] in (room["state"].get("kickedUids") or []):
             with self._lock:
                 self._active_room_code = ""
-            self._invalidate_members_cache()
+            self._invalidate_room_subcaches(reset_voice=True)
             try:
                 self._fs_delete(f"jam_rooms/{code}/members/{ident['uid']}", ident["idToken"])
             except Exception:
@@ -1421,6 +1597,14 @@ class SoraJamService:
                 or (now_local - self._cached_members_at_ms) >= 5_000
             )
             members = list(self._cached_members) if not need_members else []
+            need_msgs = (
+                self._cached_messages_room != code
+                or (now_local - self._cached_messages_at_ms) >= 1_500
+            )
+            need_voice = (
+                self._cached_voice_peers_room != code
+                or (now_local - self._cached_voice_peers_at_ms) >= 2_000
+            )
 
         if need_members:
             raw_members = self._fs_list(f"jam_rooms/{code}/members", ident["idToken"])
@@ -1429,6 +1613,17 @@ class SoraJamService:
                 self._cached_members = list(members)
                 self._cached_members_at_ms = _now_ms()
                 self._cached_members_room = code
+
+        if need_msgs:
+            try:
+                self._refresh_messages_unlocked(code, ident["idToken"])
+            except Exception:
+                pass
+        if need_voice:
+            try:
+                self._refresh_voice_peers_unlocked(code, ident["idToken"])
+            except Exception:
+                pass
 
         me_doc = next((m for m in members if m["uid"] == ident["uid"]), None)
         if do_hb and me_doc is not None:
@@ -1741,3 +1936,268 @@ class SoraJamService:
             )
 
         return self._mutate_room(_apply)
+
+    # --- Chat & WebRTC Voice Chat (PC <-> Mobile) ---
+    def _resolve_self_role_info(self, room_code: str, ident: dict[str, Any]) -> tuple[str, str]:
+        with self._lock:
+            cached_m = list(self._cached_members) if self._cached_members_room == room_code else []
+        me_doc = next((m for m in cached_m if m.get("uid") == ident["uid"]), None)
+        if me_doc is None:
+            raw_mem = self._fs_get(f"jam_rooms/{room_code}/members/{ident['uid']}", ident["idToken"])
+            if raw_mem:
+                me_doc = decode_member_doc(raw_mem)
+        raw_room = self._fs_get(f"jam_rooms/{room_code}", ident["idToken"])
+        room = decode_room_doc(raw_room) if raw_room else {"hostUid": "", "state": default_jam_state()}
+        role_id = (me_doc or {}).get("roleId") or ("host" if room.get("hostUid") == ident["uid"] else "member")
+        role_obj = find_role(room["state"], role_id)
+        return str(role_obj.get("name") or "Thành viên")[:MAX_ROLE_NAME_CHARS], validate_role_color(role_obj.get("color"))
+
+    def _refresh_messages_unlocked(self, room_code: str, id_token: str) -> list[dict[str, Any]]:
+        raw_docs = self._fs_list(f"jam_rooms/{room_code}/messages", id_token)
+        msgs = [decode_chat_doc(d) for d in raw_docs]
+        msgs = [m for m in msgs if m["id"] and m["text"]]
+        msgs.sort(key=lambda m: (m["sentAtMs"], m["id"]))
+        msgs = msgs[-MAX_CHAT_MESSAGES:]
+        with self._lock:
+            self._cached_messages = list(msgs)
+            self._cached_messages_at_ms = _now_ms()
+            self._cached_messages_room = room_code
+        return msgs
+
+    def _refresh_voice_peers_unlocked(self, room_code: str, id_token: str) -> list[dict[str, Any]]:
+        raw_docs = self._fs_list(f"jam_rooms/{room_code}/voice_peers", id_token)
+        srv_now = self._server_now_ms()
+        peers = [decode_voice_peer_doc(d) for d in raw_docs]
+        active = [
+            p for p in peers
+            if p["uid"] and p["sessionId"] and (srv_now - int(p["lastSeenMs"] or 0)) <= VOICE_PEER_TTL_MS
+        ]
+        active.sort(key=lambda p: (p["joinedAtMs"], p["uid"]))
+        with self._lock:
+            self._cached_voice_peers = list(active)
+            self._cached_voice_peers_at_ms = _now_ms()
+            self._cached_voice_peers_room = room_code
+        return active
+
+    def send_chat(self, text: str) -> dict[str, Any]:
+        room_code = self._require_active_room()
+        ident = self._ensure_identity()
+        role_name, role_color = self._resolve_self_role_info(room_code, ident)
+        msg_id = f"m_{uuid.uuid4().hex[:14]}"
+        sent_at = self._server_now_ms()
+        fields = encode_chat_fields(
+            msg_id=msg_id,
+            uid=ident["uid"],
+            display_name=ident["displayName"],
+            role_name=role_name,
+            role_color=role_color,
+            platform="pc",
+            text=text,
+            sent_at_ms=sent_at,
+        )
+        code, _, err = self._fs_patch(
+            f"jam_rooms/{room_code}/messages/{msg_id}",
+            ident["idToken"],
+            fields,
+            exists=False,
+        )
+        if not (200 <= code < 300):
+            raise RuntimeError(_translate_firebase_error(code, err))
+        msg = decode_chat_doc({"fields": fields})
+        msgs = self._refresh_messages_unlocked(room_code, ident["idToken"])
+        return {"ok": True, "message": msg, "messages": msgs}
+
+    def delete_chat(self, message_id: str) -> dict[str, Any]:
+        mid = str(message_id or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", mid):
+            raise ValueError("Mã tin nhắn không hợp lệ.")
+        room_code = self._require_active_room()
+        ident = self._ensure_identity()
+        self._fs_delete(f"jam_rooms/{room_code}/messages/{mid}", ident["idToken"])
+        msgs = self._refresh_messages_unlocked(room_code, ident["idToken"])
+        return {"ok": True, "messages": msgs}
+
+    def _cleanup_voice_remote(self, room_code: str, ident: dict[str, Any]) -> None:
+        my_uid = ident["uid"]
+        try:
+            self._fs_delete(f"jam_rooms/{room_code}/voice_peers/{my_uid}", ident["idToken"])
+        except Exception:
+            pass
+        try:
+            raw_sigs = self._fs_list(f"jam_rooms/{room_code}/voice_signals", ident["idToken"])
+            for d in raw_sigs:
+                sig = decode_voice_signal_doc(d)
+                if sig["fromUid"] == my_uid and sig["toUid"]:
+                    try:
+                        self._fs_delete(
+                            f"jam_rooms/{room_code}/voice_signals/{my_uid}__{sig['toUid']}",
+                            ident["idToken"],
+                        )
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+    def join_voice(
+        self,
+        session_id: str,
+        *,
+        muted: bool = False,
+        deafened: bool = False,
+    ) -> dict[str, Any]:
+        room_code = self._require_active_room()
+        sid = re.sub(r"[^A-Za-z0-9_-]", "", str(session_id or "")).strip()[:40]
+        if not sid:
+            sid = f"vs_{uuid.uuid4().hex[:12]}"
+        ident = self._ensure_identity()
+        role_name, role_color = self._resolve_self_role_info(room_code, ident)
+        srv_now = self._server_now_ms()
+        fields = encode_voice_peer_fields(
+            uid=ident["uid"],
+            display_name=ident["displayName"],
+            role_name=role_name,
+            role_color=role_color,
+            platform="pc",
+            muted=muted,
+            deafened=deafened,
+            speaking=False,
+            session_id=sid,
+            joined_at_ms=srv_now,
+            last_seen_ms=srv_now,
+        )
+        code, _, err = self._fs_patch(
+            f"jam_rooms/{room_code}/voice_peers/{ident['uid']}",
+            ident["idToken"],
+            fields,
+        )
+        if not (200 <= code < 300):
+            raise RuntimeError(_translate_firebase_error(code, err))
+        with self._lock:
+            self._in_voice = True
+            self._voice_session_id = sid
+            self._voice_muted = bool(muted)
+            self._voice_deafened = bool(deafened)
+            self._voice_speaking = False
+            self._voice_joined_at_ms = srv_now
+            self._last_voice_hb_ms = _now_ms()
+        peers = self._refresh_voice_peers_unlocked(room_code, ident["idToken"])
+        signals = self._list_voice_signals_for_me(room_code, ident)
+        return {"ok": True, "uid": ident["uid"], "sessionId": sid, "voicePeers": peers, "signals": signals}
+
+    def update_voice_state(
+        self,
+        *,
+        muted: bool | None = None,
+        deafened: bool | None = None,
+        speaking: bool | None = None,
+    ) -> dict[str, Any]:
+        room_code = self._require_active_room()
+        ident = self._ensure_identity()
+        with self._lock:
+            if not self._in_voice:
+                return {"ok": False, "inVoice": False}
+            if muted is not None:
+                self._voice_muted = bool(muted)
+            if deafened is not None:
+                self._voice_deafened = bool(deafened)
+            if speaking is not None:
+                self._voice_speaking = bool(speaking)
+            m, d, sp, sid, joined_at = (
+                self._voice_muted,
+                self._voice_deafened,
+                self._voice_speaking,
+                self._voice_session_id,
+                self._voice_joined_at_ms,
+            )
+        srv_now = self._server_now_ms()
+        patch_fields = {
+            "muted": {"booleanValue": m},
+            "deafened": {"booleanValue": d},
+            "speaking": {"booleanValue": sp},
+            "lastSeenMs": {"integerValue": str(max(0, srv_now))},
+        }
+        code, _, err = self._fs_patch(
+            f"jam_rooms/{room_code}/voice_peers/{ident['uid']}",
+            ident["idToken"],
+            patch_fields,
+            ["muted", "deafened", "speaking", "lastSeenMs"],
+        )
+        if code == 404:
+            return self.join_voice(sid, muted=m, deafened=d)
+        if not (200 <= code < 300):
+            raise RuntimeError(_translate_firebase_error(code, err))
+        with self._lock:
+            self._last_voice_hb_ms = _now_ms()
+            for p in self._cached_voice_peers:
+                if p.get("uid") == ident["uid"]:
+                    p["muted"] = m
+                    p["deafened"] = d
+                    p["speaking"] = sp
+                    p["lastSeenMs"] = srv_now
+        return {"ok": True, "muted": m, "deafened": d, "speaking": sp, "joinedAtMs": joined_at}
+
+    def leave_voice(self) -> dict[str, Any]:
+        with self._lock:
+            code = self._active_room_code
+            self._in_voice = False
+            self._voice_session_id = ""
+            self._voice_speaking = False
+            self._last_voice_hb_ms = 0
+        if code and is_valid_room_code(code):
+            try:
+                ident = self._ensure_identity()
+                self._cleanup_voice_remote(code, ident)
+                self._refresh_voice_peers_unlocked(code, ident["idToken"])
+            except Exception:
+                pass
+        return {"ok": True, "inVoice": False}
+
+    def send_voice_signal(self, to_uid: str, session_id: str, kind: str, sdp: str) -> dict[str, Any]:
+        clean_to = str(to_uid or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", clean_to):
+            raise ValueError("UID người nhận tín hiệu không hợp lệ.")
+        sid = re.sub(r"[^A-Za-z0-9_-]", "", str(session_id or "")).strip()[:40]
+        if not sid:
+            raise ValueError("Thiếu sessionId WebRTC.")
+        room_code = self._require_active_room()
+        ident = self._ensure_identity()
+        if clean_to == ident["uid"]:
+            raise ValueError("Không thể gửi tín hiệu WebRTC cho chính mình.")
+        fields = encode_voice_signal_fields(
+            from_uid=ident["uid"],
+            to_uid=clean_to,
+            session_id=sid,
+            kind=kind,
+            sdp=sdp,
+            created_at_ms=self._server_now_ms(),
+        )
+        sig_id = f"{ident['uid']}__{clean_to}"
+        code, _, err = self._fs_patch(
+            f"jam_rooms/{room_code}/voice_signals/{sig_id}",
+            ident["idToken"],
+            fields,
+        )
+        if not (200 <= code < 300):
+            raise RuntimeError(_translate_firebase_error(code, err))
+        return {"ok": True, "signalId": sig_id}
+
+    def _list_voice_signals_for_me(self, room_code: str, ident: dict[str, Any]) -> list[dict[str, Any]]:
+        raw = self._fs_list(f"jam_rooms/{room_code}/voice_signals", ident["idToken"])
+        uid = ident["uid"]
+        sigs = [decode_voice_signal_doc(d) for d in raw]
+        return [s for s in sigs if s["fromUid"] and s["toUid"] and (s["toUid"] == uid or s["fromUid"] == uid)]
+
+    def poll_voice(self) -> dict[str, Any]:
+        room_code = self._require_active_room()
+        ident = self._ensure_identity()
+        with self._lock:
+            in_voice = self._in_voice
+            need_hb = in_voice and (_now_ms() - self._last_voice_hb_ms) >= VOICE_HEARTBEAT_INTERVAL_MS
+        if need_hb:
+            try:
+                self.update_voice_state()
+            except Exception:
+                pass
+        peers = self._refresh_voice_peers_unlocked(room_code, ident["idToken"])
+        signals = self._list_voice_signals_for_me(room_code, ident) if in_voice else []
+        return {"ok": True, "inVoice": in_voice, "uid": ident["uid"], "voicePeers": peers, "signals": signals}
