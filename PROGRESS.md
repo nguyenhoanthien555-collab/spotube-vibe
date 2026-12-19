@@ -1,5 +1,19 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Phát hành chính thức **Sora PC v1.11.0** & **Sora Mobile v0.8.0 (`versionCode = 10`)** (`2026-12-19 16:21 (+07:00)`)
+
+- **Sora PC `v1.11.0`**:
+  - Đồng bộ sạch 17 tệp nguồn + `mobile_bridge.py` + `mobile_google.py` (exact bytes `HEAD`, fix `ModuleNotFoundError` khi khởi chạy từ taskbar) + 3 Rust `.pyd` mới (tổng 6 file `.fast/lib/*.pyd`) sang `E:\Spotube` (không đụng `data/` cá nhân hay `.venv/`).
+  - Xuất [Sora_Setup.exe](file:///E:/Spotube_released/Sora_Setup.exe): `29,661,184` bytes (`28.29 MB`), SHA-256 `dcddb562781bde4967fd8aed714b5fde8d486758d1cbab81271343a4a52c0d47`, kèm [version.json](file:///E:/Spotube_released/version.json) & `README.md` (UTF-8 không BOM).
+  - Kiểm chứng live: `E:\Spotube\Sora.exe` boot sạch (`ALIVE=True`, `/api/health` trả `"version":"1.11.0"`, `"ok":true`); `RADWIMPS - Your Name` 4/4 OK; 6/6 stream matrix OK; Python unit tests 42/42 OK.
+- **Sora Mobile `v0.8.0` (`versionCode = 10`)**:
+  - Đồng bộ thêm `mobile/app/ios/project.yml` (`MARKETING_VERSION: 0.8.0`, `CURRENT_PROJECT_VERSION: 10`).
+  - Build ARM64 release (`aarch64-linux-android --release`, `NDK 30.0.16248370`, tái dùng cache Skia `0.157.0`), **0 Rust errors, 0 Rust warnings** (`5m 05s`).
+  - Xuất [Sora-Android-ARM64.apk](file:///E:/Spotube_released/Sora-Android-ARM64.apk): `15,950,468` bytes (`15.21 MB`), SHA-256 `7d050ea22cd36cc2c6ec96d7fcdeac6a12c801e9fed126b17a6c02bceb4e8858`.
+  - `apksigner verify --print-certs`: SHA-1 `1aad3c31ea6fc6a924fa8992ce69f88fca1a3610` (khớp chứng chỉ `v0.7.0`, cài đè giữ nguyên đăng nhập Google & khách `User-0000X`).
+  - `aapt2 dump badging`: `package='app.soravibe.mobile'`, `versionCode='10'`, `versionName='0.8.0'`, `minSdkVersion:'26'`, `targetSdkVersion:'35'`, `arm64-v8a`, `RECORD_AUDIO`, `FOREGROUND_SERVICE_MICROPHONE`, `launchable-activity='app.soravibe.mobile.SoraMainActivity'`.
+  - Cập nhật [mobile_version.json](file:///E:/Spotube_released/mobile_version.json) (UTF-8 không BOM).
+
 ### **Sora PC v1.11.0** & **Sora Mobile v0.8.0 (`versionCode = 10`)** — Mở khóa load bài hát & nâng cấp Queue/Radio thông minh (`2026-12-19 13:23 (+07:00)`)
 
 - **Nâng phiên bản (theo duyệt của anh: `"cứ nâng phiên bản đi em"`)**:
