@@ -813,7 +813,10 @@ def main() -> None:
             bridge._force_quit = True
             return True
 
+        _mic_state = {"wired_cores": set(), "init_hooked": set()}
+
         def _enable_local_mic_permission():
+            """Auto-allow microphone for the local Sora origin (idempotent, per-WebView2 core)."""
             if sys.platform != "win32":
                 return
             try:
@@ -826,28 +829,81 @@ def main() -> None:
                 form = wf.BrowserView.instances.get(window.uid)
                 if form is None:
                     return
+                local_origins = (f"http://127.0.0.1:{port}", f"http://localhost:{port}")
+
+                def _wire_core(core):
+                    if core is None:
+                        return
+                    core_key = id(core)
+                    if core_key in _mic_state["wired_cores"] or getattr(core, "_sora_mic_wired", False):
+                        return
+                    _mic_state["wired_cores"].add(core_key)
+                    try:
+                        core._sora_mic_wired = True  # best-effort marker on the .NET proxy
+                    except Exception:
+                        pass
+
+                    def _on_perm(_sender, args):
+                        try:
+                            uri = str(getattr(args, "Uri", "") or "")
+                            kind = getattr(args, "PermissionKind", None)
+                            if kind == CoreWebView2PermissionKind.Microphone and uri.startswith(
+                                ("http://127.0.0.1", "http://localhost")
+                            ):
+                                args.State = CoreWebView2PermissionState.Allow
+                                args.Handled = True
+                                try:
+                                    args.SavesInProfile = True
+                                except Exception:
+                                    pass
+                        except Exception as exc:
+                            _log(f"BOOT: mic PermissionRequested handler error: {exc}")
+
+                    try:
+                        core.PermissionRequested += _on_perm
+                    except Exception as exc:
+                        _log(f"BOOT: mic PermissionRequested subscribe failed: {exc}")
+                        return
+
+                    # Pre-grant for the local origins so getUserMedia() never even prompts.
+                    try:
+                        profile = getattr(core, "Profile", None)
+                        if profile is not None:
+                            for origin in local_origins:
+                                try:
+                                    profile.SetPermissionStateAsync(
+                                        CoreWebView2PermissionKind.Microphone,
+                                        origin,
+                                        CoreWebView2PermissionState.Allow,
+                                    )
+                                except Exception as exc:
+                                    _log(f"BOOT: mic SetPermissionStateAsync({origin}) skipped: {exc}")
+                    except Exception as exc:
+                        _log(f"BOOT: mic profile pre-grant skipped: {exc}")
+                    _log("BOOT: WebView2 Microphone PermissionRequested hook active")
 
                 def _wire():
                     try:
                         browser = getattr(form, "browser", None)
                         wv = getattr(browser, "webview", None) if browser else None
-                        core = getattr(wv, "CoreWebView2", None) if wv else None
-                        if core is None:
+                        if wv is None:
                             return
+                        core = getattr(wv, "CoreWebView2", None)
+                        if core is not None:
+                            _wire_core(core)
+                            return
+                        if id(wv) in _mic_state["init_hooked"]:
+                            return
+                        _mic_state["init_hooked"].add(id(wv))
 
-                        def _on_perm(_sender, args):
+                        def _on_init_done(_sender, _args):
                             try:
-                                uri = str(getattr(args, "Uri", "") or "")
-                                kind = getattr(args, "PermissionKind", None)
-                                if kind == CoreWebView2PermissionKind.Microphone and uri.startswith(
-                                    ("http://127.0.0.1", "http://localhost")
-                                ):
-                                    args.State = CoreWebView2PermissionState.Allow
-                            except Exception:
-                                pass
+                                _wire_core(getattr(wv, "CoreWebView2", None))
+                            except Exception as exc:
+                                _log(f"BOOT: mic init-completed wiring error: {exc}")
 
-                        core.PermissionRequested += _on_perm
-                        _log("BOOT: WebView2 Microphone PermissionRequested hook active")
+                        wv.CoreWebView2InitializationCompleted += _on_init_done
+                        _log("BOOT: WebView2 core not ready; mic wiring deferred to CoreWebView2InitializationCompleted")
                     except Exception as exc:
                         _log(f"BOOT: mic hook warn: {exc}")
 

@@ -22,6 +22,7 @@ from urllib.parse import quote
 import requests
 from requests.adapters import HTTPAdapter
 
+from .app_state import sanitize_profile_avatar
 from .sora_cloud import (
     FIREBASE_API_KEY,
     FIREBASE_PROJECT_ID,
@@ -59,12 +60,17 @@ MAX_QUEUE_ITEMS = 100
 MAX_ROLES = 10
 MAX_REACTIONS = 12
 MAX_KICKED_UIDS = 50
+MAX_MEMBER_SESSIONS = 64
+MAX_MEMBER_AVATARS = 24
+MAX_JAM_AVATAR_CHARS = 16_384
 MAX_STATE_JSON_CHARS = 220_000
 MAX_CHAT_TEXT_CHARS = 500
 MAX_CHAT_MESSAGES = 80
 MAX_SDP_CHARS = 25_000
 VOICE_PEER_TTL_MS = 45_000
 VOICE_HEARTBEAT_INTERVAL_MS = 10_000
+
+_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 
 CLOCK_REFRESH_MS = 5 * 60 * 1000
 HEARTBEAT_INTERVAL_MS = 12_000
@@ -96,6 +102,14 @@ def is_valid_room_code(code: str) -> bool:
 
 def generate_room_code() -> str:
     return "".join(secrets.choice(ROOM_CODE_ALPHABET) for _ in range(6))
+
+
+def generate_client_session_id() -> str:
+    return f"cs_{secrets.token_hex(8)}"
+
+
+def _sanitize_jam_avatar(value: Any) -> str:
+    return sanitize_profile_avatar(value, max_chars=MAX_JAM_AVATAR_CHARS)
 
 
 def format_guest_name(seq: int) -> str:
@@ -178,6 +192,8 @@ def default_jam_state(server_now_ms: int = 0) -> dict[str, Any]:
         "roles": default_roles(),
         "reactions": [],
         "kickedUids": [],
+        "memberSessions": {},
+        "memberAvatars": {},
     }
 
 
@@ -299,12 +315,59 @@ def _ensure_state_shape(raw: Any) -> dict[str, Any]:
     kicked_raw = src.get("kickedUids") if isinstance(src.get("kickedUids"), list) else []
     kicked_uids = list(dict.fromkeys(str(u).strip()[:128] for u in kicked_raw if str(u).strip()))[-MAX_KICKED_UIDS:]
 
+    sessions_raw = src.get("memberSessions") if isinstance(src.get("memberSessions"), dict) else {}
+    member_sessions: dict[str, dict[str, Any]] = {}
+    for raw_uid, raw_entry in sessions_raw.items():
+        uid = str(raw_uid or "").strip()[:128]
+        if not uid or not isinstance(raw_entry, dict):
+            continue
+        sid = str(raw_entry.get("sessionId") or "").strip()[:40]
+        if not sid or not _SESSION_ID_RE.fullmatch(sid):
+            continue
+        plat = "mobile" if str(raw_entry.get("platform") or "").strip().lower() == "mobile" else "pc"
+        try:
+            joined_ms = max(0, int(raw_entry.get("joinedAtMs") or 0))
+        except (TypeError, ValueError):
+            joined_ms = 0
+        member_sessions[uid] = {
+            "sessionId": sid,
+            "platform": plat,
+            "joinedAtMs": joined_ms,
+        }
+    if len(member_sessions) > MAX_MEMBER_SESSIONS:
+        ordered_sessions = sorted(
+            member_sessions.items(),
+            key=lambda kv: (int(kv[1].get("joinedAtMs") or 0), kv[0]),
+        )
+        member_sessions = dict(ordered_sessions[-MAX_MEMBER_SESSIONS:])
+
+    avatars_raw = src.get("memberAvatars") if isinstance(src.get("memberAvatars"), dict) else {}
+    member_avatars: dict[str, str] = {}
+    for raw_uid, raw_av in avatars_raw.items():
+        uid = str(raw_uid or "").strip()[:128]
+        if not uid:
+            continue
+        clean_av = _sanitize_jam_avatar(raw_av)
+        if clean_av:
+            member_avatars[uid] = clean_av
+    if len(member_avatars) > MAX_MEMBER_AVATARS:
+        # Prioritize active memberSessions (newest first), then remaining entries
+        def _av_priority(item: tuple[str, str]) -> tuple[int, int]:
+            u = item[0]
+            sess = member_sessions.get(u)
+            return (1 if sess is not None else 0, int((sess or {}).get("joinedAtMs") or 0))
+
+        ordered_av = sorted(member_avatars.items(), key=_av_priority, reverse=True)
+        member_avatars = dict(ordered_av[:MAX_MEMBER_AVATARS])
+
     return {
         "playback": playback,
         "queue": queue,
         "roles": roles,
         "reactions": reactions,
         "kickedUids": kicked_uids,
+        "memberSessions": member_sessions,
+        "memberAvatars": member_avatars,
     }
 
 
@@ -730,9 +793,22 @@ def encode_room_fields(
     clean_state = _ensure_state_shape(state)
     state_json = json.dumps(clean_state, ensure_ascii=False, separators=(",", ":"))
     if len(state_json) > MAX_STATE_JSON_CHARS:
-        # Trim queue/reactions before refusing
+        # Eviction priority: 1) trim reactions -> 2) prune memberAvatars (inactive then largest/oldest) -> 3) trim queue
         clean_state["reactions"] = clean_state["reactions"][-6:]
         state_json = json.dumps(clean_state, ensure_ascii=False, separators=(",", ":"))
+        if len(state_json) > MAX_STATE_JSON_CHARS and clean_state.get("memberAvatars"):
+            active_sessions = clean_state.get("memberSessions") or {}
+            avatars = clean_state["memberAvatars"]
+            for inactive_uid in [u for u in list(avatars.keys()) if u not in active_sessions]:
+                avatars.pop(inactive_uid, None)
+            state_json = json.dumps(clean_state, ensure_ascii=False, separators=(",", ":"))
+            while len(state_json) > MAX_STATE_JSON_CHARS and avatars:
+                victim = max(
+                    avatars.keys(),
+                    key=lambda u: (len(avatars[u]), -int((active_sessions.get(u) or {}).get("joinedAtMs") or 0)),
+                )
+                avatars.pop(victim, None)
+                state_json = json.dumps(clean_state, ensure_ascii=False, separators=(",", ":"))
         while len(state_json) > MAX_STATE_JSON_CHARS and clean_state["queue"]:
             clean_state["queue"].pop()
             state_json = json.dumps(clean_state, ensure_ascii=False, separators=(",", ":"))
@@ -807,6 +883,7 @@ class SoraJamService:
         data_dir: Path,
         *,
         sora_cloud: Any = None,
+        state_store: Any = None,
         api_key: str = FIREBASE_API_KEY,
         project_id: str = FIREBASE_PROJECT_ID,
     ) -> None:
@@ -814,6 +891,7 @@ class SoraJamService:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.guest_path = self.data_dir / "jam_guest.json"
         self.sora_cloud = sora_cloud
+        self._state_store = state_store or (getattr(sora_cloud, "state_store", None) if sora_cloud is not None else None)
         self.api_key = api_key
         self.project_id = project_id
         self.firestore_base = f"https://firestore.googleapis.com/v1/projects/{project_id}/databases/(default)/documents"
@@ -827,6 +905,7 @@ class SoraJamService:
         self._guest: dict[str, Any] | None = None
         self._clock = ClockSync()
         self._active_room_code: str = ""
+        self._client_session_id: str = ""
         self._last_heartbeat_ms: int = 0
         self._cached_members: list[dict[str, Any]] = []
         self._cached_members_at_ms: int = 0
@@ -869,6 +948,38 @@ class SoraJamService:
                 self._voice_speaking = False
                 self._voice_joined_at_ms = 0
                 self._last_voice_hb_ms = 0
+
+    def _clear_local_room_state(self) -> None:
+        with self._lock:
+            self._active_room_code = ""
+            self._client_session_id = ""
+            self._last_heartbeat_ms = 0
+        self._invalidate_room_subcaches(reset_voice=True)
+
+    def _get_my_jam_avatar(self) -> str:
+        store = self._state_store or (getattr(self.sora_cloud, "state_store", None) if self.sora_cloud is not None else None)
+        if store is None:
+            return ""
+        try:
+            return _sanitize_jam_avatar(store.get().get("profileAvatar"))
+        except Exception:
+            return ""
+
+    @staticmethod
+    def _is_remote_session_mine(room: dict[str, Any] | None, uid: str, my_session_id: str) -> bool:
+        if not room:
+            return False
+        sessions = (room.get("state") or {}).get("memberSessions") or {}
+        remote_sid = str((sessions.get(uid) or {}).get("sessionId") or "")
+        if not remote_sid:
+            return True
+        return bool(my_session_id) and remote_sid == my_session_id
+
+    @staticmethod
+    def _is_superseded_in_state(room: dict[str, Any], uid: str, my_session_id: str) -> bool:
+        sessions = (room.get("state") or {}).get("memberSessions") or {}
+        remote_sid = str((sessions.get(uid) or {}).get("sessionId") or "")
+        return bool(remote_sid) and bool(my_session_id) and remote_sid != my_session_id
 
     def _load_guest(self) -> None:
         if not self.guest_path.exists():
@@ -1245,16 +1356,20 @@ class SoraJamService:
         ident: dict[str, Any],
         *,
         kicked: bool = False,
+        kicked_reason: str = "",
+        notice: str = "",
     ) -> dict[str, Any]:
         srv_now = self._server_now_ms()
         roles = room["state"].get("roles") or default_roles()
         role_map = {r["id"]: r for r in roles}
+        member_avatars = room["state"].get("memberAvatars") or {}
         enriched_members: list[dict[str, Any]] = []
         my_member: dict[str, Any] | None = None
         for m in members:
             role_obj = role_map.get(m["roleId"]) or find_role(room["state"], m["roleId"])
             em = {
                 **m,
+                "avatar": str(member_avatars.get(m["uid"]) or ""),
                 "roleName": role_obj.get("name") or "Thành viên",
                 "roleColor": validate_role_color(role_obj.get("color")),
                 "permissions": role_obj.get("permissions") or sanitize_permissions(None),
@@ -1267,35 +1382,21 @@ class SoraJamService:
                 my_member = em
         enriched_members.sort(key=lambda x: (0 if x["isHost"] else 1, x["joinedAtMs"]))
 
-        if my_member is None and not kicked:
-            fallback_role_id = "host" if ident["uid"] == room["hostUid"] else "member"
-            role_obj = role_map.get(fallback_role_id) or find_role(room["state"], fallback_role_id)
-            my_member = {
-                "uid": ident["uid"],
-                "displayName": ident["displayName"],
-                "roleId": fallback_role_id,
-                "joinedAtMs": srv_now,
-                "lastSeenMs": srv_now,
-                "platform": "pc",
-                "roleName": role_obj.get("name") or "Thành viên",
-                "roleColor": validate_role_color(role_obj.get("color")),
-                "permissions": role_obj.get("permissions") or sanitize_permissions(None),
-                "online": True,
-                "isHost": ident["uid"] == room["hostUid"],
-                "isMe": True,
-            }
-
         room_pub = {k: v for k, v in room.items() if not k.startswith("_")}
         with self._lock:
             offset_ms = self._clock.offset_ms
             rtt_ms = self._clock.rtt_ms
             code = room_pub.get("roomCode") or ""
-            messages = list(self._cached_messages) if (not kicked and self._cached_messages_room == code) else []
-            voice_peers = list(self._cached_voice_peers) if (not kicked and self._cached_voice_peers_room == code) else []
+            raw_messages = list(self._cached_messages) if (not kicked and self._cached_messages_room == code) else []
+            raw_voice_peers = list(self._cached_voice_peers) if (not kicked and self._cached_voice_peers_room == code) else []
             in_voice = bool(self._in_voice and not kicked)
+        messages = [{**msg, "avatar": str(member_avatars.get(msg.get("uid") or "") or "")} for msg in raw_messages]
+        voice_peers = [{**vp, "avatar": str(member_avatars.get(vp.get("uid") or "") or "")} for vp in raw_voice_peers]
         return {
             "inRoom": not kicked,
             "kicked": kicked,
+            "kickedReason": kicked_reason if kicked else "",
+            "notice": notice,
             "room": room_pub,
             "members": enriched_members,
             "me": my_member,
@@ -1322,37 +1423,33 @@ class SoraJamService:
         display_name_override: str | None = None,
         max_retries: int = 3,
     ) -> dict[str, Any]:
-        room_code = self._require_active_room()
+        with self._lock:
+            room_code = self._active_room_code
+            my_session_id = self._client_session_id
+        if not room_code or not is_valid_room_code(room_code):
+            raise ValueError("Bạn chưa tham gia phòng Sora Jam nào.")
         ident = self._ensure_identity(display_name_override)
         for attempt in range(max_retries):
             raw_room = self._fs_get(f"jam_rooms/{room_code}", ident["idToken"])
             if not raw_room:
-                with self._lock:
-                    self._active_room_code = ""
+                self._clear_local_room_state()
                 raise LookupError("Phòng Sora Jam đã đóng hoặc không còn tồn tại.")
             room = decode_room_doc(raw_room)
             if ident["uid"] in (room["state"].get("kickedUids") or []):
-                with self._lock:
-                    self._active_room_code = ""
-                raise PermissionError("Bạn đã bị mời rời khỏi phòng này.")
+                self._clear_local_room_state()
+                raise PermissionError("Bạn đã bị mời khỏi phòng Sora Jam.")
+            if self._is_superseded_in_state(room, ident["uid"], my_session_id):
+                self._clear_local_room_state()
+                raise PermissionError("Tài khoản của bạn đã tham gia phòng trên thiết bị khác.")
             raw_members = self._fs_list(f"jam_rooms/{room_code}/members", ident["idToken"])
             members = [decode_member_doc(d) for d in raw_members]
             me_doc = next((m for m in members if m["uid"] == ident["uid"]), None)
             if me_doc is None:
-                # Re-ensure self membership if missing
-                srv_now = self._server_now_ms()
-                role_id = "host" if room["hostUid"] == ident["uid"] else "member"
-                m_fields = encode_member_fields(
-                    uid=ident["uid"],
-                    display_name=ident["displayName"],
-                    role_id=role_id,
-                    joined_at_ms=srv_now,
-                    last_seen_ms=srv_now,
-                    platform="pc",
-                )
-                self._fs_patch(f"jam_rooms/{room_code}/members/{ident['uid']}", ident["idToken"], m_fields)
-                me_doc = decode_member_doc({"fields": m_fields})
-                members.append(me_doc)
+                self._clear_local_room_state()
+                raise PermissionError("Phiên phòng nghe đã kết thúc.")
+            if me_doc.get("platform") and me_doc.get("platform") != "pc":
+                self._clear_local_room_state()
+                raise PermissionError("Tài khoản của bạn đã tham gia phòng trên thiết bị khác.")
 
             state_copy = copy.deepcopy(room["state"])
             mutator(room, members, me_doc, state_copy)
@@ -1403,7 +1500,16 @@ class SoraJamService:
         self.calibrate_clock(ident["idToken"], samples=4)
         srv_now = self._server_now_ms()
         clean_name = sanitize_room_name(name)
+        session_id = generate_client_session_id()
         state = default_jam_state(srv_now)
+        state["memberSessions"][ident["uid"]] = {
+            "sessionId": session_id,
+            "platform": "pc",
+            "joinedAtMs": srv_now,
+        }
+        my_avatar = self._get_my_jam_avatar()
+        if my_avatar:
+            state["memberAvatars"][ident["uid"]] = my_avatar
         clean_track = sanitize_jam_track(initial_track)
         if clean_track is not None:
             state["playback"] = {
@@ -1459,10 +1565,15 @@ class SoraJamService:
             m_fields,
         )
         if not (200 <= m_code < 300):
+            try:
+                self._fs_delete(f"jam_rooms/{room_code}", ident["idToken"])
+            except Exception:
+                pass
             raise RuntimeError(_translate_firebase_error(m_code, m_err))
 
         with self._lock:
             self._active_room_code = room_code
+            self._client_session_id = session_id
             self._last_heartbeat_ms = _now_ms()
             host_member = decode_member_doc({"fields": m_fields})
             self._cached_members = [host_member]
@@ -1481,9 +1592,11 @@ class SoraJamService:
             raise LookupError(f"Không tìm thấy phòng {code}.")
         room = decode_room_doc(raw_room)
         if ident["uid"] in (room["state"].get("kickedUids") or []):
-            raise PermissionError("Bạn đã bị mời rời khỏi phòng này.")
+            raise PermissionError("Bạn đã bị mời khỏi phòng Sora Jam.")
 
         srv_now = self._server_now_ms()
+        session_id = generate_client_session_id()
+        # Step 1 (firestore.rules:383): create/patch members/{uid} FIRST
         existing_member = self._fs_get(f"jam_rooms/{code}/members/{ident['uid']}", ident["idToken"])
         if existing_member:
             prev = decode_member_doc(existing_member)
@@ -1521,45 +1634,144 @@ class SoraJamService:
         if not (200 <= m_code < 300):
             raise RuntimeError(_translate_firebase_error(m_code, m_err))
 
+        # Step 2: atomically record memberSessions[uid] & memberAvatars[uid] in stateJson (updateTime precondition + retry)
+        my_avatar = self._get_my_jam_avatar()
+        patched_room: dict[str, Any] | None = None
+        for attempt in range(3):
+            if attempt > 0:
+                refetch = self._fs_get(f"jam_rooms/{code}", ident["idToken"])
+                if not refetch:
+                    raise LookupError(f"Không tìm thấy phòng {code}.")
+                room = decode_room_doc(refetch)
+                if ident["uid"] in (room["state"].get("kickedUids") or []):
+                    raise PermissionError("Bạn đã bị mời khỏi phòng Sora Jam.")
+            state_copy = copy.deepcopy(room["state"])
+            sessions = dict(state_copy.get("memberSessions") or {})
+            sessions[ident["uid"]] = {
+                "sessionId": session_id,
+                "platform": "pc",
+                "joinedAtMs": self._server_now_ms(),
+            }
+            state_copy["memberSessions"] = sessions
+            avatars = dict(state_copy.get("memberAvatars") or {})
+            if my_avatar:
+                avatars[ident["uid"]] = my_avatar
+            else:
+                avatars.pop(ident["uid"], None)
+            state_copy["memberAvatars"] = avatars
+
+            room_next = dict(room)
+            room_next["state"] = _ensure_state_shape(state_copy)
+            room_next["revision"] = int(room["revision"]) + 1
+            room_next["updatedAtMs"] = self._server_now_ms()
+            r_fields = encode_room_fields(
+                room_code=room_next["roomCode"],
+                name=room_next["name"],
+                host_uid=room_next["hostUid"],
+                revision=room_next["revision"],
+                created_at_ms=room_next["createdAtMs"],
+                updated_at_ms=room_next["updatedAtMs"],
+                state=room_next["state"],
+            )
+            st_code, resp_doc, raw_err = self._fs_patch(
+                f"jam_rooms/{code}",
+                ident["idToken"],
+                r_fields,
+                ["revision", "updatedAtMs", "stateJson"],
+                update_time=room.get("_updateTime") or "",
+            )
+            if 200 <= st_code < 300:
+                patched_room = decode_room_doc(resp_doc) if resp_doc and resp_doc.get("fields") else room_next
+                break
+            if st_code in (409, 412) and attempt < 2:
+                time.sleep(0.08 * (attempt + 1))
+                continue
+            raise RuntimeError(_translate_firebase_error(st_code, raw_err))
+
+        if patched_room is None:
+            raise RuntimeError("Không thể đăng ký phiên tham gia phòng Sora Jam do xung đột đồng thời.")
+
         raw_members = self._fs_list(f"jam_rooms/{code}/members", ident["idToken"])
         members = [decode_member_doc(d) for d in raw_members]
         with self._lock:
             self._active_room_code = code
+            self._client_session_id = session_id
             self._last_heartbeat_ms = _now_ms()
             self._cached_members = list(members)
             self._cached_members_at_ms = _now_ms()
             self._cached_members_room = code
-        return self._build_snapshot(room, members, ident)
+        return self._build_snapshot(patched_room, members, ident)
 
     def leave_room(self, *, delete_room: bool = False) -> dict[str, Any]:
         with self._lock:
             code = self._active_room_code
             was_voice = self._in_voice
-            self._active_room_code = ""
-            self._last_heartbeat_ms = 0
+            my_session_id = self._client_session_id
+        self._clear_local_room_state()
         if code and is_valid_room_code(code):
             try:
                 ident = self._ensure_identity()
-                if was_voice:
-                    self._cleanup_voice_remote(code, ident)
-                try:
-                    self._fs_delete(f"jam_rooms/{code}/members/{ident['uid']}", ident["idToken"])
-                except Exception:
-                    pass
-                if delete_room:
-                    raw = self._fs_get(f"jam_rooms/{code}", ident["idToken"])
-                    if raw and decode_room_doc(raw)["hostUid"] == ident["uid"]:
+                raw_room = self._fs_get(f"jam_rooms/{code}", ident["idToken"])
+                room = decode_room_doc(raw_room) if raw_room else None
+                # Safe leave: NEVER delete remote docs if another device superseded our session!
+                if room is not None and self._is_remote_session_mine(room, ident["uid"], my_session_id):
+                    if was_voice:
+                        self._cleanup_voice_remote(code, ident, my_session_id=my_session_id, room=room)
+                    # Best-effort remove our session/avatar from stateJson BEFORE deleting members/{uid}
+                    try:
+                        st_copy = copy.deepcopy(room["state"])
+                        sess_map = dict(st_copy.get("memberSessions") or {})
+                        av_map = dict(st_copy.get("memberAvatars") or {})
+                        changed = (sess_map.pop(ident["uid"], None) is not None) or (av_map.pop(ident["uid"], None) is not None)
+                        if changed and not (delete_room and room["hostUid"] == ident["uid"]):
+                            st_copy["memberSessions"] = sess_map
+                            st_copy["memberAvatars"] = av_map
+                            r_fields = encode_room_fields(
+                                room_code=room["roomCode"],
+                                name=room["name"],
+                                host_uid=room["hostUid"],
+                                revision=int(room["revision"]) + 1,
+                                created_at_ms=room["createdAtMs"],
+                                updated_at_ms=self._server_now_ms(),
+                                state=st_copy,
+                            )
+                            self._fs_patch(
+                                f"jam_rooms/{code}",
+                                ident["idToken"],
+                                r_fields,
+                                ["revision", "updatedAtMs", "stateJson"],
+                                update_time=room.get("_updateTime") or "",
+                            )
+                    except Exception:
+                        pass
+                    try:
+                        self._fs_delete(f"jam_rooms/{code}/members/{ident['uid']}", ident["idToken"])
+                    except Exception:
+                        pass
+                    if delete_room and room["hostUid"] == ident["uid"]:
                         self._fs_delete(f"jam_rooms/{code}", ident["idToken"])
             except Exception:
                 pass
-        self._invalidate_room_subcaches(reset_voice=True)
         return {"ok": True, "inRoom": False, "status": self.status()}
 
     def get_state(self) -> dict[str, Any]:
         with self._lock:
             code = self._active_room_code
+            my_session_id = self._client_session_id
         if not code:
-            return {"inRoom": False, "kicked": False, "room": None, "members": [], "me": None, "messages": [], "voicePeers": [], "inVoice": False, "status": self.status()}
+            return {
+                "inRoom": False,
+                "kicked": False,
+                "kickedReason": "",
+                "notice": "",
+                "room": None,
+                "members": [],
+                "me": None,
+                "messages": [],
+                "voicePeers": [],
+                "inVoice": False,
+                "status": self.status(),
+            }
         ident = self._ensure_identity()
         with self._lock:
             should_sync_clock = self._clock.needs_refresh()
@@ -1571,21 +1783,51 @@ class SoraJamService:
             with self._lock:
                 self._clock.update_from_server_ms(send_ms, recv_ms, read_ms, precise=True)
         if not raw_room:
-            with self._lock:
-                self._active_room_code = ""
-            self._invalidate_room_subcaches(reset_voice=True)
-            return {"inRoom": False, "kicked": False, "closed": True, "room": None, "members": [], "me": None, "messages": [], "voicePeers": [], "inVoice": False, "status": self.status()}
+            self._clear_local_room_state()
+            return {
+                "inRoom": False,
+                "kicked": False,
+                "kickedReason": "",
+                "notice": "",
+                "closed": True,
+                "room": None,
+                "members": [],
+                "me": None,
+                "messages": [],
+                "voicePeers": [],
+                "inVoice": False,
+                "status": self.status(),
+            }
 
         room = decode_room_doc(raw_room)
         if ident["uid"] in (room["state"].get("kickedUids") or []):
-            with self._lock:
-                self._active_room_code = ""
-            self._invalidate_room_subcaches(reset_voice=True)
-            try:
-                self._fs_delete(f"jam_rooms/{code}/members/{ident['uid']}", ident["idToken"])
-            except Exception:
-                pass
-            return self._build_snapshot(room, [], ident, kicked=True)
+            is_mine = self._is_remote_session_mine(room, ident["uid"], my_session_id)
+            self._clear_local_room_state()
+            if is_mine:
+                try:
+                    self._fs_delete(f"jam_rooms/{code}/members/{ident['uid']}", ident["idToken"])
+                except Exception:
+                    pass
+            return self._build_snapshot(
+                room,
+                [],
+                ident,
+                kicked=True,
+                kicked_reason="kicked",
+                notice="Bạn đã bị mời khỏi phòng Sora Jam.",
+            )
+
+        if self._is_superseded_in_state(room, ident["uid"], my_session_id):
+            # Superseded by another device on the same account: clear local ONLY (never delete remote docs!)
+            self._clear_local_room_state()
+            return self._build_snapshot(
+                room,
+                [],
+                ident,
+                kicked=True,
+                kicked_reason="superseded",
+                notice="Tài khoản của bạn đã tham gia phòng trên thiết bị khác.",
+            )
 
         now_local = _now_ms()
         with self._lock:
@@ -1614,6 +1856,28 @@ class SoraJamService:
                 self._cached_members_at_ms = _now_ms()
                 self._cached_members_room = code
 
+        me_doc = next((m for m in members if m["uid"] == ident["uid"]), None)
+        if me_doc is None:
+            self._clear_local_room_state()
+            return self._build_snapshot(
+                room,
+                members,
+                ident,
+                kicked=True,
+                kicked_reason="ended",
+                notice="Phiên phòng nghe đã kết thúc.",
+            )
+        if me_doc.get("platform") and me_doc.get("platform") != "pc":
+            self._clear_local_room_state()
+            return self._build_snapshot(
+                room,
+                members,
+                ident,
+                kicked=True,
+                kicked_reason="superseded",
+                notice="Tài khoản của bạn đã tham gia phòng trên thiết bị khác.",
+            )
+
         if need_msgs:
             try:
                 self._refresh_messages_unlocked(code, ident["idToken"])
@@ -1625,7 +1889,6 @@ class SoraJamService:
             except Exception:
                 pass
 
-        me_doc = next((m for m in members if m["uid"] == ident["uid"]), None)
         if do_hb and me_doc is not None:
             srv_now = self._server_now_ms()
             hb_fields = encode_member_fields(
@@ -1647,6 +1910,31 @@ class SoraJamService:
                 with self._lock:
                     self._last_heartbeat_ms = now_local
                     self._cached_members = list(members)
+            elif st_code in (403, 404):
+                # Re-verify membership immediately if heartbeat rejected/missing
+                raw_members = self._fs_list(f"jam_rooms/{code}/members", ident["idToken"])
+                members = [decode_member_doc(d) for d in raw_members]
+                me_check = next((m for m in members if m["uid"] == ident["uid"]), None)
+                if me_check is None:
+                    self._clear_local_room_state()
+                    return self._build_snapshot(
+                        room,
+                        members,
+                        ident,
+                        kicked=True,
+                        kicked_reason="ended",
+                        notice="Phiên phòng nghe đã kết thúc.",
+                    )
+                if me_check.get("platform") and me_check.get("platform") != "pc":
+                    self._clear_local_room_state()
+                    return self._build_snapshot(
+                        room,
+                        members,
+                        ident,
+                        kicked=True,
+                        kicked_reason="superseded",
+                        notice="Tài khoản của bạn đã tham gia phòng trên thiết bị khác.",
+                    )
         return self._build_snapshot(room, members, ident)
 
     # --- Playback, Queue, Roles & Reactions ---
@@ -1770,6 +2058,163 @@ class SoraJamService:
             st["queue"] = queue
 
         return self._mutate_room(_apply)
+
+    def assert_can_add_queue(self) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Validate active room, session ownership, and canAddQueue permission before building Radio mix."""
+        with self._lock:
+            room_code = self._active_room_code
+            my_session_id = self._client_session_id
+        if not room_code or not is_valid_room_code(room_code):
+            raise ValueError("Bạn chưa tham gia phòng Sora Jam nào.")
+        ident = self._ensure_identity()
+        raw_room = self._fs_get(f"jam_rooms/{room_code}", ident["idToken"])
+        if not raw_room:
+            self._clear_local_room_state()
+            raise LookupError("Phòng Sora Jam đã đóng hoặc không còn tồn tại.")
+        room = decode_room_doc(raw_room)
+        if ident["uid"] in (room["state"].get("kickedUids") or []):
+            self._clear_local_room_state()
+            raise PermissionError("Bạn đã bị mời khỏi phòng Sora Jam.")
+        if self._is_superseded_in_state(room, ident["uid"], my_session_id):
+            self._clear_local_room_state()
+            raise PermissionError("Tài khoản của bạn đã tham gia phòng trên thiết bị khác.")
+        raw_members = self._fs_list(f"jam_rooms/{room_code}/members", ident["idToken"])
+        members = [decode_member_doc(d) for d in raw_members]
+        me_doc = next((m for m in members if m["uid"] == ident["uid"]), None)
+        if me_doc is None:
+            self._clear_local_room_state()
+            raise PermissionError("Phiên phòng nghe đã kết thúc.")
+        if me_doc.get("platform") and me_doc.get("platform") != "pc":
+            self._clear_local_room_state()
+            raise PermissionError("Tài khoản của bạn đã tham gia phòng trên thiết bị khác.")
+        if not member_has_permission(room["state"], room["hostUid"], me_doc["uid"], me_doc["roleId"], "canAddQueue"):
+            raise PermissionError("Role của bạn chưa có quyền thêm bài vào hàng đợi.")
+        if len(room["state"].get("queue") or []) >= MAX_QUEUE_ITEMS:
+            raise ValueError(f"Hàng đợi chung đã đạt giới hạn {MAX_QUEUE_ITEMS} bài.")
+        return room, me_doc
+
+    def add_queue_batch(self, tracks: list[dict[str, Any]]) -> dict[str, Any]:
+        """Atomically append multiple sanitized tracks to Jam queue in ONE Firestore write."""
+        cleaned: list[dict[str, Any]] = []
+        seen_in: set[str] = set()
+        for raw in tracks or []:
+            c = sanitize_jam_track(raw)
+            if c is None or c["id"] in seen_in:
+                continue
+            seen_in.add(c["id"])
+            cleaned.append(c)
+        if not cleaned:
+            raise ValueError("Không có bài hát hợp lệ để thêm vào hàng đợi chung.")
+
+        added_box = [0]
+
+        def _apply(room: dict[str, Any], members: list[dict[str, Any]], me: dict[str, Any], st: dict[str, Any]) -> None:
+            if not member_has_permission(st, room["hostUid"], me["uid"], me["roleId"], "canAddQueue"):
+                raise PermissionError("Role của bạn chưa có quyền thêm bài vào hàng đợi.")
+            queue = list(st.get("queue") or [])
+            remaining = MAX_QUEUE_ITEMS - len(queue)
+            if remaining <= 0:
+                raise ValueError(f"Hàng đợi chung đã đạt giới hạn {MAX_QUEUE_ITEMS} bài.")
+            existing_ids: set[str] = {
+                str((item.get("track") or {}).get("id") or "")
+                for item in queue
+                if isinstance(item, dict)
+            }
+            pb_track = (st.get("playback") or {}).get("track")
+            if isinstance(pb_track, dict) and pb_track.get("id"):
+                existing_ids.add(str(pb_track["id"]))
+            role = find_role(st, me["roleId"])
+            role_name = role.get("name") or "Thành viên"
+            role_color = validate_role_color(role.get("color"))
+            srv_now = self._server_now_ms()
+            added_now = 0
+            for idx, tr in enumerate(cleaned):
+                if added_now >= remaining:
+                    break
+                if tr["id"] in existing_ids:
+                    continue
+                existing_ids.add(tr["id"])
+                queue.append(
+                    {
+                        "queueId": uuid.uuid4().hex[:12],
+                        "track": tr,
+                        "addedByUid": me["uid"],
+                        "addedByName": me["displayName"],
+                        "addedByRoleName": role_name,
+                        "addedByRoleColor": role_color,
+                        "addedAtMs": srv_now + idx,
+                    }
+                )
+                added_now += 1
+            if added_now <= 0:
+                raise ValueError("Tất cả các bài Radio gợi ý đã có sẵn trong phòng nghe.")
+            st["queue"] = queue
+            added_box[0] = added_now
+
+        snap = self._mutate_room(_apply)
+        return {"ok": True, "addedCount": added_box[0], **snap}
+
+    def clear_queue(self) -> dict[str, Any]:
+        """Clear Jam shared queue while keeping current playback untouched (strict Host or canEditQueue)."""
+        def _apply(room: dict[str, Any], members: list[dict[str, Any]], me: dict[str, Any], st: dict[str, Any]) -> None:
+            if not member_has_permission(st, room["hostUid"], me["uid"], me["roleId"], "canEditQueue"):
+                raise PermissionError("Role của bạn chưa có quyền xóa hàng đợi chung.")
+            st["queue"] = []
+
+        return self._mutate_room(_apply)
+
+    def sync_my_profile(
+        self,
+        *,
+        display_name: str | None = None,
+        profile_avatar: str | None = None,
+    ) -> dict[str, Any] | None:
+        """If currently in a Jam room, update stateJson.memberAvatars[uid] and/or members/{uid}.displayName."""
+        with self._lock:
+            code = self._active_room_code
+        if not code or not is_valid_room_code(code):
+            return None
+
+        snap: dict[str, Any] | None = None
+        if profile_avatar is not None:
+            clean_av = _sanitize_jam_avatar(profile_avatar)
+
+            def _apply_avatar(room: dict[str, Any], members: list[dict[str, Any]], me: dict[str, Any], st: dict[str, Any]) -> None:
+                avatars = dict(st.get("memberAvatars") or {})
+                if clean_av:
+                    avatars[me["uid"]] = clean_av
+                else:
+                    avatars.pop(me["uid"], None)
+                st["memberAvatars"] = avatars
+
+            snap = self._mutate_room(_apply_avatar)
+
+        if display_name is not None:
+            clean_name = sanitize_display_name(display_name, "Sora User")
+            ident = self._ensure_identity(clean_name)
+            with self._lock:
+                cur_code = self._active_room_code
+            if cur_code:
+                raw_me = self._fs_get(f"jam_rooms/{cur_code}/members/{ident['uid']}", ident["idToken"])
+                if raw_me:
+                    prev = decode_member_doc(raw_me)
+                    m_fields = encode_member_fields(
+                        uid=ident["uid"],
+                        display_name=clean_name,
+                        role_id=prev["roleId"],
+                        joined_at_ms=prev["joinedAtMs"] or self._server_now_ms(),
+                        last_seen_ms=self._server_now_ms(),
+                        platform="pc",
+                    )
+                    self._fs_patch(
+                        f"jam_rooms/{cur_code}/members/{ident['uid']}",
+                        ident["idToken"],
+                        m_fields,
+                        ["displayName", "lastSeenMs"],
+                    )
+                    self._invalidate_members_cache()
+                    snap = self.get_state()
+        return snap
 
     def remove_queue(self, queue_id: str) -> dict[str, Any]:
         qid = str(queue_id or "").strip()
@@ -2017,8 +2462,27 @@ class SoraJamService:
         msgs = self._refresh_messages_unlocked(room_code, ident["idToken"])
         return {"ok": True, "messages": msgs}
 
-    def _cleanup_voice_remote(self, room_code: str, ident: dict[str, Any]) -> None:
+    def _cleanup_voice_remote(
+        self,
+        room_code: str,
+        ident: dict[str, Any],
+        *,
+        my_session_id: str | None = None,
+        room: dict[str, Any] | None = None,
+    ) -> None:
         my_uid = ident["uid"]
+        if my_session_id is None:
+            with self._lock:
+                my_session_id = self._client_session_id
+        if room is None:
+            try:
+                raw = self._fs_get(f"jam_rooms/{room_code}", ident["idToken"])
+                room = decode_room_doc(raw) if raw else None
+            except Exception:
+                room = None
+        if room is not None and not self._is_remote_session_mine(room, my_uid, my_session_id):
+            # Another device superseded our session — NEVER delete its voice_peers or voice_signals!
+            return
         try:
             self._fs_delete(f"jam_rooms/{room_code}/voice_peers/{my_uid}", ident["idToken"])
         except Exception:
@@ -2139,6 +2603,7 @@ class SoraJamService:
     def leave_voice(self) -> dict[str, Any]:
         with self._lock:
             code = self._active_room_code
+            my_session_id = self._client_session_id
             self._in_voice = False
             self._voice_session_id = ""
             self._voice_speaking = False
@@ -2146,7 +2611,7 @@ class SoraJamService:
         if code and is_valid_room_code(code):
             try:
                 ident = self._ensure_identity()
-                self._cleanup_voice_remote(code, ident)
+                self._cleanup_voice_remote(code, ident, my_session_id=my_session_id)
                 self._refresh_voice_peers_unlocked(code, ident["idToken"])
             except Exception:
                 pass

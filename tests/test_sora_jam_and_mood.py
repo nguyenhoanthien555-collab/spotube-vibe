@@ -333,7 +333,10 @@ class SoraJamAndMoodTests(unittest.TestCase):
         )
         decoded_room = decode_room_doc({"fields": room_fields, "updateTime": "t1"})
         self.assertEqual(decoded_room["roomCode"], "ABC234")
-        self.assertEqual(set(decoded_room["state"].keys()), {"playback", "queue", "roles", "reactions", "kickedUids"})
+        self.assertEqual(
+            set(decoded_room["state"].keys()),
+            {"playback", "queue", "roles", "reactions", "kickedUids", "memberSessions", "memberAvatars"},
+        )
 
         mem_fields = encode_member_fields(
             uid="u_host",
@@ -723,6 +726,181 @@ class SoraJamAndMoodTests(unittest.TestCase):
             after_leave = host.poll_voice()
             self.assertEqual([p["uid"] for p in after_leave["voicePeers"]], [host_uid])
             host.leave_voice()
+
+    def test_jam_superseded_same_account_kick_and_safe_leave(self) -> None:
+        with tempfile.TemporaryDirectory() as td_host, tempfile.TemporaryDirectory() as td_mob, tempfile.TemporaryDirectory() as td_pc:
+            world = _FakeFirebaseWorld()
+            host = SoraJamService(Path(td_host))
+            host._http = world  # type: ignore[assignment]
+            created = host.create_room("Same Acc Room", initial_track=_sample_track("sa111111111", "Track 1", "A"))
+            code = created["room"]["roomCode"]
+
+            class _SharedCloud:
+                def status(self):
+                    return {"signedIn": True, "account": {"uid": "shared_u1", "displayName": "Shared User"}}
+
+                def _ensure_valid_token(self):
+                    return {"uid": "shared_u1", "idToken": "shared_tok", "displayName": "Shared User"}
+
+            world.tokens["shared_tok"] = "shared_u1"
+
+            # Mobile joins first with shared_u1 (simulated Firestore state + member doc)
+            mob = SoraJamService(Path(td_mob), sora_cloud=_SharedCloud())
+            mob._http = world  # type: ignore[assignment]
+            mob_joined = mob.join_room(code, display_name="Shared User")
+            self.assertTrue(mob_joined["inRoom"])
+            # Tag mobile's member & state session as mobile
+            room_path = f"jam_rooms/{code}"
+            mem_path = f"jam_rooms/{code}/members/shared_u1"
+            world.docs[mem_path]["fields"]["platform"] = {"stringValue": "mobile"}
+            st_mob = decode_room_doc(world.docs[room_path])["state"]
+            st_mob["memberSessions"]["shared_u1"]["platform"] = "mobile"
+            world.docs[room_path]["fields"] = encode_room_fields(
+                room_code=code,
+                name="Same Acc Room",
+                host_uid=created["room"]["hostUid"],
+                revision=2,
+                created_at_ms=created["room"]["createdAtMs"],
+                updated_at_ms=int(time.time() * 1000),
+                state=st_mob,
+            )
+
+            # PC joins with the SAME account shared_u1
+            pc = SoraJamService(Path(td_pc), sora_cloud=_SharedCloud())
+            pc._http = world  # type: ignore[assignment]
+            pc_joined = pc.join_room(code, display_name="Shared User")
+            self.assertTrue(pc_joined["inRoom"])
+            pc_joined_voice = pc.join_voice("vs_pc_active", muted=False, deafened=False)
+            self.assertTrue(pc_joined_voice["ok"])
+            self.assertTrue(pc.get_state()["inVoice"])
+
+            # Superseded device polling MUST get kicked locally without deleting PC's member or voice doc
+            kicked_snap = mob.get_state()
+            self.assertFalse(kicked_snap["inRoom"])
+            self.assertTrue(kicked_snap["kicked"])
+            self.assertEqual(kicked_snap["kickedReason"], "superseded")
+            self.assertIn(mem_path, world.docs)
+            self.assertIn(f"jam_rooms/{code}/voice_peers/shared_u1", world.docs)
+
+            # Calling leave_room on superseded device must ALSO preserve PC's remote docs
+            mob.leave_room(delete_room=False)
+            self.assertIn(mem_path, world.docs)
+            self.assertIn(f"jam_rooms/{code}/voice_peers/shared_u1", world.docs)
+
+            # PC stays in room and can still mutate queue
+            added = pc.add_queue(_sample_track("sa222222222", "Track 2", "B"))
+            self.assertEqual(len(added["room"]["state"]["queue"]), 1)
+
+            # Active PC leaving cleans up its own member doc
+            pc.leave_room(delete_room=False)
+            self.assertNotIn(mem_path, world.docs)
+
+    def test_jam_queue_radio_clear_rbac_and_avatar_eviction(self) -> None:
+        from backend import server as srv
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            world = _FakeFirebaseWorld()
+            host = SoraJamService(tmp_path / "host")
+            host._http = world  # type: ignore[assignment]
+            created = host.create_room("Radio & Clear", initial_track=_sample_track("rd111111111", "Seed Song", "Artist Seed"))
+            code = created["room"]["roomCode"]
+
+            guest_state = AppState(tmp_path / "guest_state")
+            guest_state.update({
+                "tasteGenres": ["vpop", "indie"],
+                "tasteExplore": 40,
+                "likedIds": ["lk111111111", "lk222222222"],
+                "recentTracks": [_sample_track("rc111111111", "Recent Chill", "Sơn Tùng M-TP")],
+            })
+            guest_stats = StatsService(tmp_path / "guest_stats")
+            guest = SoraJamService(tmp_path / "guest", state_store=guest_state)
+            guest._http = world  # type: ignore[assignment]
+            guest_joined = guest.join_room(code, display_name="Guest Radio")
+            guest_uid = guest_joined["me"]["uid"]
+
+            class _FakeYtm:
+                is_authenticated = False
+                def get_hybrid_radio(self, vid, limit=24):
+                    return [
+                        _sample_track(f"rad{i:08d}", f"Radio Indie {i}", f"Artist {i % 4}")
+                        for i in range(1, 12)
+                    ] + [{"id": "local::bad.mp3", "title": "Local Skip", "artist": "Me", "duration": 100}]
+                def search(self, q, **kw):
+                    return {"tracks": []}
+
+            mood = MoodFlowService(state_store=guest_state, stats_service=guest_stats, ytm_service=_FakeYtm())
+
+            with patch.object(srv, "sora_jam", guest), patch.object(srv, "mood_flow", mood):
+                client = TestClient(srv.app)
+                # Guest has canAddQueue=True by default -> + Radio adds 8 personalized tracks (excludes local:: and seed)
+                r_radio = client.post("/api/jam/queue/radio", json={"count": 8})
+                self.assertEqual(r_radio.status_code, 200)
+                self.assertEqual(r_radio.json()["addedCount"], 8)
+                q_ids = [item["track"]["id"] for item in r_radio.json()["room"]["state"]["queue"]]
+                self.assertNotIn("rd111111111", q_ids)
+                self.assertNotIn("local::bad.mp3", q_ids)
+
+                # Guest lacks canEditQueue -> /api/jam/queue/clear is denied (403)
+                r_clear_denied = client.post("/api/jam/queue/clear")
+                self.assertEqual(r_clear_denied.status_code, 403)
+
+            # Host removes canAddQueue from member role -> guest /api/jam/queue/radio is denied (403)
+            host.update_role("member", permissions={
+                "canControlPlayback": False,
+                "canAddQueue": False,
+                "canEditQueue": False,
+                "canManageMembers": False,
+            })
+            with patch.object(srv, "sora_jam", guest), patch.object(srv, "mood_flow", mood):
+                client = TestClient(srv.app)
+                self.assertEqual(client.post("/api/jam/queue/radio", json={"count": 6}).status_code, 403)
+
+            # Grant guest canEditQueue -> /api/jam/queue/clear succeeds and preserves playback
+            host.update_role("member", permissions={
+                "canControlPlayback": False,
+                "canAddQueue": True,
+                "canEditQueue": True,
+                "canManageMembers": False,
+            })
+            with patch.object(srv, "sora_jam", guest), patch.object(srv, "mood_flow", mood):
+                client = TestClient(srv.app)
+                r_clear_ok = client.post("/api/jam/queue/clear")
+                self.assertEqual(r_clear_ok.status_code, 200)
+                self.assertEqual(r_clear_ok.json()["room"]["state"]["queue"], [])
+                self.assertEqual(r_clear_ok.json()["room"]["state"]["playback"]["track"]["id"], "rd111111111")
+
+            # Verify avatar eviction runs before trimming queue when approaching MAX_STATE_JSON_CHARS
+            huge_state = default_jam_state(1000)
+            huge_state["queue"] = [
+                {
+                    "queueId": f"q{i}",
+                    "track": _sample_track(f"tr{i:09d}", f"Song {i} " + ("x" * 180), "Artist"),
+                    "addedByUid": "u_host",
+                    "addedByName": "Host",
+                    "addedByRoleName": "Chủ phòng",
+                    "addedByRoleColor": "#F59E0B",
+                    "addedAtMs": 1000 + i,
+                }
+                for i in range(40)
+            ]
+            huge_state["memberAvatars"] = {
+                f"u{i}": "data:image/jpeg;base64," + ("A" * 12000)
+                for i in range(18)
+            }
+            encoded = encode_room_fields(
+                room_code="ABC234",
+                name="Evict Test",
+                host_uid="u_host",
+                revision=1,
+                created_at_ms=1000,
+                updated_at_ms=2000,
+                state=huge_state,
+            )
+            decoded = decode_room_doc({"fields": encoded})
+            self.assertLessEqual(len(encoded["stateJson"]["stringValue"]), 220_000)
+            self.assertEqual(len(decoded["state"]["queue"]), 40)
+            self.assertLess(len(decoded["state"]["memberAvatars"]), 18)
 
 
 if __name__ == "__main__":

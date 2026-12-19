@@ -50,7 +50,10 @@
                     android:path="/oauth2redirect" />
             </intent-filter>
         </activity>
-        <activity android:name="android.app.NativeActivity" android:exported="true"
+        <activity android:name=".PickAvatarActivity" android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:configChanges="keyboardHidden|orientation|screenSize" />
+        <activity android:name=".SoraMainActivity" android:exported="true"
             android:launchMode="singleTask"
             android:configChanges="keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode|density">
             <meta-data android:name="android.app.lib_name" android:value="sora_mobile" />

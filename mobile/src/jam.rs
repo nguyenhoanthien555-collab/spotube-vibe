@@ -30,6 +30,12 @@ pub const MAX_ROLES_PER_ROOM: usize = 10;
 pub const MAX_QUEUE_ITEMS: usize = 100;
 pub const MAX_REACTIONS: usize = 12;
 pub const MAX_KICKED_UIDS: usize = 50;
+pub const MAX_MEMBER_SESSIONS: usize = 64;
+pub const MAX_MEMBER_AVATARS: usize = 24;
+pub const MAX_ROOM_AVATAR_CHARS: usize = 16_384;
+pub const JAM_RADIO_MIN_COUNT: usize = 5;
+pub const JAM_RADIO_DEFAULT_COUNT: usize = 8;
+pub const JAM_RADIO_MAX_COUNT: usize = 10;
 pub const MAX_ROOM_NAME_CHARS: usize = 60;
 pub const MAX_DISPLAY_NAME_CHARS: usize = 60;
 pub const MAX_ROLE_NAME_CHARS: usize = 32;
@@ -319,6 +325,59 @@ pub struct JamReaction {
     pub sent_at_ms: i64,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct JamMemberSession {
+    pub session_id: String,
+    #[serde(default = "default_platform")]
+    pub platform: String,
+    pub joined_at_ms: i64,
+}
+
+pub fn sanitize_session_id(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() < 8
+        || trimmed.len() > 40
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return String::new();
+    }
+    trimmed.to_owned()
+}
+
+pub fn generate_session_id() -> String {
+    let digest = entropy_digest("sora-jam-client-session");
+    let mut out = String::with_capacity(24);
+    for b in digest.iter().take(12) {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
+pub fn sanitize_jam_avatar(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_ROOM_AVATAR_CHARS {
+        return String::new();
+    }
+    let b64 = trimmed
+        .strip_prefix("data:image/jpeg;base64,")
+        .or_else(|| trimmed.strip_prefix("data:image/png;base64,"))
+        .or_else(|| trimmed.strip_prefix("data:image/webp;base64,"));
+    let Some(payload) = b64 else {
+        return String::new();
+    };
+    if payload.is_empty()
+        || !payload
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=')
+    {
+        return String::new();
+    }
+    trimmed.to_owned()
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct JamState {
@@ -328,6 +387,8 @@ pub struct JamState {
     pub roles: Vec<JamRole>,
     pub reactions: Vec<JamReaction>,
     pub kicked_uids: Vec<String>,
+    pub member_sessions: std::collections::BTreeMap<String, JamMemberSession>,
+    pub member_avatars: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for JamState {
@@ -338,6 +399,8 @@ impl Default for JamState {
             roles: default_roles(),
             reactions: Vec::new(),
             kicked_uids: Vec::new(),
+            member_sessions: std::collections::BTreeMap::new(),
+            member_avatars: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -472,6 +535,159 @@ impl JamState {
         Ok(())
     }
 
+    pub fn push_queue_batch(&mut self, items: Vec<JamQueueItem>) -> usize {
+        let mut existing: std::collections::HashSet<String> = self
+            .queue
+            .iter()
+            .filter_map(|it| {
+                let id = it.track.id.trim();
+                (!id.is_empty()).then(|| id.to_owned())
+            })
+            .collect();
+        let mut added = 0usize;
+        for item in items {
+            if self.queue.len() >= MAX_QUEUE_ITEMS {
+                break;
+            }
+            let tid = item.track.id.trim();
+            if tid.is_empty() || tid.starts_with("local::") || !existing.insert(tid.to_owned()) {
+                continue;
+            }
+            self.queue.push(item);
+            added += 1;
+        }
+        added
+    }
+
+    pub fn clear_queue(&mut self) -> usize {
+        let removed = self.queue.len();
+        self.queue.clear();
+        removed
+    }
+
+    pub fn set_member_session(
+        &mut self,
+        uid: &str,
+        session_id: &str,
+        platform: &str,
+        joined_at_ms: i64,
+    ) {
+        let clean_uid: String = uid.trim().chars().take(128).collect();
+        let clean_sid = sanitize_session_id(session_id);
+        if clean_uid.is_empty() || clean_sid.is_empty() {
+            return;
+        }
+        let clean_plat = if platform.trim().eq_ignore_ascii_case("mobile") {
+            "mobile".to_owned()
+        } else {
+            "pc".to_owned()
+        };
+        self.member_sessions.insert(
+            clean_uid,
+            JamMemberSession {
+                session_id: clean_sid,
+                platform: clean_plat,
+                joined_at_ms: joined_at_ms.max(0),
+            },
+        );
+        self.trim_member_sessions();
+    }
+
+    pub fn set_member_avatar(&mut self, uid: &str, avatar: &str) {
+        let clean_uid: String = uid.trim().chars().take(128).collect();
+        if clean_uid.is_empty() {
+            return;
+        }
+        let clean_av = sanitize_jam_avatar(avatar);
+        if clean_av.is_empty() {
+            self.member_avatars.remove(&clean_uid);
+        } else {
+            self.member_avatars.insert(clean_uid, clean_av);
+            self.trim_member_avatars();
+        }
+    }
+
+    fn trim_member_sessions(&mut self) {
+        let mut clean = std::collections::BTreeMap::new();
+        for (raw_uid, entry) in std::mem::take(&mut self.member_sessions) {
+            let uid: String = raw_uid.trim().chars().take(128).collect();
+            let sid = sanitize_session_id(&entry.session_id);
+            if uid.is_empty() || sid.is_empty() {
+                continue;
+            }
+            let plat = if entry.platform.trim().eq_ignore_ascii_case("mobile") {
+                "mobile".to_owned()
+            } else {
+                "pc".to_owned()
+            };
+            clean.insert(
+                uid,
+                JamMemberSession {
+                    session_id: sid,
+                    platform: plat,
+                    joined_at_ms: entry.joined_at_ms.max(0),
+                },
+            );
+        }
+        if clean.len() > MAX_MEMBER_SESSIONS {
+            let mut entries: Vec<(String, JamMemberSession)> = clean.into_iter().collect();
+            entries.sort_by(|a, b| (a.1.joined_at_ms, &a.0).cmp(&(b.1.joined_at_ms, &b.0)));
+            let keep_from = entries.len() - MAX_MEMBER_SESSIONS;
+            clean = entries.into_iter().skip(keep_from).collect();
+        }
+        self.member_sessions = clean;
+    }
+
+    fn trim_member_avatars(&mut self) {
+        let mut clean = std::collections::BTreeMap::new();
+        for (raw_uid, raw_av) in std::mem::take(&mut self.member_avatars) {
+            let uid: String = raw_uid.trim().chars().take(128).collect();
+            if uid.is_empty() {
+                continue;
+            }
+            let av = sanitize_jam_avatar(&raw_av);
+            if !av.is_empty() {
+                clean.insert(uid, av);
+            }
+        }
+        if clean.len() > MAX_MEMBER_AVATARS {
+            let sessions = &self.member_sessions;
+            let mut entries: Vec<(String, String)> = clean.into_iter().collect();
+            entries.sort_by(|a, b| {
+                let sa = sessions.get(&a.0);
+                let sb = sessions.get(&b.0);
+                let ka = (
+                    sa.is_some() as u8,
+                    sa.map(|s| s.joined_at_ms).unwrap_or(0),
+                );
+                let kb = (
+                    sb.is_some() as u8,
+                    sb.map(|s| s.joined_at_ms).unwrap_or(0),
+                );
+                kb.cmp(&ka)
+            });
+            clean = entries.into_iter().take(MAX_MEMBER_AVATARS).collect();
+        }
+        self.member_avatars = clean;
+    }
+
+    pub fn sanitize(&mut self) {
+        self.ensure_system_roles();
+        if self.queue.len() > MAX_QUEUE_ITEMS {
+            self.queue.truncate(MAX_QUEUE_ITEMS);
+        }
+        if self.reactions.len() > MAX_REACTIONS {
+            let extra = self.reactions.len() - MAX_REACTIONS;
+            self.reactions.drain(..extra);
+        }
+        if self.kicked_uids.len() > MAX_KICKED_UIDS {
+            let extra = self.kicked_uids.len() - MAX_KICKED_UIDS;
+            self.kicked_uids.drain(..extra);
+        }
+        self.trim_member_sessions();
+        self.trim_member_avatars();
+    }
+
     pub fn remove_queue_item(&mut self, queue_id: &str) -> bool {
         let before = self.queue.len();
         self.queue.retain(|item| item.queue_id != queue_id);
@@ -508,10 +724,56 @@ impl JamState {
     }
 
     pub fn to_state_json(&self) -> Result<String, String> {
-        let encoded = serde_json::to_string(self)
+        let mut clean = self.clone();
+        clean.sanitize();
+        let mut encoded = serde_json::to_string(&clean)
             .map_err(|e| format!("Không mã hóa được trạng thái phòng Jam: {e}"))?;
         if encoded.len() > MAX_STATE_JSON_BYTES {
-            return Err("Dữ liệu phòng Jam vượt giới hạn dung lượng Firestore.".into());
+            // Eviction priority: 1) trim reactions -> 2) prune memberAvatars -> 3) trim queue
+            if clean.reactions.len() > 6 {
+                let extra = clean.reactions.len() - 6;
+                clean.reactions.drain(..extra);
+                encoded = serde_json::to_string(&clean)
+                    .map_err(|e| format!("Không mã hóa được trạng thái phòng Jam: {e}"))?;
+            }
+            if encoded.len() > MAX_STATE_JSON_BYTES && !clean.member_avatars.is_empty() {
+                let active_keys: std::collections::HashSet<String> =
+                    clean.member_sessions.keys().cloned().collect();
+                clean
+                    .member_avatars
+                    .retain(|uid, _| active_keys.contains(uid));
+                encoded = serde_json::to_string(&clean)
+                    .map_err(|e| format!("Không mã hóa được trạng thái phòng Jam: {e}"))?;
+                while encoded.len() > MAX_STATE_JSON_BYTES && !clean.member_avatars.is_empty() {
+                    let victim = clean
+                        .member_avatars
+                        .iter()
+                        .max_by_key(|(uid, av)| {
+                            let joined = clean
+                                .member_sessions
+                                .get(*uid)
+                                .map(|s| s.joined_at_ms)
+                                .unwrap_or(0);
+                            (av.len(), -joined)
+                        })
+                        .map(|(uid, _)| uid.clone());
+                    if let Some(uid) = victim {
+                        clean.member_avatars.remove(&uid);
+                    } else {
+                        break;
+                    }
+                    encoded = serde_json::to_string(&clean)
+                        .map_err(|e| format!("Không mã hóa được trạng thái phòng Jam: {e}"))?;
+                }
+            }
+            while encoded.len() > MAX_STATE_JSON_BYTES && !clean.queue.is_empty() {
+                clean.queue.pop();
+                encoded = serde_json::to_string(&clean)
+                    .map_err(|e| format!("Không mã hóa được trạng thái phòng Jam: {e}"))?;
+            }
+            if encoded.len() > MAX_STATE_JSON_BYTES {
+                return Err("Dữ liệu phòng Jam vượt giới hạn dung lượng Firestore.".into());
+            }
         }
         Ok(encoded)
     }
@@ -522,18 +784,7 @@ impl JamState {
         }
         let mut parsed: Self = serde_json::from_str(raw)
             .map_err(|e| format!("Không đọc được trạng thái phòng Jam: {e}"))?;
-        parsed.ensure_system_roles();
-        if parsed.queue.len() > MAX_QUEUE_ITEMS {
-            parsed.queue.truncate(MAX_QUEUE_ITEMS);
-        }
-        if parsed.reactions.len() > MAX_REACTIONS {
-            let extra = parsed.reactions.len() - MAX_REACTIONS;
-            parsed.reactions.drain(..extra);
-        }
-        if parsed.kicked_uids.len() > MAX_KICKED_UIDS {
-            let extra = parsed.kicked_uids.len() - MAX_KICKED_UIDS;
-            parsed.kicked_uids.drain(..extra);
-        }
+        parsed.sanitize();
         Ok(parsed)
     }
 }
@@ -1110,5 +1361,47 @@ mod tests {
         assert_eq!(sig_json["fromUid"], "u1");
         assert_eq!(sig_json["toUid"], "u2");
         assert_eq!(sig_json["createdAtMs"], 5000);
+    }
+
+    #[test]
+    fn member_sessions_avatars_batch_clear_and_eviction() {
+        let mut state = JamState::default();
+        let sid = generate_session_id();
+        assert!(!sanitize_session_id(&sid).is_empty());
+        state.set_member_session("u_active", &sid, "mobile", 2_000);
+        let tiny_av = format!("data:image/jpeg;base64,{}", "A".repeat(64));
+        state.set_member_avatar("u_active", &tiny_av);
+        state.set_member_avatar("u_inactive", &format!("data:image/jpeg;base64,{}", "B".repeat(64)));
+        state.set_member_avatar("u_bad", "https://evil.example/a.jpg");
+        assert!(state.member_avatars.contains_key("u_active"));
+        assert!(!state.member_avatars.contains_key("u_bad"));
+
+        // Queue batch dedup + clear
+        let item1 = JamQueueItem {
+            queue_id: "q1".into(),
+            track: JamTrack { id: "vid_1".into(), title: "One".into(), artist: "A".into(), album: String::new(), thumbnail: String::new(), duration: 120 },
+            ..Default::default()
+        };
+        let item1_dup = JamQueueItem { queue_id: "q2".into(), ..item1.clone() };
+        let item2 = JamQueueItem {
+            queue_id: "q3".into(),
+            track: JamTrack { id: "vid_2".into(), title: "Two".into(), artist: "B".into(), album: String::new(), thumbnail: String::new(), duration: 130 },
+            ..Default::default()
+        };
+        assert_eq!(state.push_queue_batch(vec![item1, item1_dup, item2]), 2);
+        assert_eq!(state.queue.len(), 2);
+
+        // Eviction priority: large avatars trimmed while queue preserved
+        for idx in 0..20 {
+            let big = format!("data:image/jpeg;base64,{}", "C".repeat(12_000));
+            state.set_member_avatar(&format!("bulk_{idx}"), &big);
+        }
+        let encoded = state.to_state_json().unwrap();
+        assert!(encoded.len() <= MAX_STATE_JSON_BYTES);
+        let decoded = JamState::from_state_json(&encoded).unwrap();
+        assert_eq!(decoded.queue.len(), 2);
+
+        assert_eq!(state.clear_queue(), 2);
+        assert!(state.queue.is_empty());
     }
 }

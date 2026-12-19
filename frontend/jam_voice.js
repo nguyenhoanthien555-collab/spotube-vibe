@@ -85,6 +85,7 @@
     autoDuck: loadStoredAutoDuck(),
     voiceVolume: loadStoredVoiceVol(),
     error: "",
+    errorKind: "",
     remotePeers: [],
     speakingUids: new Set(),
     peerConnStates: new Map(),
@@ -128,6 +129,7 @@
         autoDuck: this.autoDuck,
         voiceVolume: this.voiceVolume,
         error: this.error,
+        errorKind: this.errorKind,
         remotePeers: this.remotePeers,
         speakingUids: new Set(this.speakingUids),
         peerConnStates: new Map(this.peerConnStates),
@@ -191,15 +193,23 @@
     async join(myUid) {
       if (this.inVoice || this.connecting) return;
       if (!navigator.mediaDevices?.getUserMedia || typeof RTCPeerConnection === "undefined") {
+        this.errorKind = "unsupported";
         this.error = "Trình duyệt nhúng hiện không hỗ trợ micro WebRTC.";
         this._emit();
         return;
       }
       this.connecting = true;
       this.error = "";
+      this.errorKind = "";
       this.myUid = String(myUid || "");
       this.sessionId = makeSessionId();
       this._emit();
+
+      let permState = "";
+      try {
+        const p = await navigator.permissions?.query({ name: "microphone" });
+        permState = String(p?.state || "");
+      } catch {}
 
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
@@ -244,19 +254,27 @@
         this.connecting = false;
         this.inVoice = false;
         this._teardownMedia();
+        const errName = String(err?.name || "");
         const msg = String(err?.message || err || "");
-        if (/permission|notallowed|denied/i.test(msg)) {
-          this.error = "Bạn chưa cấp quyền Micro cho Sora.";
-        } else if (/notfound|device/i.test(msg)) {
+        if (errName === "NotAllowedError" || errName === "PermissionDeniedError" || permState === "denied" || /permission|notallowed|denied/i.test(msg)) {
+          this.errorKind = "denied";
+          this.error = "Bạn chưa cấp quyền Micro cho Sora. Bấm Mở Cài đặt Micro hoặc kiểm tra quyền Windows rồi Thử lại.";
+        } else if (errName === "NotFoundError" || errName === "DevicesNotFoundError" || /notfound|device/i.test(msg)) {
+          this.errorKind = "not_found";
           this.error = "Không tìm thấy thiết bị Micro trên máy.";
+        } else if (errName === "NotReadableError" || errName === "TrackStartError" || /notreadable|in use|busy/i.test(msg)) {
+          this.errorKind = "in_use";
+          this.error = "Micro đang được ứng dụng khác chiếm dụng hoặc bị khóa phần cứng.";
         } else {
+          this.errorKind = "error";
           this.error = msg || "Không vào được kênh thoại.";
         }
         this._emit();
       }
     },
 
-    async leave() {
+    async leave(opts = {}) {
+      const { skipRemote = false } = opts || {};
       const wasIn = this.inVoice || this.connecting;
       this.inVoice = false;
       this.connecting = false;
@@ -269,7 +287,7 @@
       this.remotePeers = [];
       this._lastSentSpeaking = false;
       this._emit();
-      if (wasIn) {
+      if (wasIn && !skipRemote) {
         await fetch("/api/jam/voice/leave", {
           method: "POST",
           headers: { "Content-Type": "application/json" },

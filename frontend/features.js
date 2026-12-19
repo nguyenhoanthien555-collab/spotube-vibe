@@ -239,6 +239,17 @@
      ======================================================================== */
   let vizRaf = null;
   let smoothBass = 0;
+  let cachedVizAccent = "";
+  let cachedVizAccentAt = 0;
+
+  function getVizAccentColor() {
+    const now = performance.now();
+    if (!cachedVizAccent || now - cachedVizAccentAt > 1500) {
+      cachedVizAccent = getComputedStyle(document.documentElement).getPropertyValue("--accent-ready").trim() || "#22c55e";
+      cachedVizAccentAt = now;
+    }
+    return cachedVizAccent;
+  }
 
   function drawVizCanvas(canvas, bars, alphaScale = 0.85) {
     if (!canvas || !bars) return;
@@ -248,8 +259,7 @@
     const h = canvas.height;
     ctx.clearRect(0, 0, w, h);
 
-    const style = getComputedStyle(document.documentElement);
-    const accent = style.getPropertyValue("--accent-ready").trim() || "#22c55e";
+    const accent = getVizAccentColor();
     const count = bars.length;
     const gap = 4;
     const bw = Math.max(2, (w - gap * (count - 1)) / count);
@@ -269,6 +279,13 @@
     ctx.globalAlpha = 1;
   }
 
+  function applyBassVar(valStr) {
+    const amb = $(".ambient-bg");
+    if (amb) amb.style.setProperty("--viz-bass", valStr);
+    const box = $("#np-cover-box");
+    if (box) box.style.setProperty("--viz-bass", valStr);
+  }
+
   function startVisualizerLoop() {
     if (vizRaf !== null) return;
     const tick = () => {
@@ -278,7 +295,7 @@
         smoothBass *= 0.84;
         if (smoothBass < 0.005) {
           smoothBass = 0;
-          document.documentElement.style.setProperty("--viz-bass", "0");
+          applyBassVar("0");
           const npC = $("#np-viz-canvas");
           if (npC) npC.getContext("2d")?.clearRect(0, 0, npC.width, npC.height);
           vizRaf = null;
@@ -288,9 +305,9 @@
         const rawBass = player.dsp.getBassEnergy();
         smoothBass = smoothBass * 0.65 + rawBass * 0.35;
         if (mode === "glow" || mode === "both") {
-          document.documentElement.style.setProperty("--viz-bass", smoothBass.toFixed(3));
+          applyBassVar(smoothBass.toFixed(3));
         } else {
-          document.documentElement.style.setProperty("--viz-bass", "0");
+          applyBassVar("0");
         }
         if (mode === "bars" || mode === "both") {
           if (appState.view === "nowplaying" && !appState.miniPlayerOpen) {
@@ -1226,16 +1243,21 @@
           <div class="stats-panel">
             <h3>Top Nghệ sĩ</h3>
             ${(s.topArtists || []).length
-              ? (s.topArtists || []).map((a, i) => `
+              ? (s.topArtists || []).map((a, i) => {
+                  const init = esc((a.name || "A").slice(0, 1).toUpperCase());
+                  return `
                   <div class="stat-rank-row">
                     <span class="stat-rank-num">${i + 1}</span>
-                    <img class="round" src="${esc(a.thumbnail || "")}" alt="" onerror="this.style.visibility='hidden'" />
+                    ${a.thumbnail
+                      ? `<img class="round" src="${esc(a.thumbnail)}" alt="" onerror="this.outerHTML='<span class=&quot;stat-rank-av-fallback&quot;>${init}</span>'" />`
+                      : `<span class="stat-rank-av-fallback">${init}</span>`}
                     <div class="stat-rank-meta">
                       <div class="stat-rank-title">${esc(a.name)}</div>
                       <div class="stat-rank-sub">${a.plays} lượt nghe</div>
                     </div>
                     <span class="stat-rank-pill">${Math.max(1, Math.round((a.seconds || 0) / 60))} phút</span>
-                  </div>`).join("")
+                  </div>`;
+                }).join("")
               : `<div class="setting-desc" style="padding:18px 0">Chưa có dữ liệu nghệ sĩ trong giai đoạn này.</div>`
             }
           </div>
@@ -1610,6 +1632,11 @@
     customNickname: "",
     lastSyncedTrackId: "",
     roleEditorId: null,
+    radioBusy: false,
+    clearBusy: false,
+    lastSyncSig: "",
+    lastVoiceSig: "",
+    lastChatSig: "",
   };
 
   function jamCan(perm) {
@@ -1641,6 +1668,11 @@
     jamState.chatPrimed = false;
     jamState.chatDraft = "";
     jamState.chatSending = false;
+    jamState.radioBusy = false;
+    jamState.clearBusy = false;
+    jamState.lastSyncSig = "";
+    jamState.lastVoiceSig = "";
+    jamState.lastChatSig = "";
   }
 
   function updateJamIndicators() {
@@ -1700,7 +1732,7 @@
     if (data.status) jamState.status = data.status;
     if (data.kicked) {
       stopJamPolling();
-      window.SoraJamVoice?.leave?.();
+      window.SoraJamVoice?.leave?.({ skipRemote: data.kickedReason === "superseded" });
       jamState.inRoom = false;
       jamState.room = null;
       jamState.members = [];
@@ -1709,7 +1741,13 @@
       jamState.seenReactionIds.clear();
       resetJamTransientState();
       updateJamIndicators();
-      toast("Bạn đã bị mời rời khỏi phòng Sora Jam");
+      toast(
+        data.notice ||
+          (data.kickedReason === "superseded"
+            ? "Tài khoản này vừa tham gia Sora Jam ở thiết bị khác — thiết bị này đã thoát phòng."
+            : "Bạn đã bị mời rời khỏi phòng Sora Jam"),
+        4200
+      );
       if (appState.view === "jam") renderJamView();
       return;
     }
@@ -1781,7 +1819,7 @@
     updateJamIndicators();
     if (appState.view === "jam") {
       const mSig = jamState.members
-        .map((m) => `${m.uid}:${m.roleId}:${m.online ? 1 : 0}:${m.displayName || ""}`)
+        .map((m) => `${m.uid}:${m.roleId}:${m.online ? 1 : 0}:${m.displayName || ""}:${(m.avatar || "").length}`)
         .join(",");
       const nextKey = `${jamState.room?.roomCode || ""}|${jamState.room?.revision || 0}|${mSig}|${jamState.me?.roleId || ""}`;
       const typingSearch = document.activeElement?.id === "jam-search-input";
@@ -1824,6 +1862,9 @@
     const el = $("#jam-sync-badge-el");
     if (!el) return;
     const lat = latencyBadgeInfo();
+    const sig = `${lat.cls}|${lat.text}`;
+    if (jamState.lastSyncSig === sig && el.classList.contains(lat.cls)) return;
+    jamState.lastSyncSig = sig;
     el.className = `jam-sync-badge ${lat.cls}`;
     el.innerHTML = `<span class="jam-sync-dot"></span>${esc(lat.text)}`;
   }
@@ -2027,9 +2068,27 @@
     }
   }
 
-  // Pre-buffer next Jam queue track & synced lyrics 15s ahead
+  // Pre-buffer next Jam queue track & synced lyrics 15s ahead + live Jam Stage scrubber/lyric peek
   window.__jamOnPlaybackTick = (cur, total) => {
     if (!jamState.inRoom || !jamState.room) return;
+    if (appState.view === "jam") {
+      const sFill = $("#jam-scrub-fill");
+      const sCur = $("#jam-scrub-cur");
+      const sTot = $("#jam-scrub-tot");
+      const peek = $("#jam-lyric-peek");
+      const totSec = total > 0 ? total : Number(jamState.room.state?.playback?.track?.duration || 0);
+      const pct = totSec > 0 ? Math.max(0, Math.min(100, (cur / totSec) * 100)) : 0;
+      if (sFill) sFill.style.width = `${pct}%`;
+      if (sCur) sCur.textContent = fmtTime(cur);
+      if (sTot) sTot.textContent = totSec > 0 ? fmtTime(totSec) : "--:--";
+      if (peek) {
+        const lines = appState.lyricsData?.synced || [];
+        const lIdx = Number(appState.activeLyricIdx);
+        const lineText = lIdx >= 0 && lines[lIdx] ? (lines[lIdx].text || "") : "";
+        const nextText = lineText ? `♪ ${lineText}` : (jamState.room.state?.playback?.isPlaying ? "♪ Đang đồng bộ lời bài hát..." : "♪ Tạm dừng phát đồng bộ");
+        if (peek.textContent !== nextText) peek.textContent = nextText;
+      }
+    }
     if (total > 20 && total - cur <= 15) {
       const nextItem = (jamState.room.state?.queue || [])[0];
       const nextTrack = nextItem?.track;
@@ -2194,10 +2253,16 @@
     }
   }
 
-  function renderJamVoiceMarkup() {
-    const v = window.SoraJamVoice ? window.SoraJamVoice.getState() : { inVoice: false, connecting: false, muted: false, deafened: false, autoDuck: true, voiceVolume: 1.0, error: "", remotePeers: [], speakingUids: new Set() };
+  function jamAvatarInner(avatarUrl, name) {
+    if (window.__renderAvatarInner) return window.__renderAvatarInner(avatarUrl, name);
+    return esc((name || "S").slice(0, 1).toUpperCase());
+  }
+
+  function buildVoiceStatePair() {
+    const v = window.SoraJamVoice ? window.SoraJamVoice.getState() : { inVoice: false, connecting: false, muted: false, deafened: false, autoDuck: true, voiceVolume: 1.0, error: "", errorKind: "", remotePeers: [], speakingUids: new Set() };
     const myUid = jamState.me?.uid || "";
     const rawPeers = v.inVoice && v.remotePeers.length ? v.remotePeers : (jamState.voicePeers || []);
+    const avatarsMap = jamState.room?.state?.memberAvatars || {};
     const peerMap = new Map();
     rawPeers.forEach((p) => p?.uid && peerMap.set(p.uid, p));
     if (v.inVoice && myUid && !peerMap.has(myUid)) {
@@ -2205,6 +2270,7 @@
         uid: myUid,
         displayName: jamState.me?.displayName || "Bạn",
         roleColor: jamState.me?.roleColor || "#94A3B8",
+        avatar: avatarsMap[myUid] || appState.profileAvatar || "",
         muted: v.muted,
         deafened: v.deafened,
         speaking: v.speakingUids.has(myUid),
@@ -2212,6 +2278,16 @@
     }
     const peers = Array.from(peerMap.values());
     const volPct = Math.round((v.voiceVolume ?? 1.0) * 100);
+    const sig = `${v.inVoice ? 1 : 0}:${v.connecting ? 1 : 0}:${v.muted ? 1 : 0}:${v.deafened ? 1 : 0}:${v.autoDuck ? 1 : 0}:${volPct}:${v.errorKind || ""}:${v.error || ""}|${peers.map((p) => {
+      const sp = (p.uid === myUid ? v.speakingUids.has(myUid) : (v.speakingUids.has(p.uid) || !!p.speaking)) && !p.muted && !p.deafened;
+      const avLen = (p.avatar || avatarsMap[p.uid] || "").length;
+      return `${p.uid}:${p.displayName || ""}:${p.roleColor || ""}:${p.muted ? 1 : 0}:${p.deafened ? 1 : 0}:${sp ? 1 : 0}:${avLen}`;
+    }).join(",")}`;
+    return { v, myUid, peers, volPct, avatarsMap, sig };
+  }
+
+  function renderJamVoiceMarkup(pair = null) {
+    const { v, myUid, peers, volPct, avatarsMap } = pair || buildVoiceStatePair();
     const activeCount = peers.length;
     return `
       <div class="jam-voice-head">
@@ -2228,10 +2304,10 @@
           ${peers.map((p) => {
             const sp = (p.uid === myUid ? v.speakingUids.has(myUid) : (v.speakingUids.has(p.uid) || !!p.speaking)) && !p.muted && !p.deafened;
             const rColor = safeHex(p.roleColor, "#94A3B8");
-            const init = (p.displayName || "U").slice(0, 1).toUpperCase();
+            const av = p.avatar || avatarsMap[p.uid] || (p.uid === myUid ? appState.profileAvatar : "") || "";
             return `
               <span class="jam-voice-chip ${sp ? "speaking" : ""}">
-                <span class="jam-voice-chip-av" style="--rc:${rColor}">${esc(init)}</span>
+                <span class="jam-voice-chip-av" style="--rc:${rColor}">${jamAvatarInner(av, p.displayName || "U")}</span>
                 <span>${esc(p.displayName)}${p.uid === myUid ? " (Bạn)" : ""}</span>
                 ${p.deafened ? `<span class="jam-voice-flag" title="Đang tắt loa">🔇</span>` : (p.muted ? `<span class="jam-voice-flag" title="Đang tắt mic">🎙✕</span>` : "")}
               </span>`;
@@ -2248,7 +2324,14 @@
           <input type="range" id="jam-voice-vol" min="0" max="150" step="5" value="${volPct}" />
           <span class="muted-mono" id="jam-voice-vol-lbl">${volPct}%</span>
         </div>` : ""}
-      ${v.error ? `<div class="jam-voice-err">${esc(v.error)}</div>` : ""}
+      ${v.error ? `
+        <div class="jam-voice-err">
+          <div>${esc(v.error)}</div>
+          <div class="jam-voice-err-actions">
+            <button type="button" class="chip-btn" id="btn-jam-voice-retry">Thử lại</button>
+            ${v.errorKind === "denied" ? `<button type="button" class="chip-btn" id="btn-jam-mic-settings">Mở Cài đặt Micro</button>` : ""}
+          </div>
+        </div>` : ""}
     `;
   }
 
@@ -2256,16 +2339,30 @@
     const msgs = jamState.messages || [];
     const myUid = jamState.me?.uid || "";
     const isHost = !!jamState.me?.isHost;
+    const avatarsMap = jamState.room?.state?.memberAvatars || {};
     if (!msgs.length) {
       return `<div class="jam-empty">Chưa có tin nhắn nào. Hãy gửi lời chào phòng nghe nhé!</div>`;
     }
-    return msgs.map((m) => {
+    return msgs.map((m, idx) => {
+      const prev = idx > 0 ? msgs[idx - 1] : null;
+      const sameSender = !!prev && prev.uid === m.uid;
+      const within5m = sameSender && Math.abs(Number(m.sentAtMs || 0) - Number(prev.sentAtMs || 0)) <= 300000;
+      const isGrouped = sameSender && within5m;
       const rColor = safeHex(m.roleColor, "#94A3B8");
-      const init = (m.displayName || "U").slice(0, 1).toUpperCase();
+      const av = m.avatar || avatarsMap[m.uid] || (m.uid === myUid ? appState.profileAvatar : "") || "";
       const canDel = isHost || m.uid === myUid;
+      if (isGrouped) {
+        return `
+          <div class="jam-chat-msg grouped" data-mid="${esc(m.id)}">
+            <div class="jam-chat-body">
+              <div class="jam-chat-text"><span class="jam-chat-grouped-time">${esc(formatJamTime(m.sentAtMs))}</span>${esc(m.text)}</div>
+            </div>
+            ${canDel ? `<button type="button" class="jam-chat-del" data-del-mid="${esc(m.id)}" title="Xóa tin nhắn"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>` : ""}
+          </div>`;
+      }
       return `
         <div class="jam-chat-msg" data-mid="${esc(m.id)}">
-          <span class="jam-chat-av" style="--rc:${rColor}">${esc(init)}</span>
+          <span class="jam-chat-av" style="--rc:${rColor}">${jamAvatarInner(av, m.displayName || "U")}</span>
           <div class="jam-chat-body">
             <div class="jam-chat-meta">
               <span class="jam-chat-author" style="--rc:${rColor}">${esc(m.displayName)}</span>
@@ -2283,6 +2380,15 @@
   function bindJamVoiceHandlers() {
     $("#btn-jam-voice-join")?.addEventListener("click", () => {
       window.SoraJamVoice?.join?.(jamState.me?.uid || "");
+    });
+    $("#btn-jam-voice-retry")?.addEventListener("click", () => {
+      window.SoraJamVoice?.join?.(jamState.me?.uid || "");
+    });
+    $("#btn-jam-mic-settings")?.addEventListener("click", () => {
+      try {
+        window.open("ms-settings:privacy-microphone", "_blank");
+      } catch {}
+      toast("Hãy bật quyền Micro cho ứng dụng trong Windows Settings > Privacy & security > Microphone rồi bấm Thử lại.", 4800);
     });
     $("#btn-jam-voice-leave")?.addEventListener("click", () => {
       window.SoraJamVoice?.leave?.();
@@ -2312,7 +2418,10 @@
     const box = $("#jam-voice-box");
     if (!box) return;
     if (document.activeElement?.id === "jam-voice-vol") return;
-    box.innerHTML = renderJamVoiceMarkup();
+    const pair = buildVoiceStatePair();
+    if (jamState.lastVoiceSig === pair.sig && box.firstElementChild) return;
+    jamState.lastVoiceSig = pair.sig;
+    box.innerHTML = renderJamVoiceMarkup(pair);
     bindJamVoiceHandlers();
   }
 
@@ -2346,6 +2455,11 @@
     }
     const list = $("#jam-chat-list");
     if (!list) return;
+    const msgs = jamState.messages || [];
+    const avatarsMap = jamState.room?.state?.memberAvatars || {};
+    const sig = msgs.map((m) => `${m.id}:${m.roleName}:${m.roleColor}:${(m.avatar || avatarsMap[m.uid] || "").length}`).join("|");
+    if (jamState.lastChatSig === sig && list.firstElementChild) return;
+    jamState.lastChatSig = sig;
     const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 48;
     list.innerHTML = renderJamChatMarkup();
     bindJamChatMessageHandlers();
@@ -2378,7 +2492,7 @@
             <h1 class="jam-hero-title">Sora Jam</h1>
             <p class="jam-hero-sub">Nghe nhạc đồng bộ thời gian thực cùng bạn bè — không cần đăng nhập</p>
             <button type="button" class="jam-id-pill" id="btn-jam-toggle-nick" title="Bấm để đặt biệt danh">
-              <span class="jam-id-dot"></span>
+              <span class="cloud-avatar-dot" style="width:20px;height:20px;font-size:10px">${jamAvatarInner(appState.profileAvatar || appState.cloud?.account?.avatar || "", jamState.customNickname || identityLabel)}</span>
               <span>${esc(jamState.customNickname || identityLabel)}</span>
               <span class="jam-id-edit-hint">Đổi tên</span>
             </button>
@@ -2524,6 +2638,17 @@
     const activeSearch = document.activeElement?.id === "jam-search-input";
     const activeChat = document.activeElement?.id === "jam-chat-input";
     const prevScroll = stage.scrollTop;
+    const avatarsMap = st.memberAvatars || {};
+    const curDeckSec = player?.active && tr && appState.queue[appState.currentIndex]?.id === tr.id
+      ? Number(player.active.currentTime || 0)
+      : Math.max(0, Number(pb.anchorPositionMs || 0) / 1000);
+    const totDeckSec = Number(tr?.duration || (player?.active?.duration || 0)) || 0;
+    const scrubPct = totDeckSec > 0 ? Math.max(0, Math.min(100, (curDeckSec / totDeckSec) * 100)) : 0;
+    const lyrLines = appState.lyricsData?.synced || [];
+    const lyrIdx = Number(appState.activeLyricIdx);
+    const lyrPeekText = lyrIdx >= 0 && lyrLines[lyrIdx]
+      ? `♪ ${lyrLines[lyrIdx].text || ""}`
+      : (pb.isPlaying ? "♪ Đang đồng bộ lời bài hát..." : "♪ Tạm dừng phát đồng bộ");
 
     stage.innerHTML = `
       <div class="jam-room-wrap">
@@ -2547,10 +2672,10 @@
 
         <div class="jam-room-grid">
           <div class="jam-col-main">
-            <div class="jam-deck-card">
+            <div class="jam-deck-card jam-stage-editorial">
               <div class="jam-deck-top">
                 <div class="jam-deck-cover">
-                  ${tr?.thumbnail ? `<img src="${esc(tr.thumbnail)}" alt="" />` : `<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.4"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>`}
+                  ${(tr?.thumbnail || ytFallbackThumb(tr)) ? `<img src="${esc(tr.thumbnail || ytFallbackThumb(tr))}" alt="" onerror="if('${esc(ytFallbackThumb(tr))}' && this.src!=='${esc(ytFallbackThumb(tr))}') this.src='${esc(ytFallbackThumb(tr))}'; else this.style.visibility='hidden'" />` : `<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.4"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>`}
                 </div>
                 <div class="jam-deck-meta">
                   <div class="jam-deck-kicker">${pb.isPlaying ? "Đang phát đồng bộ" : "Đang tạm dừng"}</div>
@@ -2568,6 +2693,17 @@
                   </button>
                 </div>
               </div>
+
+              ${tr ? `
+                <div class="jam-scrub-wrap">
+                  <div class="jam-scrub-track"><div id="jam-scrub-fill" class="jam-scrub-fill" style="width:${scrubPct}%"></div></div>
+                  <div class="jam-scrub-meta">
+                    <span id="jam-scrub-cur">${fmtTime(curDeckSec)}</span>
+                    <span id="jam-scrub-tot">${totDeckSec > 0 ? fmtTime(totDeckSec) : "--:--"}</span>
+                  </div>
+                </div>
+                <div id="jam-lyric-peek" class="jam-lyric-peek">${esc(lyrPeekText)}</div>
+              ` : ""}
 
               <div class="jam-deck-tools">
                 <div class="jam-steppers-group">
@@ -2595,7 +2731,11 @@
                 <div>
                   <h3>Hàng đợi chung <span class="muted-mono">(${queue.length})</span></h3>
                 </div>
-                <button class="chip-btn" id="btn-jam-add-current" ${!canAdd || !appState.queue[appState.currentIndex] ? "disabled" : ""}>+ Thêm bài đang phát</button>
+                <div class="jam-panel-actions">
+                  <button class="chip-btn" id="btn-jam-add-current" ${!canAdd || !appState.queue[appState.currentIndex] ? "disabled" : ""}>+ Bài đang phát</button>
+                  <button class="chip-btn" id="btn-jam-add-radio" ${!canAdd || jamState.radioBusy ? "disabled" : ""} title="${canAdd ? "Thêm 8 bài hát theo sở thích cá nhân của bạn" : "Role của bạn chưa có quyền thêm bài"}">${jamState.radioBusy ? "Đang chọn..." : "+ Radio"}</button>
+                  <button class="chip-btn danger-subtle" id="btn-jam-clear-queue" ${!canEditQ || !queue.length || jamState.clearBusy ? "disabled" : ""} title="${canEditQ ? "Xóa toàn bộ hàng đợi chung" : "Role của bạn chưa có quyền sửa hàng đợi"}">Xóa sạch</button>
+                </div>
               </div>
               <div class="jam-search-box">
                 <input id="jam-search-input" class="modal-input jam-search-input" value="${esc(jamState.searchQuery)}" placeholder="${canAdd ? "Tìm nhanh bài hát trên YouTube Music để thêm vào phòng..." : "Role của bạn chưa có quyền thêm bài"}" ${!canAdd ? "disabled" : ""} />
@@ -2665,10 +2805,10 @@
                 <div class="jam-members-list">
                   ${jamState.members.map((m) => {
                     const rColor = safeHex(m.roleColor, "#94A3B8");
-                    const init = (m.displayName || "U").slice(0, 1).toUpperCase();
+                    const av = m.avatar || avatarsMap[m.uid] || (m.isMe ? appState.profileAvatar : "") || "";
                     return `
                       <div class="jam-member-row">
-                        <span class="jam-member-avatar" style="--rc:${rColor}">${esc(init)}</span>
+                        <span class="jam-member-avatar" style="--rc:${rColor}">${jamAvatarInner(av, m.displayName || "U")}</span>
                         <div class="jam-member-meta">
                           <div class="jam-member-name">
                             <span>${esc(m.displayName)}</span>
@@ -2793,6 +2933,67 @@
         toast("Không thêm được bài vào hàng đợi");
       }
     });
+
+    $("#btn-jam-add-radio")?.addEventListener("click", async () => {
+      if (!canAdd) {
+        toast("Role của bạn chưa có quyền thêm bài vào hàng đợi chung");
+        return;
+      }
+      if (jamState.radioBusy) return;
+      jamState.radioBusy = true;
+      const btn = $("#btn-jam-add-radio");
+      if (btn) { btn.disabled = true; btn.textContent = "Đang chọn..."; }
+      try {
+        const seed = pb.track || appState.queue[appState.currentIndex] || null;
+        const data = await api("/api/jam/queue/radio", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ seedTrack: seed, count: 8 }),
+        });
+        applyJamSnapshot(data);
+        const cnt = Number(data.addedCount || 0);
+        toast(cnt > 0 ? `Đã thêm ${cnt} bài theo gu của bạn vào hàng đợi chung` : "Không tìm thấy thêm bài mới phù hợp");
+      } catch (err) {
+        toast(err?.message || "Không thêm được Radio theo gu của bạn");
+      } finally {
+        jamState.radioBusy = false;
+        const b2 = $("#btn-jam-add-radio");
+        if (b2) { b2.disabled = !jamCan("canAddQueue"); b2.textContent = "+ Radio"; }
+      }
+    });
+
+    $("#btn-jam-clear-queue")?.addEventListener("click", async () => {
+      if (!canEditQ) {
+        toast("Role của bạn chưa có quyền xóa hàng đợi chung");
+        return;
+      }
+      if (queue.length > 1 && !confirm(`Xóa sạch ${queue.length} bài trong hàng đợi chung?`)) return;
+      if (jamState.clearBusy) return;
+      jamState.clearBusy = true;
+      try {
+        const data = await api("/api/jam/queue/clear", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        });
+        applyJamSnapshot(data);
+        toast("Đã xóa sạch hàng đợi chung");
+      } catch (err) {
+        toast(err?.message || "Không xóa được hàng đợi chung");
+      } finally {
+        jamState.clearBusy = false;
+      }
+    });
+
+    if (!window.__jamSearchOutsideBound) {
+      window.__jamSearchOutsideBound = true;
+      document.addEventListener("click", (e) => {
+        if (!e.target.closest(".jam-search-box")) {
+          const box = $("#jam-search-results");
+          if (box && box.style.display !== "none") box.style.display = "none";
+        }
+      });
+    }
 
     const srInp = $("#jam-search-input");
     srInp?.addEventListener("input", () => {
@@ -3108,6 +3309,9 @@
     hideContextMenu();
     closeDspModal();
     closeAppModal();
+    $("#sora-cloud-modal")?.remove();
+    const tp = $("#theme-popover");
+    if (tp) tp.style.display = "none";
     const sp = $("#sleep-popover");
     if (sp) sp.style.display = "none";
     const lm = $("#np-lyrics-menu-pop");

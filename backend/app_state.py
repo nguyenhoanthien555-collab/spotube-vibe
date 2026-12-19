@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import threading
 import time
 import uuid
@@ -14,6 +15,29 @@ from mutagen import File as MutagenFile
 from .spotube_sync import extract_spotube_queue
 
 AUDIO_EXTS = {".mp3", ".flac", ".m4a", ".webm", ".opus", ".ogg", ".wav", ".aac"}
+MAX_PROFILE_AVATAR_CHARS = 24_576
+_PROFILE_AVATAR_RE = re.compile(r"^data:image/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$")
+
+
+def validate_profile_avatar(value: Any, *, max_chars: int = MAX_PROFILE_AVATAR_CHARS) -> str:
+    """Validate an empty string or compact JPEG/PNG/WebP data URI for profileAvatar."""
+    if value is None:
+        return ""
+    raw = str(value).strip()
+    if not raw:
+        return ""
+    if len(raw) > max_chars:
+        raise ValueError(f"Ảnh đại diện vượt quá giới hạn dung lượng ({max_chars} ký tự).")
+    if not _PROFILE_AVATAR_RE.fullmatch(raw):
+        raise ValueError("Ảnh đại diện phải là data URI base64 định dạng JPEG, PNG hoặc WebP.")
+    return raw
+
+
+def sanitize_profile_avatar(value: Any, *, max_chars: int = MAX_PROFILE_AVATAR_CHARS) -> str:
+    try:
+        return validate_profile_avatar(value, max_chars=max_chars)
+    except ValueError:
+        return ""
 
 DEFAULT_AUDIO_DSP: dict[str, Any] = {
     "crossfadeSec": 0,
@@ -110,6 +134,7 @@ class AppState:
             "lyricsBilingual": "off",  # off | vi | roman | en
             "tasteGenres": [],
             "tasteExplore": 35,
+            "profileAvatar": "",
             "likedIds": [],
             "localFolders": local_folders,
             "localPlaylists": [],
@@ -142,6 +167,7 @@ class AppState:
                     base["tasteExplore"] = max(0, min(100, int(base.get("tasteExplore", 35))))
                 except (TypeError, ValueError):
                     base["tasteExplore"] = 35
+                base["profileAvatar"] = sanitize_profile_avatar(base.get("profileAvatar"))
                 # If queue is still empty, try importing from Spotube once
                 if not base.get("queue"):
                     q, idx = extract_spotube_queue()
@@ -192,6 +218,7 @@ class AppState:
                 "lyricsBilingual",
                 "tasteGenres",
                 "tasteExplore",
+                "profileAvatar",
                 "likedIds",
                 "localFolders",
                 "localPlaylists",
@@ -215,6 +242,8 @@ class AppState:
                             self.state[k] = max(0, min(100, int(v)))
                         except (TypeError, ValueError):
                             self.state[k] = 35
+                    elif k == "profileAvatar":
+                        self.state[k] = validate_profile_avatar(v)
                     else:
                         self.state[k] = v
             self._save_unlocked(self.state)

@@ -379,6 +379,12 @@ public final class SoraVoiceEngine {
                 }
             });
             Activity act = activityRef.get();
+            if (act == null || act.isFinishing() || act.isDestroyed()) {
+                act = SoraMainActivity.getCurrentActivity();
+                if (act != null) {
+                    activityRef = new WeakReference<>(act);
+                }
+            }
             if (act != null && !act.isFinishing() && !act.isDestroyed()) {
                 act.addContentView(wv, new FrameLayout.LayoutParams(1, 1));
             }
@@ -427,6 +433,47 @@ public final class SoraVoiceEngine {
         }
     }
 
+    private static volatile String pendingPermUid;
+    private static volatile String pendingPermSessionId;
+    private static volatile boolean pendingPermMuted;
+    private static volatile boolean pendingPermDeafened;
+    private static volatile float pendingPermVol = 1.0f;
+
+    public static void onPermissionResult(boolean granted, boolean permanentlyDenied) {
+        if (!granted) {
+            pendingPermUid = null;
+            pendingPermSessionId = null;
+            try {
+                onNativeVoiceState(
+                        false,
+                        false,
+                        false,
+                        permanentlyDenied ? "permission_permanently_denied" : "permission_denied");
+            } catch (Throwable ignored) {
+            }
+            return;
+        }
+        String uid = pendingPermUid;
+        String sid = pendingPermSessionId;
+        boolean m = pendingPermMuted;
+        boolean d = pendingPermDeafened;
+        float vol = pendingPermVol;
+        pendingPermUid = null;
+        pendingPermSessionId = null;
+        if (uid != null && sid != null && appCtx != null) {
+            join(appCtx, uid, sid, m, d, vol);
+        } else {
+            try {
+                onNativeVoiceState(false, false, false, "permission_granted");
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    public static void openAppSettings(Context ctx) {
+        SoraMainActivity.openAppSettings(ctx != null ? ctx : appCtx);
+    }
+
     public static void join(
             Context ctx,
             String myUid,
@@ -438,22 +485,41 @@ public final class SoraVoiceEngine {
             return;
         }
         appCtx = ctx.getApplicationContext();
-        if (ctx instanceof Activity) {
-            activityRef = new WeakReference<>((Activity) ctx);
+        Activity liveAct = (ctx instanceof Activity)
+                ? (Activity) ctx
+                : SoraMainActivity.getCurrentActivity();
+        if (liveAct != null) {
+            activityRef = new WeakReference<>(liveAct);
         }
-        boolean hasMicPerm = ctx.checkSelfPermission("android.permission.RECORD_AUDIO")
+        boolean hasMicPerm = appCtx.checkSelfPermission("android.permission.RECORD_AUDIO")
                 == PackageManager.PERMISSION_GRANTED;
         if (!hasMicPerm) {
-            if (ctx instanceof Activity) {
+            pendingPermUid = myUid;
+            pendingPermSessionId = sessionId;
+            pendingPermMuted = muted;
+            pendingPermDeafened = deafened;
+            pendingPermVol = voiceVolume;
+            boolean requested = false;
+            if (liveAct != null && !liveAct.isFinishing() && !liveAct.isDestroyed()) {
                 try {
-                    ((Activity) ctx).requestPermissions(
-                            new String[]{"android.permission.RECORD_AUDIO"},
-                            REQ_RECORD_AUDIO);
+                    liveAct.runOnUiThread(() -> {
+                        try {
+                            liveAct.requestPermissions(
+                                    new String[]{"android.permission.RECORD_AUDIO"},
+                                    REQ_RECORD_AUDIO);
+                        } catch (Throwable ignored) {
+                        }
+                    });
+                    requested = true;
                 } catch (Throwable ignored) {
                 }
             }
             try {
-                onNativeVoiceState(false, false, false, "permission_requested");
+                onNativeVoiceState(
+                        false,
+                        false,
+                        false,
+                        requested ? "permission_requested" : "permission_denied");
             } catch (Throwable ignored) {
             }
             return;

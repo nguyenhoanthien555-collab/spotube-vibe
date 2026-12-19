@@ -121,6 +121,8 @@ pub struct CloudSettingsDoc {
     pub taste_genres: Vec<String>,
     #[serde(default = "default_taste_explore", alias = "taste_explore")]
     pub taste_explore: u8,
+    #[serde(default, alias = "profile_avatar")]
+    pub profile_avatar: String,
 }
 
 impl Default for CloudSettingsDoc {
@@ -144,6 +146,7 @@ impl Default for CloudSettingsDoc {
             endless: true,
             taste_genres: base.taste_genres,
             taste_explore: base.taste_explore,
+            profile_avatar: base.profile_avatar,
         }
     }
 }
@@ -374,6 +377,7 @@ pub fn snapshot_settings(
         endless,
         taste_genres: clamped.taste_genres,
         taste_explore: clamped.taste_explore,
+        profile_avatar: clamped.profile_avatar,
     }
 }
 
@@ -647,6 +651,10 @@ pub fn merge_settings(
         local.search_history = remote.search_history.clone();
         local.taste_genres = remote.taste_genres.clone();
         local.taste_explore = remote.taste_explore;
+        local.profile_avatar = crate::settings::sanitize_profile_avatar(
+            &remote.profile_avatar,
+            crate::settings::MAX_PROFILE_AVATAR_CHARS,
+        );
         *local_endless = remote.endless;
         remote.updated_at
     } else {
@@ -865,6 +873,7 @@ mod tests {
             endless: false,
             taste_genres: vec!["INDIE".into(), "invalid".into(), "indie".into(), "lofi".into()],
             taste_explore: 140, // should clamp to 100
+            profile_avatar: "data:image/jpeg;base64,/9j/4AAQ".into(),
         };
 
         let merged = merge_settings(&mut local, &mut endless, 100, &remote_newer);
@@ -878,6 +887,7 @@ mod tests {
         assert_eq!(local.search_history, vec!["YOASOBI"]);
         assert_eq!(local.taste_genres, vec!["indie", "lofi"]);
         assert_eq!(local.taste_explore, 100);
+        assert_eq!(local.profile_avatar, "data:image/jpeg;base64,/9j/4AAQ");
         assert!(!endless);
         assert!(local.offline);
         assert_eq!(

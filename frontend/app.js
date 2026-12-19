@@ -138,6 +138,7 @@ const appState = {
   downloadsTab: "downloads", // downloads | offline
   statsPeriod: "week",
   discordStatus: { enabled: true, connected: false, error: "" },
+  profileAvatar: "",
   cloud: { signedIn: false, account: null, syncing: false, lastError: "", ytmAuthenticated: false },
   _cloudPollTimer: null,
   _mediaPosSentAt: 0,
@@ -702,6 +703,7 @@ function scheduleSaveState() {
         lyricsBilingual: appState.lyricsBilingual,
         tasteGenres: appState.tasteGenres,
         tasteExplore: appState.tasteExplore,
+        profileAvatar: appState.profileAvatar || "",
         recentTracks: appState.recentTracks.slice(0, 50),
       }),
     }).catch(() => {});
@@ -1240,9 +1242,15 @@ async function ensureEndlessRadio(forceNotify = false) {
 /* ==========================================================================
    AMBIENT COLOR EXTRACTION & MEDIA SESSION (WINDOWS MEDIA KEYS)
    ========================================================================== */
+const _ambientColorCache = new Map();
 function updateAmbientFromCover(imgUrl) {
   if (!imgUrl) {
     document.documentElement.style.setProperty("--ambient-rgb", "38, 56, 72");
+    return;
+  }
+  const cached = _ambientColorCache.get(imgUrl);
+  if (cached) {
+    document.documentElement.style.setProperty("--ambient-rgb", cached);
     return;
   }
   const img = new Image();
@@ -1261,10 +1269,13 @@ function updateAmbientFromCover(imgUrl) {
         }
       }
       if (n > 0) {
-        document.documentElement.style.setProperty(
-          "--ambient-rgb",
-          `${Math.round(r / n)}, ${Math.round(g / n)}, ${Math.round(b / n)}`
-        );
+        const rgbStr = `${Math.round(r / n)}, ${Math.round(g / n)}, ${Math.round(b / n)}`;
+        if (_ambientColorCache.size >= 64) {
+          const firstKey = _ambientColorCache.keys().next().value;
+          if (firstKey !== undefined) _ambientColorCache.delete(firstKey);
+        }
+        _ambientColorCache.set(imgUrl, rgbStr);
+        document.documentElement.style.setProperty("--ambient-rgb", rgbStr);
       }
     } catch {}
   };
@@ -1425,15 +1436,30 @@ function onTrackChanged(track) {
   highlightPlayingRows();
 }
 
+const _tickDomCache = {
+  timeCur: null,
+  timeTot: null,
+  fill: null,
+  thumb: null,
+  lyricBox: null,
+  lyricNodes: [],
+  lyricKey: "",
+};
+
 function onPlaybackTick(cur, dur) {
   const track = appState.queue[appState.currentIndex];
   const total = isFinite(dur) && dur > 0 ? dur : (track?.duration || 0);
-  $("#time-current").textContent = fmtTime(cur);
+  if (!_tickDomCache.timeCur?.isConnected) _tickDomCache.timeCur = $("#time-current");
+  if (!_tickDomCache.timeTot?.isConnected) _tickDomCache.timeTot = $("#time-total");
+  if (!_tickDomCache.fill?.isConnected) _tickDomCache.fill = $("#progress-fill");
+  if (!_tickDomCache.thumb?.isConnected) _tickDomCache.thumb = $("#progress-thumb");
+
+  if (_tickDomCache.timeCur) _tickDomCache.timeCur.textContent = fmtTime(cur);
   if (total > 0) {
-    $("#time-total").textContent = fmtTime(total);
+    if (_tickDomCache.timeTot) _tickDomCache.timeTot.textContent = fmtTime(total);
     const pct = Math.max(0, Math.min(100, (cur / total) * 100));
-    $("#progress-fill").style.width = `${pct}%`;
-    $("#progress-thumb").style.left = `${pct}%`;
+    if (_tickDomCache.fill) _tickDomCache.fill.style.width = `${pct}%`;
+    if (_tickDomCache.thumb) _tickDomCache.thumb.style.left = `${pct}%`;
     syncMediaPositionState(cur, total, false);
   }
 
@@ -1450,7 +1476,13 @@ function onPlaybackTick(cur, dur) {
     if (idx !== appState.activeLyricIdx) {
       appState.activeLyricIdx = idx;
       if (appState.view === "nowplaying" && appState.lyricsMode === "synced") {
-        const nodes = $$("#np-lyrics-box .lyric-line");
+        const key = `${appState.lyricsTrackId || ""}:${lines.length}:${appState.lyricsBilingual || "off"}`;
+        if (!_tickDomCache.lyricBox?.isConnected || _tickDomCache.lyricKey !== key) {
+          _tickDomCache.lyricBox = $("#np-lyrics-box");
+          _tickDomCache.lyricNodes = _tickDomCache.lyricBox ? Array.from(_tickDomCache.lyricBox.querySelectorAll(".lyric-line")) : [];
+          _tickDomCache.lyricKey = key;
+        }
+        const nodes = _tickDomCache.lyricNodes;
         nodes.forEach((el, i) => {
           el.classList.toggle("active", i === idx);
           el.classList.toggle("past", i < idx);
@@ -1601,6 +1633,7 @@ function addTrackToQueue(track, playNext = false) {
    NAVIGATION & VIEW RENDERERS
    ========================================================================== */
 function navigate(view, param = null, pushHistory = true) {
+  const viewChanged = appState.view !== view || JSON.stringify(appState.viewParam) !== JSON.stringify(param);
   appState.view = view;
   appState.viewParam = param;
   if (pushHistory) {
@@ -1615,7 +1648,15 @@ function navigate(view, param = null, pushHistory = true) {
     el.classList.toggle("active", el.dataset.view === view);
   });
   $("#btn-lyrics-view").classList.toggle("active", view === "nowplaying");
+  const mainStage = $("#main-stage");
+  if (viewChanged && mainStage) mainStage.scrollTop = 0;
   renderCurrentView();
+  const firstChild = mainStage?.firstElementChild;
+  if (viewChanged && firstChild) {
+    firstChild.classList.remove("view-enter");
+    void firstChild.offsetWidth;
+    firstChild.classList.add("view-enter");
+  }
 }
 
 function renderCurrentView() {
@@ -1675,6 +1716,9 @@ function renderNowPlayingView() {
             <button class="np-off-btn" data-off="0.5">+0.5s</button>
           </div>` : ""}
         <div class="np-corner-tools">
+          <button class="icon-btn subtle np-tool-btn" id="btn-np-dsp" title="Audio Studio &amp; EQ">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+          </button>
           <div class="lyrics-menu-wrap">
             <button class="icon-btn subtle np-tool-btn" id="btn-lyrics-menu" title="Tùy chọn lời bài hát (Song ngữ, lệch nhịp, tìm lời)">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="5" cy="12" r="1.5" fill="currentColor"/><circle cx="19" cy="12" r="1.5" fill="currentColor"/></svg>
@@ -1732,7 +1776,12 @@ function renderNowPlayingView() {
     </div>`;
 
   const npImg = $("#np-cover-img");
-  if (npImg) setImgWithFallback(npImg, tr);
+  if (npImg) {
+    setImgWithFallback(npImg, tr, (src) => {
+      npImg.classList.toggle("yt-crop", /i\.ytimg\.com\/vi\/.*\/hqdefault\.jpg/i.test(src || ""));
+    });
+  }
+  $("#btn-np-dsp")?.addEventListener("click", () => window.__openDspModal?.());
   $("#np-cover-box")?.addEventListener("contextmenu", (e) => {
     window.__openTrackContextMenu?.(e, tr, { inNowPlaying: true });
   });
@@ -2040,16 +2089,46 @@ async function renderHomeView(forceRefresh = false) {
     return;
   }
 
+  const recent = (appState.recentTracks || []).filter((t) => t && t.id && t.title).slice(0, 6);
+  const filteredSections = recent.length
+    ? sections.filter((sec) => !/^(nghe gần đây|listen again|recently played)$/i.test(String(sec.title || "").trim()))
+    : sections;
   stage.innerHTML = `
-    <div class="view-header">
+    <div class="home-editorial-head">
       <div>
-        <h1 class="view-title">Home</h1>
-        <p class="view-subtitle">${appState.authenticated ? `Đã đồng bộ tài khoản YouTube Music • ${sections.length} danh mục đề xuất cá nhân` : `Khám phá ${sections.length} danh mục trên YouTube Music`}</p>
+        <div class="home-editorial-eyebrow">Sora Velvet Studio</div>
+        <h1 class="home-editorial-title">Khám phá nhịp điệu <em>tinh tế</em></h1>
+        <p class="home-editorial-sub">${appState.authenticated ? `Đã đồng bộ YouTube Music • ${sections.length} danh mục đề xuất cá nhân` : `Khám phá ${sections.length} danh mục tuyển chọn trên YouTube Music`}</p>
       </div>
-      <button class="secondary-btn" id="btn-refresh-home">Làm mới</button>
+      <div class="home-editorial-actions">
+        <button class="chip-btn" id="btn-home-jam">Mở Sora Jam</button>
+        <button class="secondary-btn" id="btn-refresh-home">Làm mới</button>
+      </div>
     </div>
     <div id="home-mood-strip" class="mood-strip-host"></div>
-    ${sections.map((sec, sIdx) => `
+    ${recent.length ? `
+      <section class="section-block" style="margin-bottom:26px">
+        <div class="section-heading">
+          <span>Nghe gần đây</span>
+          <button class="chip-btn" id="btn-home-recent-all">Xem tất cả</button>
+        </div>
+        <div class="home-recent-strip">
+          ${recent.map((rt, rIdx) => {
+            const fb = ytFallbackThumb(rt);
+            const src = rt.thumbnail || fb;
+            return `
+              <button class="home-recent-pill" data-hrecent="${rIdx}" title="Phát ${esc(rt.title)}">
+                ${src ? `<img src="${esc(src)}" loading="lazy" alt="" onerror="if('${esc(fb)}' && this.src!=='${esc(fb)}') this.src='${esc(fb)}'; else this.style.visibility='hidden'" />` : ""}
+                <div class="home-recent-meta">
+                  <div class="home-recent-title">${esc(rt.title)}</div>
+                  <div class="home-recent-artist">${esc(rt.artist || "Sora")}</div>
+                </div>
+              </button>`;
+          }).join("")}
+        </div>
+      </section>
+    ` : ""}
+    ${filteredSections.map((sec, sIdx) => `
       <section class="section-block">
         <div class="section-heading">
           <span>${esc(sec.title)}</span>
@@ -2060,24 +2139,38 @@ async function renderHomeView(forceRefresh = false) {
           </div>
         </div>
         <div class="media-shelf-scroll" id="home-shelf-${sIdx}">
-          ${sec.items.slice(0, 20).map((it, iIdx) => `
+          ${sec.items.slice(0, 20).map((it, iIdx) => {
+            const fb = ytFallbackThumb(it);
+            const src = it.thumbnail || fb;
+            return `
             <div class="media-tile" data-sec="${sIdx}" data-idx="${iIdx}">
               <div class="tile-cover ${it.kind === "artist" ? "round" : ""}">
-                ${it.thumbnail ? `<img src="${esc(it.thumbnail)}" loading="lazy" alt="" />` : ""}
+                ${src ? `<img src="${esc(src)}" loading="lazy" alt="" onerror="if('${esc(fb)}' && this.src!=='${esc(fb)}') this.src='${esc(fb)}'; else this.style.visibility='hidden'" />` : ""}
                 <button class="tile-play-fab" title="Phát">
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
                 </button>
               </div>
               <div class="tile-title">${esc(it.title)}</div>
               <div class="tile-sub">${esc(it.artist || it.subtitle || it.kind)}</div>
-            </div>
-          `).join("")}
+            </div>`;
+          }).join("")}
         </div>
       </section>
     `).join("")}`;
 
   $("#btn-refresh-home").addEventListener("click", () => {
     renderHomeView(true);
+  });
+  $("#btn-home-jam")?.addEventListener("click", () => navigate("jam"));
+  $("#btn-home-recent-all")?.addEventListener("click", () => navigate("recent"));
+  $$(".home-recent-pill[data-hrecent]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = Number(btn.dataset.hrecent);
+      if (recent[idx]) {
+        playTracksList(recent, idx);
+        navigate("nowplaying");
+      }
+    });
   });
 
   $$(".shelf-nav-btn[data-shelf-prev]").forEach((btn) => {
@@ -2095,7 +2188,8 @@ async function renderHomeView(forceRefresh = false) {
 
   const homeTrackIds = [];
   $$(".media-tile").forEach((el) => {
-    const sec = sections[Number(el.dataset.sec)];
+    const sec = filteredSections[Number(el.dataset.sec)];
+    if (!sec) return;
     const item = sec.items[Number(el.dataset.idx)];
     if (item?.kind === "track") {
       if (homeTrackIds.length < 4) homeTrackIds.push(item.id);
@@ -2199,14 +2293,21 @@ function renderSearchResults() {
   if (appState.searchFilter === "songs" || appState.searchFilter === "youtube" || (items[0] && items[0].kind === "track")) {
     renderTrackTable(box, items, { hybridRadio: true });
   } else {
-    box.innerHTML = `<div class="media-shelf">${items.map((it, idx) => `
+    box.innerHTML = `<div class="media-shelf">${items.map((it, idx) => {
+      const fb = ytFallbackThumb(it);
+      const src = it.thumbnail || fb;
+      return `
       <div class="media-tile" data-sidx="${idx}">
         <div class="tile-cover ${it.kind === "artist" ? "round" : ""}">
-          ${it.thumbnail ? `<img src="${esc(it.thumbnail)}" loading="lazy" alt="" />` : ""}
+          ${src ? `<img src="${esc(src)}" loading="lazy" alt="" onerror="if('${esc(fb)}' && this.src!=='${esc(fb)}') this.src='${esc(fb)}'; else this.style.visibility='hidden'" />` : ""}
+          <button class="tile-play-fab" title="Mở">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+          </button>
         </div>
         <div class="tile-title">${esc(it.title)}</div>
         <div class="tile-sub">${esc(it.subtitle || it.kind)}</div>
-      </div>`).join("")}</div>`;
+      </div>`;
+    }).join("")}</div>`;
     $$("#search-results .media-tile").forEach((el) => {
       el.addEventListener("click", () => {
         const it = items[Number(el.dataset.sidx)];
@@ -2242,15 +2343,19 @@ async function renderLibraryGrid(kind, title) {
         <div><h1 class="view-title">${title}</h1><p class="view-subtitle">${items.length} mục${kind === "playlists" ? " (Local & YouTube Music)" : " từ YouTube Music"}</p></div>
         ${createBtnHtml}
       </div>
-      <div class="media-shelf">${items.map((it, idx) => `
+      <div class="media-shelf">${items.map((it, idx) => {
+        const fb = ytFallbackThumb(it);
+        const src = it.thumbnail || fb;
+        return `
         <div class="media-tile" data-lidx="${idx}">
           <div class="tile-cover ${it.kind === "artist" ? "round" : ""}">
-            ${it.thumbnail ? `<img src="${esc(it.thumbnail)}" loading="lazy" alt="" />` : ""}
+            ${src ? `<img src="${esc(src)}" loading="lazy" alt="" onerror="if('${esc(fb)}' && this.src!=='${esc(fb)}') this.src='${esc(fb)}'; else this.style.visibility='hidden'" />` : ""}
             <button class="tile-play-fab"><svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg></button>
           </div>
           <div class="tile-title">${esc(it.title)}</div>
           <div class="tile-sub">${kind === "playlists" ? `<span class="pl-badge ${it.isLocal ? "local" : "ytm"}" style="margin-right:5px">${it.isLocal ? "Local" : "YTM"}</span>` : ""}${esc(it.subtitle || "")}</div>
-        </div>`).join("")}</div>`;
+        </div>`;
+      }).join("")}</div>`;
     $("#btn-create-playlist")?.addEventListener("click", () => window.__openCreatePlaylistModal?.());
     $$(".media-tile").forEach((el) => {
       el.addEventListener("click", () => {
@@ -2368,6 +2473,46 @@ async function renderDownloadsView() {
   else $("#dl-tracks-list").innerHTML = `<div class="empty-state">Chưa tải bài hát nào. Bấm nút Tải về ở thanh phát nhạc để lưu nhạc offline.</div>`;
 }
 
+function renderAvatarInner(avatarUrl, fallbackText = "S") {
+  const url = String(avatarUrl || "").trim();
+  if (url.startsWith("data:image/") || url.startsWith("https://")) {
+    return `<img src="${esc(url)}" alt="" />`;
+  }
+  return esc(String(fallbackText || "S").slice(0, 1).toUpperCase());
+}
+window.__renderAvatarInner = renderAvatarInner;
+
+async function encodeAvatarFile(file) {
+  if (!file) throw new Error("Chưa chọn ảnh");
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const i = new Image();
+      i.onload = () => resolve(i);
+      i.onerror = () => reject(new Error("Không đọc được file ảnh"));
+      i.src = url;
+    });
+    const size = 128;
+    const canvas = document.createElement("canvas");
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext("2d");
+    const sw = img.naturalWidth || img.width || size;
+    const sh = img.naturalHeight || img.height || size;
+    const side = Math.min(sw, sh);
+    const sx = Math.max(0, Math.round((sw - side) / 2));
+    const sy = Math.max(0, Math.round((sh - side) / 2));
+    ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+    for (const q of [0.84, 0.72, 0.58, 0.45]) {
+      const dataUrl = canvas.toDataURL("image/jpeg", q);
+      if (dataUrl.length <= 15500) return dataUrl;
+    }
+    throw new Error("Ảnh quá phức tạp — vui lòng chọn ảnh nhẹ hơn");
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 function updateAccountUI() {
   const btn = $("#sidebar-ytm-btn");
   const lbl = $("#sidebar-ytm-label");
@@ -2380,12 +2525,13 @@ function updateAccountUI() {
   const cAv = $("#sidebar-cloud-avatar");
   if (cBtn && cLbl && cAv) {
     const acct = appState.cloud?.account;
+    const avatar = appState.profileAvatar || acct?.avatar || "";
     cBtn.classList.toggle("connected", !!appState.cloud?.signedIn);
     if (appState.cloud?.signedIn && acct) {
-      cAv.textContent = acct.initial || "S";
+      cAv.innerHTML = renderAvatarInner(avatar, acct.initial || acct.displayName || "S");
       cLbl.textContent = acct.displayName || acct.email || "Sora Cloud";
     } else {
-      cAv.textContent = "S";
+      cAv.innerHTML = renderAvatarInner(avatar, "S");
       cLbl.textContent = "Đăng nhập Sora Cloud";
     }
   }
@@ -2395,6 +2541,9 @@ async function refreshCloudStatus(renderIfSettings = false) {
   try {
     const st = await api("/api/cloud/status");
     appState.cloud = st;
+    if (st?.account?.avatar) {
+      appState.profileAvatar = st.account.avatar;
+    }
     updateAccountUI();
     if (renderIfSettings && appState.view === "settings") {
       renderSettingsView();
@@ -2405,6 +2554,7 @@ async function refreshCloudStatus(renderIfSettings = false) {
 function buildSoraCloudCardHtml() {
   const c = appState.cloud || {};
   const acct = c.account;
+  const activeAvatar = appState.profileAvatar || acct?.avatar || "";
   if (c.signedIn && acct) {
     const lastSyncText = acct.lastSyncAt
       ? `${new Date(acct.lastSyncAt * 1000).toLocaleString("vi-VN")}${acct.lastSyncSummary ? ` • ${acct.lastSyncSummary}` : ""}`
@@ -2412,22 +2562,31 @@ function buildSoraCloudCardHtml() {
     const provLabel = acct.provider === "google" ? "Google" : "Email";
     return `
       <div class="setting-panel cloud-account-panel">
-        <div class="setting-row">
-          <div style="display:flex;align-items:center;gap:12px">
-            <div class="cloud-profile-avatar">${esc(acct.initial || "S")}</div>
-            <div>
+        <div class="setting-row" style="align-items:flex-start">
+          <div style="display:flex;align-items:center;gap:14px;min-width:0;flex:1">
+            <div class="cloud-profile-avatar" id="cloud-profile-avatar-preview">${renderAvatarInner(activeAvatar, acct.initial || acct.displayName || "S")}</div>
+            <div class="cloud-avatar-editor" style="min-width:0;flex:1">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
                 <strong>${esc(acct.displayName || "Sora User")}</strong>
                 <span class="badge-mini ready">${provLabel}</span>
               </div>
               <div class="setting-desc">${esc(acct.email || "")}</div>
-              <div class="setting-desc" style="margin-top:2px" id="cloud-sync-summary">${c.syncing ? "Đang đồng bộ…" : `Đồng bộ: ${esc(lastSyncText)}`}</div>
+              <div class="setting-desc" style="margin-top:1px" id="cloud-sync-summary">${c.syncing ? "Đang đồng bộ…" : `Đồng bộ: ${esc(lastSyncText)}`}</div>
+              <div class="cloud-avatar-actions">
+                <input type="file" id="cloud-avatar-file" accept="image/png,image/jpeg,image/webp" hidden />
+                <button type="button" class="chip-btn" id="btn-cloud-avatar-pick">Đổi ảnh đại diện</button>
+                ${activeAvatar ? `<button type="button" class="chip-btn danger-subtle" id="btn-cloud-avatar-clear">Xóa ảnh</button>` : ""}
+              </div>
             </div>
           </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;flex-shrink:0">
             <button class="primary-btn" id="btn-cloud-sync-now" ${c.syncing ? "disabled" : ""}>${c.syncing ? "Đang đồng bộ…" : "Đồng bộ ngay"}</button>
             <button class="secondary-btn" id="btn-cloud-logout">Đăng xuất</button>
           </div>
+        </div>
+        <div class="cloud-name-edit-row">
+          <input id="cloud-edit-display-name" class="modal-input" maxlength="60" placeholder="Tên hiển thị" value="${esc(acct.displayName || "")}" />
+          <button type="button" class="secondary-btn" id="btn-cloud-save-profile">Lưu tên &amp; ảnh</button>
         </div>
         <div class="setting-row" style="margin-top:8px">
           <div>
@@ -2446,9 +2605,17 @@ function buildSoraCloudCardHtml() {
   return `
     <div class="setting-panel cloud-account-panel">
       <div class="setting-row" style="align-items:flex-start">
-        <div>
-          <h3>Tài khoản Sora &amp; Đồng bộ PC ↔ Mobile</h3>
-          <div class="setting-desc">Đăng nhập cùng tài khoản <strong>Google</strong> hoặc <strong>Email Sora</strong> với điện thoại để đồng bộ 2 chiều Likes, Playlist, Album, Lịch sử &amp; Cài đặt.</div>
+        <div style="display:flex;align-items:center;gap:12px">
+          <div class="cloud-profile-avatar" id="cloud-profile-avatar-preview">${renderAvatarInner(activeAvatar, "S")}</div>
+          <div>
+            <h3>Tài khoản Sora &amp; Đồng bộ PC ↔ Mobile</h3>
+            <div class="setting-desc">Đăng nhập cùng tài khoản <strong>Google</strong> hoặc <strong>Email Sora</strong> với điện thoại để đồng bộ 2 chiều Likes, Playlist, Album, Ảnh đại diện &amp; Cài đặt.</div>
+            <div class="cloud-avatar-actions" style="margin-top:6px">
+              <input type="file" id="cloud-avatar-file" accept="image/png,image/jpeg,image/webp" hidden />
+              <button type="button" class="chip-btn" id="btn-cloud-avatar-pick">Chọn ảnh đại diện</button>
+              ${activeAvatar ? `<button type="button" class="chip-btn danger-subtle" id="btn-cloud-avatar-clear">Xóa ảnh</button>` : ""}
+            </div>
+          </div>
         </div>
         <button class="primary-btn cloud-google-btn" id="btn-cloud-google-login">Tiếp tục với Google</button>
       </div>
@@ -2476,6 +2643,68 @@ function wireSoraCloudControls(rootEl, onDone) {
     const el = rootEl.querySelector("#cloud-auth-msg");
     if (el) { el.textContent = txt; el.style.color = isErr ? "#fca5a5" : "var(--text-secondary)"; }
   };
+  const saveProfilePatch = async ({ displayName, profileAvatar }) => {
+    const payload = {};
+    if (displayName !== undefined) payload.displayName = displayName;
+    if (profileAvatar !== undefined) payload.profileAvatar = profileAvatar;
+    if (appState.cloud?.signedIn) {
+      const r = await api("/api/cloud/profile", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (r.status) appState.cloud = r.status;
+      if (profileAvatar !== undefined) appState.profileAvatar = r.profileAvatar || "";
+    } else {
+      if (profileAvatar !== undefined) appState.profileAvatar = profileAvatar || "";
+      await fetch("/api/state", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ profileAvatar: appState.profileAvatar }),
+      });
+    }
+    updateAccountUI();
+    window.__refreshJamStatus?.();
+  };
+  rootEl.querySelector("#btn-cloud-avatar-pick")?.addEventListener("click", () => {
+    rootEl.querySelector("#cloud-avatar-file")?.click();
+  });
+  rootEl.querySelector("#cloud-avatar-file")?.addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const dataUrl = await encodeAvatarFile(file);
+      await saveProfilePatch({ profileAvatar: dataUrl });
+      toast("Đã cập nhật ảnh đại diện!");
+      if (onDone) onDone("profile");
+    } catch (err) {
+      toast(err?.message || "Không cập nhật được ảnh đại diện");
+    }
+  });
+  rootEl.querySelector("#btn-cloud-avatar-clear")?.addEventListener("click", async () => {
+    try {
+      await saveProfilePatch({ profileAvatar: "" });
+      toast("Đã xóa ảnh đại diện");
+      if (onDone) onDone("profile");
+    } catch (err) {
+      toast(err?.message || "Không xóa được ảnh đại diện");
+    }
+  });
+  rootEl.querySelector("#btn-cloud-save-profile")?.addEventListener("click", async () => {
+    const nameInp = rootEl.querySelector("#cloud-edit-display-name");
+    const nextName = (nameInp?.value || "").trim();
+    if (!nextName) {
+      toast("Tên hiển thị không được để trống");
+      return;
+    }
+    try {
+      await saveProfilePatch({ displayName: nextName, profileAvatar: appState.profileAvatar || "" });
+      toast("Đã lưu hồ sơ Sora Cloud");
+      if (onDone) onDone("profile");
+    } catch (err) {
+      toast(err?.message || "Không lưu được hồ sơ");
+    }
+  });
   rootEl.querySelector("#btn-cloud-google-login")?.addEventListener("click", async () => {
     const waitBox = rootEl.querySelector("#cloud-google-wait");
     const waitTxt = rootEl.querySelector("#cloud-google-wait-text");
@@ -2615,9 +2844,14 @@ function openSoraCloudModal() {
   const close = () => overlay.remove();
   overlay.addEventListener("click", (e) => { if (e.target === overlay) close(); });
   overlay.querySelector("#btn-close-cloud-modal")?.addEventListener("click", close);
-  wireSoraCloudControls(overlay, () => {
-    close();
-    if (appState.view === "settings") renderSettingsView();
+  wireSoraCloudControls(overlay, (kind) => {
+    if (kind === "profile") {
+      openSoraCloudModal();
+      if (appState.view === "settings") renderSettingsView();
+    } else {
+      close();
+      if (appState.view === "settings") renderSettingsView();
+    }
   });
 }
 
@@ -2726,12 +2960,16 @@ function renderThemeStudioContent() {
       appState.animeVisibleCount = 24;
       renderThemeStudioContent();
     });
+    let animeSearchDebounce = null;
     host.querySelector("#anime-search-input")?.addEventListener("input", (e) => {
       appState.animeSearchQuery = e.target.value;
       appState.animeVisibleCount = 24;
-      renderThemeStudioContent();
-      const inp = $("#anime-search-input");
-      if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+      clearTimeout(animeSearchDebounce);
+      animeSearchDebounce = setTimeout(() => {
+        renderThemeStudioContent();
+        const inp = $("#anime-search-input");
+        if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+      }, 150);
     });
     host.querySelector("#range-wp-blur")?.addEventListener("input", (e) => {
       appState.themeCustom = { ...appState.themeCustom, blur: Number(e.target.value) };
@@ -2919,14 +3157,14 @@ function renderSettingsView() {
       <div class="setting-panel">
         <h3>Phát trên điện thoại</h3>
         <div class="setting-desc" id="mobile-playback-status">Kết nối Sora Mobile khi hai thiết bị cùng Wi-Fi.</div>
-        <label class="setting-row" for="mobile-playback-edit">
-          <span>Cho phép sửa playlist cục bộ từ điện thoại</span>
-          <input id="mobile-playback-edit" type="checkbox">
-        </label>
-        <label class="setting-row" for="mobile-playback-rate">
-          <span>Cho phép thích hoặc bỏ thích bài hát từ điện thoại</span>
-          <input id="mobile-playback-rate" type="checkbox">
-        </label>
+        <div class="setting-row">
+          <label for="mobile-playback-edit" style="cursor:pointer">Cho phép sửa playlist cục bộ từ điện thoại</label>
+          <label class="switch"><input id="mobile-playback-edit" type="checkbox" /><span class="switch-slider"></span></label>
+        </div>
+        <div class="setting-row">
+          <label for="mobile-playback-rate" style="cursor:pointer">Cho phép thích hoặc bỏ thích bài hát từ điện thoại</label>
+          <label class="switch"><input id="mobile-playback-rate" type="checkbox" /><span class="switch-slider"></span></label>
+        </div>
         <div class="setting-row">
           <input id="mobile-playback-address" class="modal-input" readonly hidden aria-label="Địa chỉ kết nối Sora Mobile" style="min-width:0;flex:1">
           <button class="secondary-btn" id="mobile-playback-copy" hidden>Sao chép</button>
@@ -3371,7 +3609,7 @@ function renderTrackTable(container, tracks, opts = {}) {
       div.dataset.tid = tr.id || "";
       div.innerHTML = `
         <div class="tr-idx">${i + 1}</div>
-        <img class="tr-thumb" src="${esc(tr.thumbnail || "")}" loading="lazy" alt="" onerror="this.style.visibility='hidden'" />
+        <img class="tr-thumb" src="${esc(tr.thumbnail || ytFallbackThumb(tr))}" loading="lazy" alt="" onerror="if('${esc(ytFallbackThumb(tr))}' && this.src!=='${esc(ytFallbackThumb(tr))}') this.src='${esc(ytFallbackThumb(tr))}'; else this.style.visibility='hidden'" />
         <div class="tr-main">
           <div class="tr-title">${esc(tr.title)}</div>
           <div class="tr-artist">${esc(tr.artist)}</div>
@@ -3635,6 +3873,7 @@ function bindEvents() {
   });
 
   $("#btn-download").addEventListener("click", () => triggerDownload(appState.queue[appState.currentIndex]));
+  $("#btn-dsp")?.addEventListener("click", () => window.__openDspModal?.());
   $("#btn-lyrics-view").addEventListener("click", () => navigate(appState.view === "nowplaying" ? "home" : "nowplaying"));
   $("#mini-cover-wrap").addEventListener("click", () => navigate("nowplaying"));
   $("#mini-meta-trigger")?.addEventListener("click", () => navigate("nowplaying"));
@@ -3740,6 +3979,7 @@ async function boot() {
     appState.lyricsBilingual = st.lyricsBilingual || "off";
     appState.tasteGenres = Array.isArray(st.tasteGenres) ? st.tasteGenres : [];
     appState.tasteExplore = st.tasteExplore != null ? Math.max(0, Math.min(100, Number(st.tasteExplore))) : 35;
+    appState.profileAvatar = String(st.profileAvatar || "");
     appState.recentTracks = Array.isArray(st.recentTracks) ? st.recentTracks : [];
     applyTheme(st.theme || "obsidian", false);
     if ((st.theme || "").startsWith("anime:")) {

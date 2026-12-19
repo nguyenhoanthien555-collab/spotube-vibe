@@ -1,5 +1,41 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Đợt nâng cấp toàn diện PC & Mobile: Velvet Editorial, Avatar tùy chỉnh, Back in-app, Voice Mic, Jam Radio/Clear, Kick đa thiết bị & `fast-anything` (`2026-12-19 12:29 (+07:00)`)
+
+- **Phiên bản (GIỮ NGUYÊN theo `AGENTS.md` / `RELEASE_RULES.md`, chưa nâng version / chưa push `E:\Spotube_released`)**: Sora PC `v1.10.0`, Sora Mobile `v0.7.0` (`versionCode = 9`). Mọi thay đổi được đẩy lên nhánh dev `nguyenhoanthien555-collab/Spotube` chờ anh kiểm tra & duyệt phát hành.
+- **Trạng thái hiện tại (Current State)**:
+  - **Sora PC & Backend**:
+    - Thiết kế lại Home & Sora Jam theo phong cách **Velvet Editorial** (`Lora` font cho tiếng Việt sắc nét, loại bỏ lời chào theo giờ `"Chào buổi tối"`, gộp strip `"Nghe gần đây"` không trùng lặp, popup/modal `--bg-elevated`, toast dời xuống đáy trên player bar, bỏ `filter: hue-rotate()` và `backdrop-filter` kép, thêm `content-visibility: auto`, animation `viewEnter`/`popIn`/`voicePulse`).
+    - **Custom Profile Picture**: thêm `profileAvatar` (`128×128` JPEG data URI `<= 15,500` ký tự) đồng bộ PC ↔ Mobile qua `POST /api/cloud/profile`, hiển thị ở Tài khoản/Cài đặt/Header/Jam Lobby/Voice/Members/Chat.
+    - **Quyền Micro WebView2 (`main.py`) & `jam_voice.js`**: tự động cấp quyền microphone cục bộ (`SavesInProfile=True`), phát hiện trạng thái qua `permissions.query`, hiển thị lỗi cụ thể kèm nút `Thử lại` / `Mở Cài đặt Micro`.
+    - **Sora Jam (`backend/sora_jam.py`, `frontend/features.js`)**: nút **`+ Radio`** (5–10 bài cá nhân hóa theo gu người bấm, khóa theo `canAddQueue`), nút **`Xóa sạch`** (`canEditQueue`) + nút `×` xóa từng bài; **kick phiên thiết bị cũ khi cùng tài khoản vào phòng** (`memberSessions` + `client_session_id` + `kickedReason: "superseded"`, chống lỗi ghost state `"Bạn chưa vào phòng"`); gom nhóm tin nhắn chat liên tiếp.
+    - **Tăng tốc `fast-anything`**: tăng thêm 3 Rust port (`clean_track_title`, `parse_json3_events`, `primary_artist`) giữ nguyên Python fallback (`FAST_ANYTHING_DISABLE=1`); benchmark `bench_workload.py`: **`1.98s` → `954ms` (`2.1×` end-to-end, `2.2×` CPU time `1.69s → 734ms`)**.
+  - **Sora Mobile (`mobile/`, `mobile/app/`)**:
+    - **Chặn thoát app khi vuốt/bấm Back (`SoraMainActivity.java`, `back_bridge.rs`, `sora.slint`, `lib.rs`)**: bắt `OnBackInvokedCallback` + `onBackPressed` chuyển vào `handle-back()` trong Slint; đã kiểm chứng thực tế trên Android 15 (từ Settings và Account bấm Back đều giữ `SoraMainActivity`).
+    - **Avatar tùy chỉnh (`PickAvatarActivity.java`, `pick_avatar.rs`, `account.slint`)**: chọn ảnh, xử lý EXIF orientation, crop vuông `128×128` JPEG và đồng bộ qua Sora Cloud.
+    - **Quyền Micro Android 15 (`SoraVoiceEngine.java`, `voice.rs`)**: gắn Activity đúng từ `SoraMainActivity.getCurrentActivity()`, thêm `openAppSettings()` và nút khôi phục khi bị từ chối quyền.
+    - **UI/UX Jam & Controls (`controls.slint`, `jam.slint`, `sora.slint`)**: sửa nút `IconButton` hết bị kéo dài khi bấm; bỏ lời chào theo giờ (hiển thị `"Sora"`); thiết kế lại **Chat** kiểu Velvet Editorial (không còn màu tím Discord, tin nhắn gom nhóm gọn đẹp); căn chỉnh lại **Thành viên** & **Role**; thêm **`+ Radio`**, **`Xóa sạch`**, `×` từng bài; thêm cử chỉ vuốt xuống/ngang trên bìa Now Playing.
+    - **Sửa lỗi thực tế sau khi soi ảnh Android 15**:
+      1. Hàng đợi chung: bỏ `alignment: start;` gây nút **`×`** nằm giữa dòng thay vì sát mép phải.
+      2. Hộp thoại Tạo/Sửa Role: chuyển nền sang màu đặc `#13161e` (hết xuyên chữ nền), siết padding/swatch `30px` và căn `y` phía trên mini-player để nút **`Hủy` / `Lưu role`** hiện trọn vẹn.
+- **Tài liệu quy trình đa agent đã lưu**:
+  - `C:\Users\Hoan Thien\.agents\skills\swarm-verify-plan-build-verify\SKILL.md`
+  - `C:\Users\Hoan Thien\.gemini\config\skills\swarm-verify-plan-build-verify\SKILL.md`
+  - Cập nhật `C:\Users\Hoan Thien\.gemini\GEMINI.md` và `C:\Users\Hoan Thien\.codex\AGENTS.md`.
+- **Kết quả kiểm thử & bằng chứng thực nghiệm**:
+  - Python unittest (`FAST_ANYTHING_DISABLE=0`): **36/36 OK** (`4.578s`).
+  - Python unittest (`FAST_ANYTHING_DISABLE=1`): **36/36 OK** (`4.896s`).
+  - `node --check frontend\app.js; frontend\features.js; frontend\jam_voice.js`: exit `0`.
+  - `cargo test --manifest-path mobile/Cargo.toml --offline`: **46/46 passed** (28 unit + 4 downloads + 5 lyrics_parity + 9 queue_parity).
+  - `cargo check --manifest-path mobile/app/Cargo.toml --bin sora-mobile --offline`: **0 errors, 0 warnings** (`1m 09s`).
+  - `javac -Xlint:deprecation`: **10/10 OK** (4 cảnh báo deprecation có sẵn).
+  - `cargo apk2 build --manifest-path mobile/app/Cargo.toml --target x86_64-linux-android --lib`: **0 Rust errors, 0 Rust warnings**; APK debug ký & căn chỉnh thành công (tái dùng bản Skia Android x86_64 có sẵn trong `E:\sora_cargo_target`).
+  - **PC Playwright live (`channel="msedge"`)**: **0 console errors, 0 page errors**, đã soi 8 ảnh (`pc_1440_home.png`, `pc_1280_home.png`, `pc_1440_nowplaying.png`, `pc_1440_settings.png`, `pc_1440_jam_lobby.png`, `pc_1440_jam_room.png`, `pc_1280_jam_room.png`, `pc_1440_jam_members.png`).
+  - **Android 15 `Yuna_API35` live**: kiểm chứng Back từ Settings/Account giữ `SoraMainActivity`, tạo phòng live `TBWN87` (`64–79ms`) và `B893V9` (`66–68ms`), gửi 2 tin nhắn gom nhóm, bấm `+ Radio` thêm thật **8 bài** theo gu vào hàng đợi chung, kích hoạt `Vào thoại` (hiện icon micro xanh Android 15 trên thanh trạng thái), **0 lỗi `AndroidRuntime:E`**, và chụp kiểm chứng lại cả 2 bản sửa (`mob_reverify_queue.png`, `mob_reverify_role_editor.png`).
+- **Hạn chế / ghi chú kỹ thuật còn tồn đọng**:
+  - Link `sora-mobile.exe` desktop trên Windows GNU gặp lỗi `nanosleep64` của `libaws_lc_sys` ở target `cdylib` (không phải lỗi mã nguồn); target Android `x86_64-linux-android` đã build, cài đặt và kiểm chứng live hoàn chỉnh.
+  - Không đụng `firestore.rules`, `backend/mobile_bridge.py`, `tests/test_mobile_bridge.py`, `data/**`, `marketintel.db*`, và `E:\Spotube_released`.
+
 ### Phát hành chính thức **Sora PC v1.10.0** & **Sora Mobile v0.7.0 (`versionCode = 9`)** (`2026-12-15 07:41 (+07:00)`)
 
 - **Sora PC `v1.10.0`**:

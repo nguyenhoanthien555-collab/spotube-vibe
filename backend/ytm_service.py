@@ -148,7 +148,7 @@ def _same_song_title(toks_a: set[str], joined_a: str, title_b: str, artist_toks:
             toks_a = cleaned_a
     if not toks_a or not toks_b:
         return False
-    joined_b = "".join(sorted(toks_b)) if False else re.sub(r"[^a-z0-9\u3040-\u9fff\uac00-\ud7af]", "", _fold_ascii(title_b))
+    joined_b = re.sub(r"[^a-z0-9\u3040-\u9fff\uac00-\ud7af]", "", _fold_ascii(title_b))
     if joined_a and len(joined_a) >= 4 and (joined_a in joined_b or joined_b in joined_a):
         return True
     inter = toks_a & toks_b

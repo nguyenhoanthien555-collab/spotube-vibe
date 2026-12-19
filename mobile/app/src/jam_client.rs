@@ -136,6 +136,7 @@ pub struct JamIdentity {
     pub uid: String,
     pub id_token: String,
     pub display_name: String,
+    pub avatar: String,
 }
 
 struct HttpReply {
@@ -228,11 +229,24 @@ fn patch_fields(
     field_paths: &[&str],
     body: &Value,
 ) -> Result<HttpReply, String> {
+    patch_fields_if_update_time(url, id_token, field_paths, None, body)
+}
+
+fn patch_fields_if_update_time(
+    url: &str,
+    id_token: &str,
+    field_paths: &[&str],
+    update_time: Option<&str>,
+    body: &Value,
+) -> Result<HttpReply, String> {
     let mut parsed = Url::parse(url).map_err(|e| format!("URL Firestore không hợp lệ: {e}"))?;
-    if !field_paths.is_empty() {
+    {
         let mut qp = parsed.query_pairs_mut();
         for path in field_paths {
             qp.append_pair("updateMask.fieldPaths", path);
+        }
+        if let Some(ut) = update_time.filter(|s| !s.trim().is_empty()) {
+            qp.append_pair("currentDocument.updateTime", ut);
         }
     }
     let resp = agent()
@@ -648,6 +662,7 @@ pub fn create_room(
     cfg: &JamConfig,
     identity: &JamIdentity,
     room_name: &str,
+    session_id: &str,
     clock: &mut ClockSync,
 ) -> Result<JamRoom, String> {
     if clock.needs_resync(local_now_ms()) {
@@ -655,7 +670,11 @@ pub fn create_room(
     }
     let now_server = clock.server_now_ms(local_now_ms()).max(0);
     let clean_name = clamp_room_name(room_name);
-    let state = JamState::default();
+    let mut state = JamState::default();
+    state.set_member_session(&identity.uid, session_id, PLATFORM_MOBILE, now_server);
+    if !identity.avatar.trim().is_empty() {
+        state.set_member_avatar(&identity.uid, &identity.avatar);
+    }
 
     let mut chosen_code = None;
     let mut last_err = String::from("Không tạo được phòng Sora Jam.");
@@ -717,11 +736,14 @@ pub fn create_room(
     })
 }
 
-/// Joins an existing room by 6-char code while preserving existing member `joinedAtMs`/`roleId`.
+/// Joins an existing room by 6-char code, atomically recording `memberSessions[uid]`
+/// and `memberAvatars[uid]` with `updateTime` precondition retry so a same-account
+/// superseded device cleanly yields without leaving ghost state.
 pub fn join_room(
     cfg: &JamConfig,
     identity: &JamIdentity,
     raw_room_code: &str,
+    session_id: &str,
     clock: &mut ClockSync,
 ) -> Result<JamRoom, String> {
     let room_code = validate_room_code(raw_room_code)?;
@@ -733,7 +755,7 @@ pub fn join_room(
     let Some(room_doc) = room_doc_opt else {
         return Err("Không tìm thấy phòng Jam với mã này.".into());
     };
-    let mut room = decode_room_doc(&room_doc, Vec::new())?;
+    let room = decode_room_doc(&room_doc, Vec::new())?;
     if room.state.is_kicked(&identity.uid) {
         return Err("Bạn đã bị mời khỏi phòng Jam này.".into());
     }
@@ -768,8 +790,55 @@ pub fn join_room(
         }
     }
 
-    room.members = list_members(cfg, &identity.id_token, &room_code)?;
-    Ok(room)
+    // Atomically write memberSessions[uid] & memberAvatars[uid] with updateTime precondition + 3x retry
+    let doc_url = room_doc_url(cfg, &room_code);
+    let mut latest_room = room;
+    let mut current_doc = room_doc;
+    for attempt in 0..3 {
+        let ut = current_doc["updateTime"].as_str().map(str::to_owned);
+        let mut state_copy = latest_room.state.clone();
+        state_copy.set_member_session(&identity.uid, session_id, PLATFORM_MOBILE, now_server);
+        if !identity.avatar.trim().is_empty() {
+            state_copy.set_member_avatar(&identity.uid, &identity.avatar);
+        } else {
+            state_copy.member_avatars.remove(&identity.uid);
+        }
+        let next_rev = latest_room.revision.saturating_add(1).max(1);
+        let state_json = state_copy.to_state_json()?;
+        let patch_body = json!({
+            "fields": {
+                "revision": { "integerValue": next_rev.to_string() },
+                "updatedAtMs": { "integerValue": now_server.to_string() },
+                "stateJson": { "stringValue": state_json },
+            }
+        });
+        let reply = patch_fields_if_update_time(
+            &doc_url,
+            &identity.id_token,
+            &["revision", "updatedAtMs", "stateJson"],
+            ut.as_deref(),
+            &patch_body,
+        )?;
+        if (200..300).contains(&reply.status) {
+            latest_room.revision = next_rev;
+            latest_room.updated_at_ms = now_server;
+            latest_room.state = state_copy;
+            break;
+        }
+        if attempt == 2 || (reply.status != 409 && reply.status != 412 && reply.status != 400) {
+            break;
+        }
+        if let Ok((Some(fresh_doc), _, _, _)) =
+            batch_get_doc(cfg, &identity.id_token, &format!("jam_rooms/{room_code}"))
+            && let Ok(fresh_room) = decode_room_doc(&fresh_doc, Vec::new())
+        {
+            latest_room = fresh_room;
+            current_doc = fresh_doc;
+        }
+    }
+
+    latest_room.members = list_members(cfg, &identity.id_token, &room_code)?;
+    Ok(latest_room)
 }
 
 pub fn leave_room(
@@ -780,6 +849,60 @@ pub fn leave_room(
     let room_code = validate_room_code(raw_room_code)?;
     let url = member_doc_url(cfg, &room_code, &identity.uid)?;
     delete_ignore_404(&url, &identity.id_token)
+}
+
+pub fn leave_room_safe(
+    cfg: &JamConfig,
+    identity: &JamIdentity,
+    raw_room_code: &str,
+    my_session_id: &str,
+    clock: &mut ClockSync,
+) -> Result<(), String> {
+    let room_code = validate_room_code(raw_room_code)?;
+    if let Ok((Some(doc), _, _, _)) =
+        batch_get_doc(cfg, &identity.id_token, &format!("jam_rooms/{room_code}"))
+        && let Ok(mut room) = decode_room_doc(&doc, Vec::new())
+    {
+        if let Some(active) = room.state.member_sessions.get(&identity.uid)
+            && active.session_id != my_session_id
+        {
+            // Another device took over this account's membership — do not wipe its doc.
+            return Ok(());
+        }
+        room.state.member_sessions.remove(&identity.uid);
+        let now_srv = clock.server_now_ms(local_now_ms()).max(0);
+        let _ = update_room_state(
+            cfg,
+            &identity.id_token,
+            &room_code,
+            room.revision,
+            now_srv,
+            &room.state,
+        );
+    }
+    leave_room(cfg, identity, &room_code)
+}
+
+pub fn sync_my_profile(
+    cfg: &JamConfig,
+    identity: &JamIdentity,
+    raw_room_code: &str,
+    clock: &mut ClockSync,
+) -> Result<JamRoom, String> {
+    let mut room = fetch_room_state(cfg, &identity.id_token, raw_room_code, clock)?;
+    let now_srv = clock.server_now_ms(local_now_ms()).max(0);
+    let _ = heartbeat_member(cfg, identity, &room.room_code, now_srv);
+    room.state.set_member_avatar(&identity.uid, &identity.avatar);
+    room.revision = update_room_state(
+        cfg,
+        &identity.id_token,
+        &room.room_code,
+        room.revision,
+        now_srv,
+        &room.state,
+    )?;
+    room.updated_at_ms = now_srv;
+    Ok(room)
 }
 
 pub fn fetch_room_state_fast(
@@ -826,9 +949,15 @@ pub fn heartbeat_member(
         "fields": {
             "displayName": { "stringValue": clamp_display_name(&identity.display_name, "Khách") },
             "lastSeenMs": { "integerValue": server_now_ms.max(0).to_string() },
+            "platform": { "stringValue": PLATFORM_MOBILE },
         }
     });
-    let reply = patch_fields(&url, &identity.id_token, &["displayName", "lastSeenMs"], &body)?;
+    let reply = patch_fields(
+        &url,
+        &identity.id_token,
+        &["displayName", "lastSeenMs", "platform"],
+        &body,
+    )?;
     if !(200..300).contains(&reply.status) {
         return Err(parse_firebase_error(reply.status, &reply.body));
     }

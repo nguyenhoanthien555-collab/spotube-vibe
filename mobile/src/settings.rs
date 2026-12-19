@@ -44,6 +44,35 @@ pub fn preset_bands(preset: &str) -> Option<[i8; 10]> {
     }
 }
 
+pub const MAX_PROFILE_AVATAR_CHARS: usize = 24_576;
+
+pub fn validate_profile_avatar(raw: &str, max_chars: usize) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    if trimmed.len() > max_chars {
+        return Err(format!("Ảnh đại diện vượt quá giới hạn dung lượng ({max_chars} ký tự)."));
+    }
+    let payload = trimmed
+        .strip_prefix("data:image/jpeg;base64,")
+        .or_else(|| trimmed.strip_prefix("data:image/png;base64,"))
+        .or_else(|| trimmed.strip_prefix("data:image/webp;base64,"))
+        .ok_or_else(|| "Ảnh đại diện phải là data URI base64 định dạng JPEG, PNG hoặc WebP.".to_owned())?;
+    if payload.is_empty()
+        || !payload
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=')
+    {
+        return Err("Ảnh đại diện không đúng mã base64 hợp lệ.".to_owned());
+    }
+    Ok(trimmed.to_owned())
+}
+
+pub fn sanitize_profile_avatar(raw: &str, max_chars: usize) -> String {
+    validate_profile_avatar(raw, max_chars).unwrap_or_default()
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
 pub struct Settings {
@@ -73,6 +102,8 @@ pub struct Settings {
     pub taste_genres: Vec<String>,
     #[serde(default = "default_taste_explore")]
     pub taste_explore: u8,
+    #[serde(default)]
+    pub profile_avatar: String,
 }
 
 impl Default for Settings {
@@ -96,6 +127,7 @@ impl Default for Settings {
             search_history: Vec::new(),
             taste_genres: Vec::new(),
             taste_explore: default_taste_explore(),
+            profile_avatar: String::new(),
         }
     }
 }
@@ -120,6 +152,7 @@ impl Settings {
         self.search_history.truncate(MAX_SEARCH_HISTORY);
         self.taste_explore = self.taste_explore.min(100);
         self.taste_genres = crate::mood_flow::sanitize_genre_ids(&self.taste_genres);
+        self.profile_avatar = sanitize_profile_avatar(&self.profile_avatar, MAX_PROFILE_AVATAR_CHARS);
     }
 
     pub fn push_search_history(&mut self, query: &str) -> bool {
@@ -183,9 +216,12 @@ mod tests {
             search_history: vec!["TV Girl".into()],
             taste_genres: vec!["indie".into(), "jpop_anime".into()],
             taste_explore: 55,
+            profile_avatar: "data:image/jpeg;base64,/9j/4AAQ".into(),
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::read(&path).unwrap(), settings);
+        assert!(validate_profile_avatar("data:image/svg+xml;base64,PHN2Zz4=", MAX_PROFILE_AVATAR_CHARS).is_err());
+        assert!(validate_profile_avatar("https://example.com/a.jpg", MAX_PROFILE_AVATAR_CHARS).is_err());
     }
 
     #[test]

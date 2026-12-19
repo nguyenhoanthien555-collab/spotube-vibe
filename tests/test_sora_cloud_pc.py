@@ -408,6 +408,37 @@ class SoraCloudPCTests(unittest.TestCase):
             self.assertEqual(r_disc.status_code, 200)
             self.assertFalse(r_disc.json()["ok"])
 
+    def test_profile_avatar_validation_sync_and_cloud_profile_endpoint(self) -> None:
+        from backend import server
+        from backend.app_state import validate_profile_avatar
+
+        valid_avatar = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/"
+        self.assertEqual(validate_profile_avatar(valid_avatar), valid_avatar)
+        with self.assertRaises(ValueError):
+            validate_profile_avatar("data:image/svg+xml;base64,PHN2Zz4=")
+        with self.assertRaises(ValueError):
+            validate_profile_avatar("data:image/jpeg;base64," + ("A" * 25000))
+
+        with tempfile.TemporaryDirectory() as td:
+            svc, state, _ = self._make_service(Path(td))
+            state.update({"profileAvatar": valid_avatar, "themeCustom": {"animeId": "1b1EyjUuzWj2UeFUV2bWddKNByolfvGxe"}})
+            local_doc = svc._build_local_settings(state.get(), 500)
+            self.assertEqual(local_doc["profileAvatar"], valid_avatar)
+            self.assertEqual(local_doc["animeWallpaper"], "1b1EyjUuzWj2UeFUV2bWddKNByolfvGxe")
+
+            new_avatar = "data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA="
+            svc._apply_remote_settings({"updatedAt": 900, "profileAvatar": new_avatar, "animeWallpaper": "1Fdv6BVbBUiOQKFIiKwIIwQpYFIrIM5Uv"}, True)
+            self.assertEqual(state.get()["profileAvatar"], new_avatar)
+            self.assertEqual(state.get()["themeCustom"]["animeId"], "1Fdv6BVbBUiOQKFIiKwIIwQpYFIrIM5Uv")
+
+            client = TestClient(server.app)
+            with patch.object(server, "sora_cloud", svc), patch.object(server.sora_jam, "status", return_value={"inRoom": False}):
+                r_ok = client.post("/api/cloud/profile", json={"profileAvatar": valid_avatar})
+                self.assertEqual(r_ok.status_code, 200)
+                self.assertEqual(r_ok.json()["profileAvatar"], valid_avatar)
+                r_bad = client.post("/api/cloud/profile", json={"profileAvatar": "javascript:alert(1)"})
+                self.assertEqual(r_bad.status_code, 400)
+
 
 if __name__ == "__main__":
     unittest.main()

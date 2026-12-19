@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
-from .app_state import AppState, extract_local_cover
+from .app_state import AUDIO_EXTS, AppState, extract_local_cover
 from .audio_engine import MIME_MAP, AudioEngine
 from .discord_rpc import DiscordRPCService
 from .lyrics_service import LyricsService
@@ -100,7 +100,7 @@ sora_cloud = SoraCloudService(
     stats_service=stats_service,
     ytm_service=ytm_service,
 )
-sora_jam = SoraJamService(DATA_DIR, sora_cloud=sora_cloud)
+sora_jam = SoraJamService(DATA_DIR, sora_cloud=sora_cloud, state_store=state_store)
 mood_flow = MoodFlowService(
     state_store=state_store,
     stats_service=stats_service,
@@ -291,7 +291,10 @@ def get_state() -> dict[str, Any]:
 
 @app.post("/api/state")
 def update_state(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    res = state_store.update(body)
+    try:
+        res = state_store.update(body)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
     if isinstance(body, dict):
         if isinstance(body.get("desktop"), dict):
             d = body["desktop"]
@@ -307,11 +310,24 @@ def update_state(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
             tracks_to_idx.extend(body["recentTracks"][:30])
         if tracks_to_idx:
             audio_engine.register_track_meta(tracks_to_idx)
-        _sync_keys = {"theme", "audioDsp", "lyricsBilingual", "endlessPlayback", "tasteGenres", "tasteExplore"}
+        _sync_keys = {
+            "theme",
+            "audioDsp",
+            "lyricsBilingual",
+            "endlessPlayback",
+            "tasteGenres",
+            "tasteExplore",
+            "profileAvatar",
+        }
         if any(k in body for k in _sync_keys):
             sora_cloud.note_settings_changed()
         elif "likedIds" in body or "localPlaylists" in body or "recentTracks" in body:
             sora_cloud.schedule_sync(delay_sec=3.0)
+        if "profileAvatar" in body and sora_jam.status().get("inRoom"):
+            try:
+                sora_jam.sync_my_profile(profile_avatar=res.get("profileAvatar", ""))
+            except Exception:
+                pass
     return res
 
 
@@ -486,6 +502,16 @@ def api_lib_artists() -> dict[str, Any]:
         return {"items": cloud_artists, "authenticated": ytm_service.is_authenticated or bool(cloud_artists), "error": str(exc)}
 
 
+def _ytm_http_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, HTTPException):
+        return exc
+    msg = str(exc or "YouTube Music upstream error")
+    low = msg.lower()
+    if isinstance(exc, LookupError) or "404" in low or "not found" in low or "unable to find" in low:
+        return HTTPException(status_code=404, detail=msg)
+    return HTTPException(status_code=502, detail=msg)
+
+
 @app.get("/api/playlist/{playlist_id}")
 def api_playlist(playlist_id: str) -> dict[str, Any]:
     if playlist_id.startswith("localpl_"):
@@ -493,7 +519,10 @@ def api_playlist(playlist_id: str) -> dict[str, Any]:
         if pl is None:
             raise HTTPException(status_code=404, detail="Local playlist not found")
         return pl
-    return ytm_service.get_playlist(playlist_id)
+    try:
+        return ytm_service.get_playlist(playlist_id)
+    except Exception as exc:
+        raise _ytm_http_error(exc) from None
 
 
 @app.get("/api/mobile/playlist/{playlist_id}")
@@ -608,12 +637,18 @@ def api_playlist_remove_track(playlist_id: str, body: PlaylistRemoveTrackBody) -
 
 @app.get("/api/album/{browse_id}")
 def api_album(browse_id: str) -> dict[str, Any]:
-    return ytm_service.get_album(browse_id)
+    try:
+        return ytm_service.get_album(browse_id)
+    except Exception as exc:
+        raise _ytm_http_error(exc) from None
 
 
 @app.get("/api/artist/{channel_id}")
 def api_artist(channel_id: str) -> dict[str, Any]:
-    return ytm_service.get_artist(channel_id)
+    try:
+        return ytm_service.get_artist(channel_id)
+    except Exception as exc:
+        raise _ytm_http_error(exc) from None
 
 
 @app.get("/api/radio/{video_id}")
@@ -785,16 +820,30 @@ def api_stream(
     if range_header and range_header.startswith("bytes="):
         is_partial = True
         spec = range_header[6:].split(",")[0].strip()
+        if "-" not in spec:
+            raise HTTPException(status_code=400, detail="Invalid Range header")
         parts = spec.split("-", 1)
-        if parts[0]:
-            start = max(0, int(parts[0]))
-            if len(parts) > 1 and parts[1]:
-                end = int(parts[1])
-        elif len(parts) > 1 and parts[1] and total_len > 0:
-            # Suffix range bytes=-N
-            suffix = int(parts[1])
-            start = max(0, total_len - suffix)
-            end = total_len - 1
+        try:
+            if parts[0]:
+                start = int(parts[0])
+                if start < 0:
+                    raise HTTPException(status_code=416, detail="Requested Range Not Satisfiable")
+                if len(parts) > 1 and parts[1]:
+                    end = int(parts[1])
+                    if end < start:
+                        raise HTTPException(status_code=416, detail="Requested Range Not Satisfiable")
+            elif len(parts) > 1 and parts[1]:
+                # Suffix range bytes=-N
+                suffix = int(parts[1])
+                if suffix <= 0:
+                    raise HTTPException(status_code=416, detail="Requested Range Not Satisfiable")
+                if total_len > 0:
+                    start = max(0, total_len - suffix)
+                    end = total_len - 1
+            else:
+                raise HTTPException(status_code=400, detail="Invalid Range header")
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid Range header") from None
 
     if total_len > 0:
         if end is None or end >= total_len:
@@ -842,6 +891,8 @@ def api_stream(
 @app.get("/api/local-stream")
 def api_local_stream(path: str = Query(...)):
     p = Path(path)
+    if p.suffix.lower() not in AUDIO_EXTS:
+        raise HTTPException(status_code=403, detail="Unsupported audio file type")
     if not p.exists() or not p.is_file():
         raise HTTPException(status_code=404, detail="Local audio file not found")
     ext = p.suffix.lstrip(".").lower()
@@ -996,6 +1047,11 @@ class CloudConfigBody(BaseModel):
     autoMirrorYtm: bool | None = None
 
 
+class CloudProfileBody(BaseModel):
+    displayName: str | None = None
+    profileAvatar: str | None = None
+
+
 @app.get("/api/cloud/status")
 def api_cloud_status() -> dict[str, Any]:
     return sora_cloud.status()
@@ -1004,6 +1060,28 @@ def api_cloud_status() -> dict[str, Any]:
 @app.post("/api/cloud/config")
 def api_cloud_config(body: CloudConfigBody) -> dict[str, Any]:
     return sora_cloud.set_config(auto_mirror_ytm=body.autoMirrorYtm)
+
+
+@app.post("/api/cloud/profile")
+def api_cloud_profile(body: CloudProfileBody) -> dict[str, Any]:
+    try:
+        res = sora_cloud.update_profile(
+            display_name=body.displayName,
+            profile_avatar=body.profileAvatar,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    if sora_jam.status().get("inRoom"):
+        try:
+            sora_jam.sync_my_profile(
+                display_name=body.displayName,
+                profile_avatar=body.profileAvatar,
+            )
+        except Exception:
+            pass
+    return res
 
 
 @app.post("/api/cloud/signup")
@@ -1126,6 +1204,11 @@ class JamQueueAddBody(BaseModel):
 
 class JamQueueRemoveBody(BaseModel):
     queueId: str
+
+
+class JamQueueRadioBody(BaseModel):
+    seedTrack: dict[str, Any] | None = None
+    count: int = 8
 
 
 class JamRoleCreateBody(BaseModel):
@@ -1262,6 +1345,34 @@ def api_jam_queue_add(body: JamQueueAddBody) -> dict[str, Any]:
 def api_jam_queue_remove(body: JamQueueRemoveBody) -> dict[str, Any]:
     try:
         return sora_jam.remove_queue(body.queueId)
+    except Exception as exc:
+        raise _jam_error(exc) from None
+
+
+@app.post("/api/jam/queue/radio")
+def api_jam_queue_radio(body: JamQueueRadioBody = Body(default_factory=JamQueueRadioBody)) -> dict[str, Any]:
+    try:
+        room, _me = sora_jam.assert_can_add_queue()
+        count = max(5, min(10, int(body.count or 8)))
+        pb_track = (room.get("state") or {}).get("playback", {}).get("track")
+        existing_queue = (room.get("state") or {}).get("queue") or []
+        tracks = mood_flow.build_jam_radio_tracks(
+            seed_track=body.seedTrack,
+            playback_track=pb_track,
+            existing_queue=existing_queue,
+            count=count,
+        )
+        if not tracks:
+            raise LookupError("Không tìm thấy bài hát Radio phù hợp lúc này.")
+        return sora_jam.add_queue_batch(tracks)
+    except Exception as exc:
+        raise _jam_error(exc) from None
+
+
+@app.post("/api/jam/queue/clear")
+def api_jam_queue_clear() -> dict[str, Any]:
+    try:
+        return sora_jam.clear_queue()
     except Exception as exc:
         raise _jam_error(exc) from None
 

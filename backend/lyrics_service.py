@@ -1336,12 +1336,17 @@ class LyricsService:
             "cached": False,
         }
 
+def _fast_disabled() -> bool:
+    import os
+    return os.environ.get("FAST_ANYTHING_DISABLE", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 # >>> fast-anything: backend.lyrics_service.score_candidate >>>
 # Uses the verified Rust port. FAST_ANYTHING_DISABLE=1 runs the Python above instead.
 # Undo with:  fast-anything disable backend.lyrics_service.score_candidate
 def _fast_anything_load():
     import os, sys
-    if os.environ.get("FAST_ANYTHING_DISABLE"):
+    if _fast_disabled():
         return None
     lib = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../.fast/lib"))
     if lib not in sys.path:
@@ -1360,7 +1365,7 @@ del _fast_anything_load
 # Undo with:  fast-anything disable backend.lyrics_service.parse_lrc
 def _fast_anything_load():
     import os, sys
-    if os.environ.get("FAST_ANYTHING_DISABLE"):
+    if _fast_disabled():
         return None
     lib = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../.fast/lib"))
     if lib not in sys.path:
@@ -1379,7 +1384,7 @@ del _fast_anything_load
 # Undo with:  fast-anything disable backend.lyrics_service.build_query_variants
 def _fast_anything_load():
     import os, sys
-    if os.environ.get("FAST_ANYTHING_DISABLE"):
+    if _fast_disabled():
         return None
     lib = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../.fast/lib"))
     if lib not in sys.path:
@@ -1392,3 +1397,41 @@ def _fast_anything_load():
 build_query_variants = _fast_anything_load() or build_query_variants
 del _fast_anything_load
 # <<< fast-anything: backend.lyrics_service.build_query_variants <<<
+
+# >>> fast-anything: backend.lyrics_service.parse_json3_events >>>
+# Uses the verified Rust port. FAST_ANYTHING_DISABLE=1 runs the Python above instead.
+# Undo with:  fast-anything disable backend.lyrics_service.parse_json3_events
+def _fast_anything_load():
+    import os, sys
+    if _fast_disabled():
+        return None
+    lib = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../.fast/lib"))
+    if lib not in sys.path:
+        sys.path.append(lib)
+    try:
+        from fa_backend_lyrics_service_parse_json3_events import parse_json3_events
+    except ImportError:
+        return None
+    return parse_json3_events
+parse_json3_events = _fast_anything_load() or parse_json3_events
+del _fast_anything_load
+# <<< fast-anything: backend.lyrics_service.parse_json3_events <<<
+
+# >>> fast-anything: backend.lyrics_service.clean_track_title >>>
+# Uses the verified Rust port. FAST_ANYTHING_DISABLE=1 runs the Python above instead.
+# Undo with:  fast-anything disable backend.lyrics_service.clean_track_title
+def _fast_anything_load():
+    import os, sys
+    if _fast_disabled():
+        return None
+    lib = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../.fast/lib"))
+    if lib not in sys.path:
+        sys.path.append(lib)
+    try:
+        from fa_backend_lyrics_service_clean_track_title import clean_track_title
+    except ImportError:
+        return None
+    return clean_track_title
+clean_track_title = _fast_anything_load() or clean_track_title
+del _fast_anything_load
+# <<< fast-anything: backend.lyrics_service.clean_track_title <<<

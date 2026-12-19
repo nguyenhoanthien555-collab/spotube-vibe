@@ -110,12 +110,16 @@ export component IconButton inherits Rectangle {
 
     width: 40px;
     height: 40px;
-    border-radius: 20px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: min(self.width, self.height) / 2;
     border-width: root.subtle ? 0px : 1px;
     border-color: root.active ? Theme.current.strong : Theme.current.border;
     background: root.active || tap.pressed ? Theme.current.active
         : root.subtle ? transparent : Theme.current.surface;
-    opacity: root.enabled ? 1.0 : 0.44;
+    opacity: root.enabled ? (tap.pressed ? 0.82 : 1.0) : 0.44;
+    animate background { duration: 130ms; easing: ease-out; }
+    animate opacity { duration: 120ms; easing: ease-out; }
 
     accessible-role: button;
     accessible-label: root.description;
@@ -125,8 +129,8 @@ export component IconButton inherits Rectangle {
     Image {
         source: root.icon;
         colorize: root.active ? Theme.current.accent : Theme.current.text;
-        width: 18px;
-        height: 18px;
+        width: min(18px, max(12px, min(parent.width, parent.height) - 12px));
+        height: self.width;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
     }

@@ -20,6 +20,8 @@ from urllib.parse import quote
 
 import requests
 
+from .app_state import MAX_PROFILE_AVATAR_CHARS, sanitize_profile_avatar, validate_profile_avatar
+
 FIREBASE_PROJECT_ID = os.getenv("SORA_FIREBASE_PROJECT_ID", "sora-vibe-cloud").strip() or "sora-vibe-cloud"
 FIREBASE_API_KEY = (
     os.getenv("SORA_FIREBASE_API_KEY", "AIzaSyCftqFqnVSWz99zExXDiXA_lP___ezAk6A").strip()
@@ -530,6 +532,14 @@ class SoraCloudService:
         tmp.write_text(json.dumps(self._cache, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(self.cache_path)
 
+    def _current_profile_avatar(self) -> str:
+        try:
+            if self.state_store is not None:
+                return sanitize_profile_avatar(self.state_store.get().get("profileAvatar"))
+        except Exception:
+            pass
+        return ""
+
     def _public_account(self, sess: dict[str, Any] | None) -> dict[str, Any] | None:
         if not sess:
             return None
@@ -543,6 +553,7 @@ class SoraCloudService:
             "displayName": name or label,
             "provider": sess.get("provider") or "password",
             "initial": initial,
+            "avatar": self._current_profile_avatar(),
             "autoMirrorYtm": bool(sess.get("autoMirrorYtm", True)),
             "lastSyncAt": int(sess.get("lastSyncAt") or 0),
             "lastSyncSummary": str(sess.get("lastSyncSummary") or ""),
@@ -577,6 +588,62 @@ class SoraCloudService:
                 self._session["autoMirrorYtm"] = bool(auto_mirror_ytm)
                 self._save_session_unlocked()
         return self.status()
+
+    def update_profile(
+        self,
+        *,
+        display_name: str | None = None,
+        profile_avatar: str | None = None,
+    ) -> dict[str, Any]:
+        """Update displayName (Firebase + Firestore profile) and/or profileAvatar (AppState + CloudSettingsDoc)."""
+        clean_name: str | None = None
+        if display_name is not None:
+            clean_name = " ".join(str(display_name).strip().split())[:MAX_DISPLAY_NAME_CHARS]
+            if not clean_name:
+                raise ValueError("Tên hiển thị không được để trống.")
+
+        clean_avatar: str | None = None
+        if profile_avatar is not None:
+            clean_avatar = validate_profile_avatar(profile_avatar, max_chars=MAX_PROFILE_AVATAR_CHARS)
+
+        if clean_avatar is not None and self.state_store is not None:
+            self.state_store.update({"profileAvatar": clean_avatar})
+
+        updated_sess: dict[str, Any] | None = None
+        if clean_name is not None:
+            with self._lock:
+                has_sess = self._session is not None
+            if not has_sess:
+                raise RuntimeError("Bạn chưa đăng nhập Sora Cloud.")
+            sess = self._ensure_valid_token()
+            try:
+                self._identity_post(
+                    "accounts:update",
+                    {"idToken": sess["idToken"], "displayName": clean_name, "returnSecureToken": False},
+                )
+            except Exception:
+                pass
+            sess["displayName"] = clean_name
+            self._upsert_user_profile(sess)
+            with self._lock:
+                if self._session is not None and self._session.get("uid") == sess.get("uid"):
+                    self._session["displayName"] = clean_name
+                    self._save_session_unlocked()
+                    updated_sess = dict(self._session)
+
+        if clean_avatar is not None:
+            self.note_settings_changed()
+
+        if updated_sess is None:
+            with self._lock:
+                updated_sess = dict(self._session) if self._session else None
+
+        return {
+            "ok": True,
+            "account": self._public_account(updated_sess),
+            "profileAvatar": self._current_profile_avatar(),
+            "status": self.status(),
+        }
 
     # --- Identity Toolkit helpers ---
     def _identity_post(self, action: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1179,6 +1246,7 @@ class SoraCloudService:
             "endless": bool(st.get("endlessPlayback", True)),
             "tasteGenres": _sanitize_taste_genres(st.get("tasteGenres")),
             "tasteExplore": _sanitize_taste_explore(st.get("tasteExplore"), 35),
+            "profileAvatar": sanitize_profile_avatar(st.get("profileAvatar")),
         }
 
     def _apply_merged_library(self, merged: dict[str, Any]) -> None:
@@ -1274,6 +1342,14 @@ class SoraCloudService:
         if "tasteExplore" in winner or "taste_explore" in winner:
             raw_explore = winner["tasteExplore"] if "tasteExplore" in winner else winner["taste_explore"]
             patch["tasteExplore"] = _sanitize_taste_explore(raw_explore, int(st.get("tasteExplore", 35)))
+        if "animeWallpaper" in winner or "anime_wallpaper" in winner:
+            raw_anime = winner["animeWallpaper"] if "animeWallpaper" in winner else winner["anime_wallpaper"]
+            cur_theme_custom = dict(st.get("themeCustom") or {})
+            cur_theme_custom["animeId"] = str(raw_anime or "").strip()[:120]
+            patch["themeCustom"] = cur_theme_custom
+        if "profileAvatar" in winner or "profile_avatar" in winner:
+            raw_avatar = winner["profileAvatar"] if "profileAvatar" in winner else winner["profile_avatar"]
+            patch["profileAvatar"] = sanitize_profile_avatar(raw_avatar)
         self.state_store.update(patch)
 
     def note_settings_changed(self) -> None:

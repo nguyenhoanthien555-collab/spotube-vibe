@@ -93,6 +93,12 @@ class StatsService:
             self._events = []
             self._save_unlocked()
 
+    def list_events(self, limit: int = 2000) -> list[dict[str, Any]]:
+        """Return a thread-safe shallow copy of the most recent listening events."""
+        cap = max(1, int(limit))
+        with self._lock:
+            return list(self._events[-cap:])
+
     def export_sessions(self, limit: int = 1200) -> list[dict[str, Any]]:
         """Export listening events in exact Sora Mobile CloudHistoryDoc Session format."""
         with self._lock:

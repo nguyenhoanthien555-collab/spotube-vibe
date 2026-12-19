@@ -65,6 +65,8 @@ export component AccountPage inherits VerticalLayout {
     in property <string> sora-email;
     in property <string> sora-provider;
     in property <string> sora-initial;
+    in property <bool> sora-has-avatar;
+    in property <image> sora-avatar-image;
     in property <string> sora-sync-status;
     in property <bool> sora-busy;
     in property <bool> sora-google-busy;
@@ -76,6 +78,8 @@ export component AccountPage inherits VerticalLayout {
     callback sora-reset-password(string);
     callback sora-sync-now();
     callback sora-rename(string);
+    callback sora-pick-avatar();
+    callback sora-clear-avatar();
     callback sora-logout();
     callback sora-delete-account();
 
@@ -440,13 +444,20 @@ export component AccountPage inherits VerticalLayout {
                         VerticalLayout {
                             alignment: center;
                             Rectangle {
-                                width: 48px;
-                                height: 48px;
-                                border-radius: 24px;
+                                width: 52px;
+                                height: 52px;
+                                border-radius: 26px;
                                 border-width: 1.5px;
                                 border-color: Theme.current.accent;
                                 background: Theme.current.accent.with-alpha(0.18);
-                                Text {
+                                clip: true;
+                                if root.sora-has-avatar: Image {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    source: root.sora-avatar-image;
+                                    image-fit: cover;
+                                }
+                                if !root.sora-has-avatar: Text {
                                     width: parent.width;
                                     height: parent.height;
                                     text: root.sora-initial != "" ? root.sora-initial : "S";
@@ -455,6 +466,10 @@ export component AccountPage inherits VerticalLayout {
                                     font-weight: 800;
                                     horizontal-alignment: center;
                                     vertical-alignment: center;
+                                }
+                                TouchArea {
+                                    enabled: !root.any-busy;
+                                    clicked => { root.sora-pick-avatar(); }
                                 }
                             }
                         }
@@ -498,6 +513,21 @@ export component AccountPage inherits VerticalLayout {
                                     }
                                 }
                             }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Chip {
+                            label: root.sora-has-avatar ? "Đổi ảnh đại diện" : "Chọn ảnh đại diện";
+                            height: 32px;
+                            enabled: !root.any-busy;
+                            selected => { root.sora-pick-avatar(); }
+                        }
+                        if root.sora-has-avatar: Chip {
+                            label: "Xóa ảnh";
+                            height: 32px;
+                            enabled: !root.any-busy;
+                            selected => { root.sora-clear-avatar(); }
                         }
                     }
                 }

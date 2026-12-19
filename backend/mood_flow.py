@@ -6,11 +6,14 @@ Zero new pip dependencies (stdlib only).
 from __future__ import annotations
 
 import concurrent.futures
+import re
 import time
 import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
+
+_YT_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 
 MOOD_PRESETS: list[dict[str, Any]] = [
     {
@@ -481,14 +484,7 @@ class MoodFlowService:
         events: list[dict[str, Any]] = []
         if self.stats_service is not None:
             try:
-                raw_ev = getattr(self.stats_service, "_events", None)
-                lock = getattr(self.stats_service, "_lock", None)
-                if isinstance(raw_ev, list):
-                    if lock is not None:
-                        with lock:
-                            events = list(raw_ev[-2000:])
-                    else:
-                        events = list(raw_ev[-2000:])
+                events = list(self.stats_service.list_events(limit=2000))
             except Exception:
                 events = []
 
@@ -581,3 +577,288 @@ class MoodFlowService:
                 "totalCount": len(tracks),
             },
         }
+
+    def build_jam_radio_tracks(
+        self,
+        *,
+        seed_track: dict[str, Any] | None = None,
+        playback_track: dict[str, Any] | None = None,
+        existing_queue: list[dict[str, Any]] | None = None,
+        count: int = 8,
+    ) -> list[dict[str, Any]]:
+        """Build caller-personalized Radio tracks for Sora Jam shared queue."""
+        clamped_count = max(5, min(10, int(count or 8)))
+        st = self.state_store.get()
+        taste = TasteProfile.from_state(st)
+        events, liked_tracks, recent_tracks, catalog_tracks, top_artists = self._collect_local_inputs()
+
+        excluded_ids: set[str] = set()
+        if isinstance(playback_track, dict):
+            pid = str(playback_track.get("id") or "").strip()
+            if pid:
+                excluded_ids.add(pid)
+        for q_item in existing_queue or []:
+            if not isinstance(q_item, dict):
+                continue
+            tr = q_item.get("track") if isinstance(q_item.get("track"), dict) else q_item
+            qid = str((tr or {}).get("id") or "").strip()
+            if qid:
+                excluded_ids.add(qid)
+
+        def _valid_jam_candidate(raw: Any) -> dict[str, Any] | None:
+            c = _clean_track(raw)
+            if c is None:
+                return None
+            tid = c["id"]
+            if tid.startswith("local::") or not _YT_VIDEO_ID_RE.fullmatch(tid):
+                return None
+            return c
+
+        # Seed priority: body.seedTrack -> room.playback.track -> room.queue[-1] -> recentTracks[0] -> top liked/catalog
+        seed: dict[str, Any] | None = None
+        seed_candidates: list[Any] = [seed_track, playback_track]
+        for q_item in reversed(existing_queue or []):
+            if isinstance(q_item, dict):
+                seed_candidates.append(q_item.get("track") if isinstance(q_item.get("track"), dict) else q_item)
+        seed_candidates.extend(recent_tracks[:5])
+        seed_candidates.extend(liked_tracks[:5])
+        seed_candidates.extend(catalog_tracks[:5])
+        for cand in seed_candidates:
+            c = _valid_jam_candidate(cand)
+            if c is not None:
+                seed = c
+                break
+
+        radio_tracks: list[dict[str, Any]] = []
+        search_tracks: list[dict[str, Any]] = []
+        if self.ytm_service is not None:
+            tasks: list[tuple[str, Any]] = []
+            if seed is not None:
+                tasks.append(("radio", seed))
+            genre_queries: list[str] = []
+            for gid in taste.selected_genres[:2]:
+                g = _GENRE_MAP.get(gid)
+                if g and g.get("query"):
+                    genre_queries.append(str(g["query"]))
+            if not genre_queries and seed is None:
+                genre_queries.append("top trending music mix")
+            for q in genre_queries:
+                tasks.append(("search", q))
+
+            def _run_fetch(kind: str, arg: Any) -> tuple[str, list[dict[str, Any]]]:
+                try:
+                    if kind == "radio":
+                        if hasattr(self.ytm_service, "get_hybrid_radio"):
+                            res = list(
+                                self.ytm_service.get_hybrid_radio(
+                                    arg["id"],
+                                    title=arg.get("title", ""),
+                                    artist=arg.get("artist", ""),
+                                    limit=24,
+                                )
+                                or []
+                            )
+                            if res:
+                                return kind, res
+                        if hasattr(self.ytm_service, "get_radio_tracks"):
+                            return kind, list(self.ytm_service.get_radio_tracks(arg["id"], limit=24) or [])
+                        return kind, []
+                    return kind, list(self.ytm_service.search(str(arg), filter_type="songs", limit=14) or [])
+                except Exception:
+                    return kind, []
+
+            if tasks:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=min(3, len(tasks))) as pool:
+                    futs = [pool.submit(_run_fetch, k, a) for k, a in tasks]
+                    for fut in concurrent.futures.as_completed(futs):
+                        kind, res = fut.result()
+                        if kind == "radio":
+                            radio_tracks.extend(res)
+                        else:
+                            search_tracks.extend(res)
+
+            # Extra fallback search if radio returned too few usable items and no genre query ran
+            if len(radio_tracks) + len(search_tracks) < clamped_count and not genre_queries:
+                try:
+                    fallback_q = (
+                        f"{seed['artist']} songs" if seed and seed.get("artist") else "vietnamese pop indie hits"
+                    )
+                    search_tracks.extend(list(self.ytm_service.search(fallback_q, filter_type="songs", limit=15) or []))
+                except Exception:
+                    pass
+
+        return rank_jam_radio_candidates(
+            taste=taste,
+            radio_tracks=radio_tracks,
+            search_tracks=search_tracks,
+            liked_tracks=liked_tracks,
+            recent_tracks=recent_tracks,
+            catalog_tracks=catalog_tracks,
+            events=events,
+            top_artists=top_artists,
+            excluded_ids=excluded_ids,
+            seed_artist=primary_artist(seed["artist"]) if seed else "",
+            count=clamped_count,
+        )
+
+
+def rank_jam_radio_candidates(
+    *,
+    taste: TasteProfile,
+    radio_tracks: list[dict[str, Any]],
+    search_tracks: list[dict[str, Any]],
+    liked_tracks: list[dict[str, Any]],
+    recent_tracks: list[dict[str, Any]],
+    catalog_tracks: list[dict[str, Any]],
+    events: list[dict[str, Any]],
+    top_artists: list[str],
+    excluded_ids: set[str],
+    seed_artist: str = "",
+    count: int = 8,
+) -> list[dict[str, Any]]:
+    """Rank Radio/Discovery/Taste candidates for Jam queue with caller taste & artist diversity (<=2/artist)."""
+    clamped_count = max(5, min(10, int(count or 8)))
+    explore_frac = max(0.0, min(1.0, float(taste.explore_ratio) / 100.0))
+
+    artist_affinity: dict[str, float] = {}
+    early_skipped_ids: set[str] = set()
+    liked_ids: set[str] = set()
+    for a in top_artists or []:
+        pa = primary_artist(a)
+        if pa != "unknown":
+            artist_affinity[pa] = artist_affinity.get(pa, 0.0) + 2.5
+    for tr in liked_tracks or []:
+        c = _clean_track(tr)
+        if c:
+            liked_ids.add(c["id"])
+            pa = primary_artist(c["artist"])
+            if pa != "unknown":
+                artist_affinity[pa] = artist_affinity.get(pa, 0.0) + 1.5
+    for tr in recent_tracks or []:
+        c = _clean_track(tr)
+        if c:
+            pa = primary_artist(c["artist"])
+            if pa != "unknown":
+                artist_affinity[pa] = artist_affinity.get(pa, 0.0) + 0.8
+    for ev in events or []:
+        if not isinstance(ev, dict):
+            continue
+        c = _clean_track(ev.get("track") if isinstance(ev.get("track"), dict) else ev)
+        if not c:
+            continue
+        sec = float(ev.get("listenedSec") or 0.0)
+        completed = bool(ev.get("completed"))
+        if completed or sec >= 45.0:
+            pa = primary_artist(c["artist"])
+            if pa != "unknown":
+                artist_affinity[pa] = artist_affinity.get(pa, 0.0) + (1.2 if completed else 0.6)
+        elif 0.0 < sec < EARLY_SKIP_SEC:
+            early_skipped_ids.add(c["id"])
+
+    genre_kw_sets: list[list[str]] = []
+    for gid in taste.selected_genres:
+        g = _GENRE_MAP.get(gid)
+        if g:
+            genre_kw_sets.append([_fold(kw) for kw in (g.get("keywords") or [])])
+
+    # Assemble deduplicated candidates with source provenance
+    pool: dict[str, tuple[dict[str, Any], str, int]] = {}
+
+    def _add_pool(items: list[dict[str, Any]], source: str) -> None:
+        for idx, raw in enumerate(items or []):
+            c = _clean_track(raw)
+            if c is None:
+                continue
+            tid = c["id"]
+            if tid in excluded_ids or tid.startswith("local::") or not _YT_VIDEO_ID_RE.fullmatch(tid):
+                continue
+            if tid not in pool:
+                pool[tid] = (c, source, idx)
+
+    _add_pool(radio_tracks, "radio")
+    _add_pool(search_tracks, "search")
+    _add_pool(liked_tracks, "familiar")
+    _add_pool(recent_tracks, "familiar")
+    _add_pool(catalog_tracks, "familiar")
+
+    scored: list[tuple[float, int, dict[str, Any]]] = []
+    for order_idx, (tid, (tr, src, src_idx)) in enumerate(pool.items()):
+        pa = primary_artist(tr.get("artist") or "")
+        hay = _fold(f"{tr.get('title', '')} {tr.get('artist', '')} {tr.get('album', '')}")
+        score = 0.0
+        if src == "radio":
+            score += 4.2 + 2.2 * explore_frac - min(1.5, src_idx * 0.08)
+        elif src == "search":
+            score += 3.0 + 2.0 * explore_frac - min(1.2, src_idx * 0.08)
+        else:
+            score += 3.8 * (1.0 - 0.65 * explore_frac)
+
+        # Caller genre preference boost
+        genre_hits = 0
+        for kws in genre_kw_sets:
+            if any(kw and kw in hay for kw in kws):
+                genre_hits += 1
+        if genre_hits > 0:
+            score += min(6.0, genre_hits * 3.2)
+
+        # Caller artist affinity boost
+        aff = artist_affinity.get(pa, 0.0)
+        if aff > 0:
+            score += min(4.5, aff * 0.9)
+        if tid in liked_ids:
+            score += 1.6 * (1.0 - 0.4 * explore_frac)
+        if seed_artist and pa == seed_artist and pa != "unknown":
+            score += 1.0
+        if tid in early_skipped_ids:
+            score -= 4.5
+
+        scored.append((score, order_idx, tr))
+
+    scored.sort(key=lambda x: (-x[0], x[1]))
+
+    selected: list[dict[str, Any]] = []
+    overflow: list[dict[str, Any]] = []
+    artist_counts: dict[str, int] = {}
+    for _, _, tr in scored:
+        pa = primary_artist(tr.get("artist") or "")
+        cnt = artist_counts.get(pa, 0)
+        if pa != "unknown" and cnt >= 2:
+            overflow.append(tr)
+            continue
+        artist_counts[pa] = cnt + 1
+        selected.append(tr)
+        if len(selected) >= clamped_count:
+            break
+
+    # Relax diversity cap only if we couldn't reach requested count
+    if len(selected) < clamped_count:
+        for tr in overflow:
+            selected.append(tr)
+            if len(selected) >= clamped_count:
+                break
+
+    return selected[:clamped_count]
+
+def _fast_disabled() -> bool:
+    import os
+    return os.environ.get("FAST_ANYTHING_DISABLE", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+# >>> fast-anything: backend.mood_flow.primary_artist >>>
+# Uses the verified Rust port. FAST_ANYTHING_DISABLE=1 runs the Python above instead.
+# Undo with:  fast-anything disable backend.mood_flow.primary_artist
+def _fast_anything_load():
+    import os, sys
+    if _fast_disabled():
+        return None
+    lib = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../.fast/lib"))
+    if lib not in sys.path:
+        sys.path.append(lib)
+    try:
+        from fa_backend_mood_flow_primary_artist import primary_artist
+    except ImportError:
+        return None
+    return primary_artist
+primary_artist = _fast_anything_load() or primary_artist
+del _fast_anything_load
+# <<< fast-anything: backend.mood_flow.primary_artist <<<

@@ -327,15 +327,27 @@ public final class SoraAudioPlayer {
     }
 
     private static void maybeRequestNotifications(Context ctx) {
-        if (notifPrompted || Build.VERSION.SDK_INT < 33 || !(ctx instanceof Activity)) {
+        if (notifPrompted || Build.VERSION.SDK_INT < 33) {
+            return;
+        }
+        Activity act = (ctx instanceof Activity)
+                ? (Activity) ctx
+                : SoraMainActivity.getCurrentActivity();
+        if (act == null || act.isFinishing() || act.isDestroyed()) {
             return;
         }
         notifPrompted = true;
         try {
-            Activity act = (Activity) ctx;
             if (act.checkSelfPermission("android.permission.POST_NOTIFICATIONS")
                     != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                act.requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 4101);
+                act.runOnUiThread(() -> {
+                    try {
+                        act.requestPermissions(
+                                new String[]{"android.permission.POST_NOTIFICATIONS"},
+                                SoraMainActivity.REQ_POST_NOTIFICATIONS);
+                    } catch (RuntimeException ignored) {
+                    }
+                });
             }
         } catch (RuntimeException ignored) {
         }

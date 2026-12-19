@@ -1,4 +1,5 @@
 mod app_updater;
+mod back_bridge;
 mod catalog;
 mod cover_cache;
 mod desktop;
@@ -7,7 +8,9 @@ mod google_oauth;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod import_audio;
 mod jam_client;
+mod jam_radio;
 mod lyrics;
+mod pick_avatar;
 mod player;
 mod sora_cloud;
 mod stats;
@@ -237,6 +240,10 @@ struct State {
     jam_voice_speaking: bool,
     jam_voice_session_id: String,
     jam_voice_status: String,
+    jam_radio_busy: bool,
+    nav_history: Vec<i32>,
+    cached_avatar_uri: String,
+    cached_avatar_img: Option<slint::Image>,
     // Mood Flow & Taste Picker draft state
     mood_loading_id: String,
     taste_draft_genres: [bool; 9],
@@ -272,6 +279,18 @@ enum JamCmd {
     SendReaction(String),
     AdjustLyricOffset(i32),
     AddCurrentTrack(Track),
+    AddRadio {
+        seed: Option<Track>,
+        taste: mood_flow::TasteProfile,
+        history: History,
+        liked: Vec<Track>,
+        recent: Vec<Track>,
+    },
+    ClearQueue,
+    SyncProfile {
+        display_name: String,
+        avatar: String,
+    },
     PlayQueueItem(String),
     RemoveQueueItem(String),
     CycleMemberRole(String),
@@ -613,6 +632,11 @@ enum Event {
     },
     JamKicked(String),
     JamLeft,
+    JamRadioDone {
+        added: usize,
+        notice: String,
+    },
+    AvatarPicked(String),
     JamNextLyricsReady(String, Lyrics),
     JamSoraRefreshed(sora_cloud::SoraAccountSession),
     JamChatUpdated(Vec<jam::JamChatMessage>),
@@ -686,6 +710,75 @@ fn mark_sora_dirty(state: &mut State) {
     state.sora_local_updated_at = now_unix_i64();
     if state.sora_session.is_some() && !state.settings.offline {
         state.sora_local_dirty_at = Some(Instant::now());
+    }
+}
+
+fn decode_base64_bytes(input: &str) -> Option<Vec<u8>> {
+    fn val(b: u8) -> Option<u32> {
+        match b {
+            b'A'..=b'Z' => Some((b - b'A') as u32),
+            b'a'..=b'z' => Some((b - b'a' + 26) as u32),
+            b'0'..=b'9' => Some((b - b'0' + 52) as u32),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let bytes: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if bytes.is_empty() || bytes.len() % 4 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
+    for chunk in bytes.chunks_exact(4) {
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        let c = if chunk[2] == b'=' { None } else { Some(val(chunk[2])?) };
+        let d = if chunk[3] == b'=' { None } else { Some(val(chunk[3])?) };
+        let triple = (a << 18) | (b << 12) | (c.unwrap_or(0) << 6) | d.unwrap_or(0);
+        out.push(((triple >> 16) & 0xff) as u8);
+        if c.is_some() {
+            out.push(((triple >> 8) & 0xff) as u8);
+        }
+        if d.is_some() {
+            out.push((triple & 0xff) as u8);
+        }
+    }
+    Some(out)
+}
+
+fn decode_avatar_image(data_uri: &str) -> Option<slint::Image> {
+    let trimmed = data_uri.trim();
+    let b64 = trimmed
+        .strip_prefix("data:image/jpeg;base64,")
+        .or_else(|| trimmed.strip_prefix("data:image/png;base64,"))
+        .or_else(|| trimmed.strip_prefix("data:image/webp;base64,"))?;
+    let bytes = decode_base64_bytes(b64)?;
+    let img = image::load_from_memory(&bytes).ok()?.into_rgba8();
+    let (w, h) = (img.width(), img.height());
+    let mut buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(w, h);
+    buf.make_mut_bytes().copy_from_slice(img.as_raw());
+    Some(slint::Image::from_rgba8(buf))
+}
+
+fn sync_avatar_ui(ui: &SoraWindow, state: &mut State) {
+    let raw = state.settings.profile_avatar.clone();
+    if raw != state.cached_avatar_uri {
+        state.cached_avatar_uri = raw.clone();
+        state.cached_avatar_img = if raw.is_empty() {
+            None
+        } else {
+            decode_avatar_image(&raw)
+        };
+    }
+    if let Some(img) = state.cached_avatar_img.clone() {
+        ui.set_sora_avatar_image(img);
+        ui.set_sora_has_avatar(true);
+    } else {
+        ui.set_sora_avatar_image(slint::Image::default());
+        ui.set_sora_has_avatar(false);
     }
 }
 
@@ -1037,6 +1130,7 @@ fn jam_identity_inputs(
             uid: session.uid.clone(),
             id_token: session.id_token.clone(),
             display_name: name,
+            avatar: state.settings.profile_avatar.clone(),
         };
         let refresh = session
             .is_expired()
@@ -1219,6 +1313,7 @@ fn render_jam_ui(ui: &SoraWindow, state: &State) {
             role_name: item.added_by_role_name.as_str().into(),
             role_color: parse_hex_color(&item.added_by_role_color),
             is_current: !playing_id.is_empty() && item.track.id == playing_id,
+            can_remove: !state.jam_self_uid.is_empty() && item.added_by_uid == state.jam_self_uid,
         })
         .collect();
     ui.set_jam_queue(ModelRc::new(VecModel::from(q_rows)));
@@ -1294,7 +1389,12 @@ fn render_jam_chat_and_voice_ui(ui: &SoraWindow, state: &State) {
     let chat_rows: Vec<JamChatRow> = state
         .jam_messages
         .iter()
-        .map(|m| {
+        .enumerate()
+        .map(|(idx, m)| {
+            let prev = idx.checked_sub(1).and_then(|pi| state.jam_messages.get(pi));
+            let grouped = prev.is_some_and(|p| {
+                p.uid == m.uid && (m.sent_at_ms - p.sent_at_ms).unsigned_abs() <= 300_000
+            });
             let is_self = !state.jam_self_uid.is_empty() && m.uid == state.jam_self_uid;
             let initial: String = m
                 .display_name
@@ -1314,6 +1414,7 @@ fn render_jam_chat_and_voice_ui(ui: &SoraWindow, state: &State) {
                 time_label: jam::format_chat_hhmm(m.sent_at_ms).into(),
                 is_self,
                 can_delete: is_self || is_host,
+                grouped,
             }
         })
         .collect();
@@ -1423,12 +1524,19 @@ fn drain_voice_engine(
             dirty = true;
             continue;
         }
-        if ev.status == "denied" {
+        if ev.status == "denied"
+            || ev.status == "permission_denied"
+            || ev.status == "permission_permanently_denied"
+        {
             state.jam_in_voice = false;
             state.jam_voice_connecting = false;
             state.jam_voice_speaking = false;
             state.jam_voice_ducked = false;
-            state.jam_voice_status = "Chưa có quyền Micro".into();
+            state.jam_voice_status = if ev.status == "permission_permanently_denied" {
+                "Quyền Micro bị chặn — bấm Mở Cài đặt Micro để bật".into()
+            } else {
+                "Chưa có quyền Micro — bấm Mở Cài đặt hoặc Thử lại".into()
+            };
             apply_jam_voice_ducking(state, controls);
             if let Some(tx) = &state.jam_tx {
                 let _ = tx.send(JamCmd::LeaveVoice);
@@ -1564,6 +1672,10 @@ fn jam_resolve_identity(
                     uid: refreshed.uid,
                     id_token: refreshed.id_token,
                     display_name: name,
+                    avatar: opt_identity
+                        .as_ref()
+                        .map(|i| i.avatar.clone())
+                        .unwrap_or_default(),
                 }
             }
             Err(_) => {
@@ -1572,6 +1684,7 @@ fn jam_resolve_identity(
                     uid: guest.uid,
                     id_token: guest.id_token,
                     display_name: guest.guest_name,
+                    avatar: String::new(),
                 }
             }
         }
@@ -1583,6 +1696,7 @@ fn jam_resolve_identity(
             uid: guest.uid,
             id_token: guest.id_token,
             display_name: guest.guest_name,
+            avatar: String::new(),
         }
     };
     let nick = nickname.trim();
@@ -1598,6 +1712,7 @@ fn spawn_jam_worker(data_dir: PathBuf, events: mpsc::Sender<Event>) -> mpsc::Sen
         .name("sora-jam-worker".into())
         .spawn(move || {
             let cfg = jam_client::JamConfig::default();
+            let client_session_id = jam::generate_session_id();
             let mut clock = jam::ClockSync::default();
             let mut identity: Option<jam_client::JamIdentity> = None;
             let mut room_code: Option<String> = None;
@@ -1722,7 +1837,7 @@ fn spawn_jam_worker(data_dir: PathBuf, events: mpsc::Sender<Event>) -> mpsc::Sen
                             ) {
                                 Ok(ident) => {
                                     let _ = jam_client::calibrate_clock(&cfg, &ident.id_token, &mut clock);
-                                    match jam_client::create_room(&cfg, &ident, &room_name, &mut clock) {
+                                    match jam_client::create_room(&cfg, &ident, &room_name, &client_session_id, &mut clock) {
                                         Ok(room) => {
                                             room_code = Some(room.room_code.clone());
                                             is_playing = room.state.playback.is_playing;
@@ -1769,7 +1884,7 @@ fn spawn_jam_worker(data_dir: PathBuf, events: mpsc::Sender<Event>) -> mpsc::Sen
                             ) {
                                 Ok(ident) => {
                                     let _ = jam_client::calibrate_clock(&cfg, &ident.id_token, &mut clock);
-                                    match jam_client::join_room(&cfg, &ident, &code, &mut clock) {
+                                    match jam_client::join_room(&cfg, &ident, &code, &client_session_id, &mut clock) {
                                         Ok(room) => {
                                             room_code = Some(room.room_code.clone());
                                             is_playing = room.state.playback.is_playing;
@@ -1805,7 +1920,7 @@ fn spawn_jam_worker(data_dir: PathBuf, events: mpsc::Sender<Event>) -> mpsc::Sen
                                     let _ = jam_client::delete_voice_peer(&cfg, &ident.id_token, code, &ident.uid);
                                     jam_client::delete_outgoing_voice_signals(&cfg, &ident.id_token, code, &ident.uid);
                                 }
-                                let _ = jam_client::leave_room(&cfg, ident, code);
+                                let _ = jam_client::leave_room_safe(&cfg, ident, code, &client_session_id, &mut clock);
                             }
                             leave_local(
                                 &mut room_code,
@@ -1990,12 +2105,156 @@ fn spawn_jam_worker(data_dir: PathBuf, events: mpsc::Sender<Event>) -> mpsc::Sen
                                 let _ = events.send(Event::JamBusy(false));
                             }
                         }
+                        JamCmd::AddRadio {
+                            seed,
+                            taste,
+                            history,
+                            liked,
+                            recent,
+                        } => {
+                            if let (Some(ident), Some(code)) = (identity.as_ref(), room_code.as_deref()) {
+                                let _ = events.send(Event::JamBusy(true));
+                                match jam_client::fetch_room_state(&cfg, &ident.id_token, code, &mut clock) {
+                                    Ok(mut room) => {
+                                        let my_member = room.members.iter().find(|m| m.uid == ident.uid);
+                                        let role = my_member
+                                            .map(|m| room.state.role_for_member(m))
+                                            .unwrap_or_else(|| room.state.roles.iter().find(|r| r.id == "member").cloned().unwrap_or_default());
+                                        let allowed = room.host_uid == ident.uid
+                                            || my_member.is_some_and(|m| room.state.permissions_for_member(m).can_add_queue);
+                                        if !allowed {
+                                            let _ = events.send(Event::JamRadioDone {
+                                                added: 0,
+                                                notice: "Role của bạn chưa có quyền thêm bài vào hàng đợi chung.".into(),
+                                            });
+                                        } else {
+                                            let mut excluded = HashSet::new();
+                                            if let Some(cur) = &room.state.playback.track {
+                                                excluded.insert(cur.id.clone());
+                                            }
+                                            for qi in &room.state.queue {
+                                                excluded.insert(qi.track.id.clone());
+                                            }
+                                            let picked = jam_radio::build_caller_radio_tracks(
+                                                seed.as_ref(),
+                                                &taste,
+                                                &history,
+                                                &liked,
+                                                &recent,
+                                                &excluded,
+                                                8,
+                                            );
+                                            let now_srv = clock.server_now_ms(jam_client::local_now_ms()).max(0);
+                                            let items: Vec<jam::JamQueueItem> = picked
+                                                .into_iter()
+                                                .enumerate()
+                                                .map(|(idx, tr)| jam::JamQueueItem {
+                                                    queue_id: format!("qr_{now_srv}_{idx}"),
+                                                    track: jam::JamTrack::from(&tr),
+                                                    added_by_uid: ident.uid.clone(),
+                                                    added_by_name: ident.display_name.clone(),
+                                                    added_by_role_name: role.name.clone(),
+                                                    added_by_role_color: role.color.clone(),
+                                                    added_at_ms: now_srv,
+                                                })
+                                                .collect();
+                                            let added = room.state.push_queue_batch(items);
+                                            if added > 0
+                                                && let Ok(rev) = jam_client::update_room_state(
+                                                    &cfg,
+                                                    &ident.id_token,
+                                                    code,
+                                                    room.revision,
+                                                    now_srv,
+                                                    &room.state,
+                                                )
+                                            {
+                                                room.revision = rev;
+                                                emit_room(&room, ident, &clock, &mut seen_reactions, &mut first_room_snapshot, &events);
+                                                let _ = events.send(Event::JamRadioDone {
+                                                    added,
+                                                    notice: format!("Đã thêm {added} bài theo gu của bạn vào hàng đợi chung."),
+                                                });
+                                            } else {
+                                                let _ = events.send(Event::JamRadioDone {
+                                                    added: 0,
+                                                    notice: "Không tìm thấy thêm bài mới phù hợp.".into(),
+                                                });
+                                            }
+                                        }
+                                    }
+                                    Err(e) => {
+                                        let _ = events.send(Event::JamRadioDone { added: 0, notice: e });
+                                    }
+                                }
+                                let _ = events.send(Event::JamBusy(false));
+                            } else {
+                                let _ = events.send(Event::JamRadioDone {
+                                    added: 0,
+                                    notice: "Bạn chưa vào phòng Sora Jam.".into(),
+                                });
+                            }
+                        }
+                        JamCmd::ClearQueue => {
+                            if let (Some(ident), Some(code)) = (identity.as_ref(), room_code.as_deref()) {
+                                let _ = events.send(Event::JamBusy(true));
+                                if let Ok(mut room) =
+                                    jam_client::fetch_room_state(&cfg, &ident.id_token, code, &mut clock)
+                                {
+                                    let allowed = room.host_uid == ident.uid
+                                        || room
+                                            .members
+                                            .iter()
+                                            .find(|m| m.uid == ident.uid)
+                                            .is_some_and(|m| room.state.permissions_for_member(m).can_edit_queue);
+                                    if !allowed {
+                                        let _ = events.send(Event::JamNotice("Role của bạn chưa có quyền xóa hàng đợi chung.".into()));
+                                    } else {
+                                        room.state.clear_queue();
+                                        let now_srv = clock.server_now_ms(jam_client::local_now_ms()).max(0);
+                                        if let Ok(rev) = jam_client::update_room_state(
+                                            &cfg,
+                                            &ident.id_token,
+                                            code,
+                                            room.revision,
+                                            now_srv,
+                                            &room.state,
+                                        ) {
+                                            room.revision = rev;
+                                            emit_room(&room, ident, &clock, &mut seen_reactions, &mut first_room_snapshot, &events);
+                                            let _ = events.send(Event::JamNotice("Đã xóa sạch hàng đợi chung.".into()));
+                                        }
+                                    }
+                                }
+                                let _ = events.send(Event::JamBusy(false));
+                            }
+                        }
+                        JamCmd::SyncProfile { display_name, avatar } => {
+                            if let Some(ident) = identity.as_mut() {
+                                if !display_name.trim().is_empty() {
+                                    ident.display_name = jam::clamp_display_name(&display_name, &ident.display_name);
+                                }
+                                ident.avatar = avatar;
+                                if let Some(code) = room_code.as_deref()
+                                    && let Ok(room) = jam_client::sync_my_profile(&cfg, ident, code, &mut clock)
+                                {
+                                    emit_room(&room, ident, &clock, &mut seen_reactions, &mut first_room_snapshot, &events);
+                                }
+                            }
+                        }
                         JamCmd::RemoveQueueItem(queue_id) => {
                             if let (Some(ident), Some(code)) = (identity.as_ref(), room_code.as_deref())
                                 && let Ok(mut room) =
                                     jam_client::fetch_room_state(&cfg, &ident.id_token, code, &mut clock)
                             {
+                                let is_owner = room
+                                    .state
+                                    .queue
+                                    .iter()
+                                    .find(|q| q.queue_id == queue_id)
+                                    .is_some_and(|q| q.added_by_uid == ident.uid);
                                 let allowed = room.host_uid == ident.uid
+                                    || is_owner
                                     || room
                                         .members
                                         .iter()
@@ -2412,11 +2671,6 @@ fn spawn_jam_worker(data_dir: PathBuf, events: mpsc::Sender<Event>) -> mpsc::Sen
                             let _ = jam_client::calibrate_clock(&cfg, &ident.id_token, &mut clock);
                         }
                         let do_hb = last_heartbeat.elapsed() >= Duration::from_secs(12);
-                        if do_hb {
-                            let now_srv = clock.server_now_ms(jam_client::local_now_ms()).max(0);
-                            let _ = jam_client::heartbeat_member(&cfg, ident, &code, now_srv);
-                            last_heartbeat = Instant::now();
-                        }
                         let refresh_members = do_hb
                             || cached_members.is_empty()
                             || cached_members_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(5));
@@ -2428,7 +2682,34 @@ fn spawn_jam_worker(data_dir: PathBuf, events: mpsc::Sender<Event>) -> mpsc::Sen
                                     cached_members = room.members.clone();
                                     cached_members_at = Some(Instant::now());
                                 }
-                                if room.state.is_kicked(&ident.uid) {
+                                let superseded = room
+                                    .state
+                                    .member_sessions
+                                    .get(&ident.uid)
+                                    .is_some_and(|s| s.session_id != client_session_id);
+                                let missing_member = refresh_members
+                                    && !room.members.is_empty()
+                                    && !room.members.iter().any(|m| m.uid == ident.uid);
+                                if superseded {
+                                    leave_local(
+                                        &mut room_code,
+                                        &mut is_playing,
+                                        &mut seen_reactions,
+                                        &mut first_room_snapshot,
+                                        &mut cached_members,
+                                        &mut cached_members_at,
+                                        &mut worker_in_voice,
+                                        &mut worker_voice_sid,
+                                        &mut worker_voice_joined_ms,
+                                        &mut last_room_poll_at,
+                                        &mut last_chat_poll_at,
+                                        &mut last_voice_poll_at,
+                                    );
+                                    let _ = events.send(Event::JamKicked(
+                                        "Tài khoản này vừa tham gia Sora Jam ở thiết bị khác — thiết bị này đã thoát phòng.".into(),
+                                    ));
+                                    active_in_room = false;
+                                } else if room.state.is_kicked(&ident.uid) || missing_member {
                                     if worker_in_voice {
                                         let _ = jam_client::delete_voice_peer(&cfg, &ident.id_token, &code, &ident.uid);
                                         jam_client::delete_outgoing_voice_signals(&cfg, &ident.id_token, &code, &ident.uid);
@@ -2452,6 +2733,11 @@ fn spawn_jam_worker(data_dir: PathBuf, events: mpsc::Sender<Event>) -> mpsc::Sen
                                     ));
                                     active_in_room = false;
                                 } else {
+                                    if do_hb {
+                                        let now_srv = clock.server_now_ms(jam_client::local_now_ms()).max(0);
+                                        let _ = jam_client::heartbeat_member(&cfg, ident, &code, now_srv);
+                                        last_heartbeat = Instant::now();
+                                    }
                                     is_playing = room.state.playback.is_playing;
                                     emit_room(
                                         &room,
@@ -2965,6 +3251,7 @@ fn apply_now_backdrop(ui: &SoraWindow, state: &State) {
     }
 }
 
+#[allow(dead_code)]
 fn greeting_text() -> &'static str {
     let hour = (now_unix_i64() + 7 * 3600).rem_euclid(86400) / 3600;
     match hour {
@@ -3548,7 +3835,7 @@ fn patch_active_page_covers(ui: &SoraWindow, state: &mut State, url: &str, slint
     let patch_downloads = page == 2 || page == 0;
     let patch_library = matches!(page, 7 | 8);
     let patch_recent = page == 11;
-    if !patch_home || !patch_search || !patch_library || !patch_recent {
+    if !patch_home && !patch_search && !patch_library && !patch_recent {
         state.covers_dirty = true;
     }
     if patch_home {
@@ -4310,7 +4597,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     ui.set_version(app_updater::local_version().into());
-    ui.set_greeting(greeting_text().into());
+    ui.set_greeting("Sora".into());
     sync_dsp_ui(&ui, &settings);
     sync_search_history_ui(&ui, &settings);
 
@@ -4393,6 +4680,10 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     }
     initial_state.rebuild_combined_home();
     let state = Rc::new(RefCell::new(initial_state));
+    {
+        let mut st = state.borrow_mut();
+        sync_avatar_ui(&ui, &mut st);
+    }
 
     let (download_jobs, download_queue) = mpsc::channel::<Song>();
     {
@@ -5042,6 +5333,167 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             if let Some(tx) = &st.jam_tx {
                 let _ = tx.send(JamCmd::AddCurrentTrack(track));
             }
+        });
+    }
+    {
+        let (state, weak) = (state.clone(), ui.as_weak());
+        ui.on_jam_add_radio(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut st = state.borrow_mut();
+            if st.jam_radio_busy {
+                return;
+            }
+            st.jam_radio_busy = true;
+            ui.set_jam_radio_busy(true);
+            let seed = st
+                .jam_room
+                .as_ref()
+                .and_then(|r| r.state.playback.track.as_ref())
+                .map(Track::from)
+                .or_else(|| st.queue.current().cloned());
+            let taste = mood_flow::TasteProfile::from_settings(&st.settings);
+            let history = History::read(&st.data_dir.join("listening.json")).unwrap_or_default();
+            let liked = st.library.liked.clone();
+            let recent = st.queue.recent().to_vec();
+            if let Some(tx) = &st.jam_tx {
+                let _ = tx.send(JamCmd::AddRadio {
+                    seed,
+                    taste,
+                    history,
+                    liked,
+                    recent,
+                });
+            } else {
+                st.jam_radio_busy = false;
+                ui.set_jam_radio_busy(false);
+                ui.set_jam_notice("Bạn chưa vào phòng Sora Jam.".into());
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        ui.on_jam_clear_queue(move || {
+            let st = state.borrow();
+            if let Some(tx) = &st.jam_tx {
+                let _ = tx.send(JamCmd::ClearQueue);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_jam_open_mic_settings(move || {
+            voice::open_app_settings();
+            if let Some(ui) = weak.upgrade() {
+                ui.set_status("Bật quyền Micro trong Cài đặt rồi quay lại bấm Thử lại".into());
+            }
+        });
+    }
+    {
+        let (state, weak, events) = (state.clone(), ui.as_weak(), events.clone());
+        pick_avatar::set_callback(move |data_uri| {
+            let _ = events.send(Event::AvatarPicked(data_uri));
+        });
+        ui.on_sora_pick_avatar(move || {
+            if let Err(err) = pick_avatar::open()
+                && let Some(ui) = weak.upgrade()
+            {
+                ui.set_sora_notice(format!("Không mở được trình chọn ảnh: {err}").into());
+            }
+        });
+        let (state_c, weak_c) = (state.clone(), ui.as_weak());
+        ui.on_sora_clear_avatar(move || {
+            let Some(ui) = weak_c.upgrade() else { return };
+            let mut st = state_c.borrow_mut();
+            st.settings.profile_avatar.clear();
+            let _ = st.settings.save(&st.settings_path);
+            sync_avatar_ui(&ui, &mut st);
+            if let Some(tx) = &st.jam_tx {
+                let dname = st
+                    .sora_session
+                    .as_ref()
+                    .map(|s| s.display_name.clone())
+                    .unwrap_or_default();
+                let _ = tx.send(JamCmd::SyncProfile {
+                    display_name: dname,
+                    avatar: String::new(),
+                });
+            }
+            ui.set_sora_notice("Đã xóa ảnh đại diện.".into());
+        });
+        let (weak_b, state_b) = (ui.as_weak(), state.clone());
+        let handle_back_fn = move || -> bool {
+            let Some(ui) = weak_b.upgrade() else { return false };
+            let cur = ui.get_page();
+            let mut st = state_b.borrow_mut();
+            if let Some(prev) = st.nav_history.pop()
+                && prev != cur
+            {
+                ui.set_page(prev);
+                return true;
+            }
+            if cur == 15 {
+                let t = ui.get_jam_return_page();
+                ui.set_page(t);
+                true
+            } else if cur == 14 {
+                let t = ui.get_account_return_page();
+                ui.set_page(t);
+                true
+            } else if cur == 3 {
+                let t = ui.get_settings_return_page();
+                ui.set_page(t);
+                true
+            } else if cur == 5 {
+                let t = ui.get_return_page();
+                ui.set_page(t);
+                true
+            } else if cur == 12 {
+                ui.set_page(5);
+                true
+            } else if cur == 10 || cur == 11 || cur == 13 || cur == 2 || cur == 7 {
+                ui.set_page(6);
+                true
+            } else if cur == 8 {
+                let t = ui.get_collection_return_page();
+                ui.set_page(t);
+                true
+            } else if cur == 9 {
+                let t = ui.get_playlist_return_page();
+                ui.set_page(t);
+                true
+            } else if cur != 0 {
+                ui.set_page(0);
+                true
+            } else {
+                false
+            }
+        };
+        let last_back_handled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let hb_ui = handle_back_fn.clone();
+        let lbh_ui = last_back_handled.clone();
+        ui.on_handle_back(move || {
+            let handled = hb_ui();
+            lbh_ui.store(handled, Ordering::SeqCst);
+        });
+        let weak_jni = ui.as_weak();
+        let lbh_jni = last_back_handled;
+        back_bridge::set_back_handler(move || {
+            let (tx_res, rx_res) = std::sync::mpsc::channel::<bool>();
+            let w = weak_jni.clone();
+            let flag = lbh_jni.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                let handled = if let Some(ui) = w.upgrade() {
+                    flag.store(false, Ordering::SeqCst);
+                    ui.invoke_handle_back();
+                    flag.load(Ordering::SeqCst)
+                } else {
+                    false
+                };
+                let _ = tx_res.send(handled);
+            });
+            rx_res
+                .recv_timeout(Duration::from_millis(250))
+                .unwrap_or(false)
         });
     }
     {
@@ -7897,6 +8349,38 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     let _ = controls.send(Command::SetSpeed(f32::from(state.settings.speed) / 100.0));
                     render_jam_ui(&ui, &state);
                     ui.set_status("Đã rời phòng Sora Jam".into());
+                }
+                Event::JamRadioDone { added, notice } => {
+                    state.jam_radio_busy = false;
+                    ui.set_jam_radio_busy(false);
+                    ui.set_jam_notice(notice.clone().into());
+                    if added > 0 || !notice.is_empty() {
+                        ui.set_status(notice.into());
+                    }
+                }
+                Event::AvatarPicked(data_uri) => {
+                    let clean = sora_mobile_core::settings::sanitize_profile_avatar(
+                        &data_uri,
+                        sora_mobile_core::settings::MAX_PROFILE_AVATAR_CHARS,
+                    );
+                    if !clean.is_empty() {
+                        state.settings.profile_avatar = clean.clone();
+                        let _ = state.settings.save(&state.settings_path);
+                        sync_avatar_ui(&ui, &mut state);
+                        if let Some(tx) = &state.jam_tx {
+                            let dname = state
+                                .sora_session
+                                .as_ref()
+                                .map(|s| s.display_name.clone())
+                                .unwrap_or_default();
+                            let _ = tx.send(JamCmd::SyncProfile {
+                                display_name: dname,
+                                avatar: clean,
+                            });
+                        }
+                        ui.set_sora_notice("Đã cập nhật ảnh đại diện!".into());
+                        ui.set_status("Đã cập nhật ảnh đại diện".into());
+                    }
                 }
                 Event::JamNextLyricsReady(track_id, lyr) => {
                     if state.jam_prebuffered_lyrics.len() >= 4 {

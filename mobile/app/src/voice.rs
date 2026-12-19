@@ -162,6 +162,18 @@ mod imp {
             Ok(())
         });
     }
+
+    pub fn open_app_settings() {
+        with_env(|env, cls, ctx| {
+            env.call_static_method(
+                cls,
+                "openAppSettings",
+                "(Landroid/content/Context;)V",
+                &[(&ctx).into()],
+            )?;
+            Ok(())
+        });
+    }
 }
 
 #[cfg(not(target_os = "android"))]
@@ -178,9 +190,18 @@ mod imp {
     pub fn set_voice_volume(_volume: f32) {}
     #[allow(dead_code)]
     pub fn sync_peers_and_signals(_peers_json: &str, _signals_json: &str) {}
+    #[allow(dead_code)]
+    pub fn open_app_settings() {
+        #[cfg(target_os = "windows")]
+        {
+            let _ = std::process::Command::new("cmd")
+                .args(["/C", "start", "", "ms-settings:privacy-microphone"])
+                .spawn();
+        }
+    }
 }
 
-pub use imp::{join, leave, set_deafened, set_muted, sync_peers_and_signals};
+pub use imp::{join, leave, open_app_settings, set_deafened, set_muted, sync_peers_and_signals};
 
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]

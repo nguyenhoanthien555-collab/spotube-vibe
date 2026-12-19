@@ -623,6 +623,142 @@ pub fn interleave_mood_queue(
     out
 }
 
+pub fn select_jam_radio_tracks(
+    seed_track: Option<&Track>,
+    taste: &TasteProfile,
+    history: &History,
+    radio_tracks: &[Track],
+    search_tracks: &[Track],
+    liked_tracks: &[Track],
+    recent_tracks: &[Track],
+    catalog_tracks: &[Track],
+    excluded_ids: &HashSet<String>,
+    count: usize,
+) -> Vec<Track> {
+    let clamped_count = count.clamp(5, 10);
+    let explore_frac = f64::from(taste.explore_ratio.min(100)) / 100.0;
+    let seed_artist = seed_track
+        .map(|t| primary_artist_key(&t.artist))
+        .filter(|a| !a.is_empty() && a != "unknown");
+
+    let mut excluded = excluded_ids.clone();
+    if let Some(st) = seed_track {
+        if !st.id.trim().is_empty() {
+            excluded.insert(st.id.clone());
+        }
+    }
+
+    let liked_ids: HashSet<&str> = liked_tracks.iter().map(|t| t.id.as_str()).collect();
+    let mut artist_affinity: HashMap<String, f64> = HashMap::new();
+    let mut early_skipped_ids: HashSet<String> = HashSet::new();
+    for sess in history.sessions() {
+        let sec = sess.milliseconds as f64 / 1000.0;
+        let pa = primary_artist_key(&sess.track.artist);
+        if sec >= 45.0 {
+            if !pa.is_empty() && pa != "unknown" {
+                *artist_affinity.entry(pa).or_insert(0.0) += if sec >= 120.0 { 1.2 } else { 0.6 };
+            }
+        } else if sec > 0.0 && sess.milliseconds < EARLY_SKIP_THRESHOLD_MS {
+            early_skipped_ids.insert(sess.track.id.clone());
+        }
+    }
+
+    let genre_kw_sets: Vec<&'static [&'static str]> = taste
+        .selected_genres
+        .iter()
+        .filter_map(|gid| GenreId::parse(gid))
+        .map(|g| g.affinity_tokens())
+        .collect();
+
+    let mut pool: HashMap<String, (Track, u8, usize)> = HashMap::new();
+    let mut insert_group = |items: &[Track], src_kind: u8| {
+        for (idx, tr) in items.iter().enumerate() {
+            let tid = tr.id.trim();
+            if tid.is_empty()
+                || tid.starts_with("local::")
+                || tr.source == "local"
+                || excluded.contains(tid)
+            {
+                continue;
+            }
+            pool.entry(tid.to_owned())
+                .or_insert_with(|| (tr.clone(), src_kind, idx));
+        }
+    };
+    insert_group(radio_tracks, 0);
+    insert_group(search_tracks, 1);
+    insert_group(liked_tracks, 2);
+    insert_group(recent_tracks, 2);
+    insert_group(catalog_tracks, 2);
+
+    let mut scored: Vec<(f64, usize, Track)> = Vec::with_capacity(pool.len());
+    for (order_idx, (tid, (tr, src_kind, src_idx))) in pool.into_iter().enumerate() {
+        let pa = primary_artist_key(&tr.artist);
+        let hay = format!("{} {} {}", tr.title, tr.artist, tr.album).to_lowercase();
+        let mut score = match src_kind {
+            0 => 4.2 + 2.2 * explore_frac - (src_idx as f64 * 0.08).min(1.5),
+            1 => 3.0 + 2.0 * explore_frac - (src_idx as f64 * 0.08).min(1.2),
+            _ => 3.8 * (1.0 - 0.65 * explore_frac),
+        };
+        let genre_hits = genre_kw_sets
+            .iter()
+            .filter(|kws| kws.iter().any(|kw| hay.contains(kw)))
+            .count();
+        if genre_hits > 0 {
+            score += ((genre_hits as f64) * 3.2).min(6.0);
+        }
+        if let Some(&aff) = artist_affinity.get(&pa) {
+            if aff > 0.0 {
+                score += (aff * 0.9).min(4.5);
+            }
+        }
+        if liked_ids.contains(tid.as_str()) {
+            score += 1.6 * (1.0 - 0.4 * explore_frac);
+        }
+        if let Some(ref sa) = seed_artist {
+            if &pa == sa {
+                score += 1.0;
+            }
+        }
+        if early_skipped_ids.contains(&tid) {
+            score -= 4.5;
+        }
+        scored.push((score, order_idx, tr));
+    }
+
+    scored.sort_by(|a, b| {
+        b.0.partial_cmp(&a.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.1.cmp(&b.1))
+    });
+
+    let mut selected = Vec::with_capacity(clamped_count);
+    let mut overflow = Vec::new();
+    let mut artist_counts: HashMap<String, usize> = HashMap::new();
+    for (_, _, tr) in scored {
+        let pa = primary_artist_key(&tr.artist);
+        let cnt = artist_counts.get(&pa).copied().unwrap_or(0);
+        if !pa.is_empty() && pa != "unknown" && cnt >= 2 {
+            overflow.push(tr);
+            continue;
+        }
+        *artist_counts.entry(pa).or_insert(0) += 1;
+        selected.push(tr);
+        if selected.len() >= clamped_count {
+            break;
+        }
+    }
+    if selected.len() < clamped_count {
+        for tr in overflow {
+            selected.push(tr);
+            if selected.len() >= clamped_count {
+                break;
+            }
+        }
+    }
+    selected
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -782,5 +918,59 @@ mod tests {
                 pair[1].artist
             );
         }
+    }
+
+    #[test]
+    fn jam_radio_respects_caller_taste_count_clamp_and_excludes() {
+        let mut history = History::default();
+        for idx in 0..4 {
+            history.record(Session {
+                id: format!("h_{idx}"),
+                track: make_track(&format!("hist_{idx}"), "Pref", "Ngot"),
+                timestamp: 100 + idx,
+                milliseconds: 150_000,
+            });
+        }
+        history.record(Session {
+            id: "skip_1".into(),
+            track: make_track("skipped_id", "Bad", "Skip Artist"),
+            timestamp: 200,
+            milliseconds: 5_000,
+        });
+        let taste = TasteProfile {
+            selected_genres: vec!["indie".into()],
+            explore_ratio: 50,
+        };
+        let radio: Vec<Track> = (0..6)
+            .map(|i| make_track(&format!("rad_{i}"), &format!("Indie Song {i}"), &format!("Art {i}")))
+            .collect();
+        let mut search = vec![
+            make_track("ngot_hit", "Em Dạo Này", "Ngot"),
+            make_track("skipped_id", "Bad", "Skip Artist"),
+        ];
+        search.push(Track {
+            source: "local".into(),
+            ..make_track("local::foo.mp3", "Local", "Local")
+        });
+        let liked = vec![make_track("like_1", "Lik", "Vu")];
+        let seed = make_track("seed_0", "Seed", "Ngot");
+        let mut excluded = HashSet::new();
+        excluded.insert("rad_0".into());
+
+        let picked = select_jam_radio_tracks(
+            Some(&seed),
+            &taste,
+            &history,
+            &radio,
+            &search,
+            &liked,
+            &[],
+            &[],
+            &excluded,
+            8,
+        );
+        assert!((5..=8).contains(&picked.len()), "got len {}", picked.len());
+        assert!(picked.iter().all(|t| t.id != "seed_0" && t.id != "rad_0" && t.source != "local"));
+        assert_eq!(picked[0].id, "ngot_hit");
     }
 }

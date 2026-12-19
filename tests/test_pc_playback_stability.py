@@ -1,6 +1,7 @@
 """Regression tests for Sora PC playback stability, Discord IPC timeouts, ASGI middleware, and lyrics speedups."""
 from __future__ import annotations
 
+import json
 import os
 import struct
 import subprocess
@@ -233,6 +234,65 @@ class PCPlaybackStabilityTests(unittest.TestCase):
                 check=True,
             )
             self.assertIn("OK 2", proc.stdout)
+
+    def test_server_route_error_guards_and_fast_anything_parity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            test_state = AppState(tmp_path / "data")
+            test_engine = AudioEngine(tmp_path / "cache", tmp_path / "downloads")
+            si = StreamInfo(
+                video_id="MdzF0rFOC9Y",
+                url="https://example.org/audio",
+                ext="webm",
+                mime="audio/webm",
+                abr=128.0,
+                duration=120,
+                content_length=100,
+                http_headers={},
+                resolved_at=time.time(),
+                client_used="test",
+            )
+            with patch.object(srv, "state_store", test_state), patch.object(srv, "audio_engine", test_engine):
+                client = TestClient(srv.app)
+                with patch.object(test_engine, "resolve_stream", return_value=si):
+                    self.assertEqual(client.get("/api/stream/MdzF0rFOC9Y", headers={"Range": "bytes=abc"}).status_code, 400)
+                    self.assertEqual(client.get("/api/stream/MdzF0rFOC9Y", headers={"Range": "bytes=50-10"}).status_code, 416)
+                    self.assertEqual(client.get("/api/stream/MdzF0rFOC9Y", headers={"Range": "bytes=-0"}).status_code, 416)
+
+                non_audio = tmp_path / "secret.txt"
+                non_audio.write_text("nope", encoding="utf-8")
+                self.assertEqual(client.get("/api/local-stream", params={"path": str(non_audio)}).status_code, 403)
+
+                with patch.object(srv.ytm_service, "get_playlist", side_effect=RuntimeError("network down")):
+                    self.assertEqual(client.get("/api/playlist/PLtest").status_code, 502)
+
+        # Verify all 6 fast-anything Rust ports match Python fallback identically (and FAST_ANYTHING_DISABLE='0' enables Rust)
+        parity_code = """
+import json
+from backend import lyrics_service as ls, mood_flow as mf
+events = [{'tStartMs': 1200 + i*1000, 'segs': [{'utf8': 'Line '}, {'utf8': f'{i}\\nhere'}]} for i in range(8)]
+events.append({'tStartMs': 500, 'segs': [{'utf8': 'Lyricist: Test'}]})
+res = {
+    'variants': ls.build_query_variants('Vietsub | Lạc Trôi – Sơn Tùng M-TP | Lyrics', 'Nhạc Mới Mỗi Ngày'),
+    'clean': ls.clean_track_title('01. Phép Màu (Đàn Cá Gỗ OST) [4K] | Lyrics'),
+    'lrc': ls.parse_lrc('[00:10.50][01:05.25]Chorus line\\n[00:12.00]Lyricist: X'),
+    'score': ls.score_candidate({'title': 'Lạc Trôi', 'artist': 'Sơn Tùng M-TP', 'duration': 230, 'hasSynced': True, 'lineCount': 30}, 'Lạc Trôi (MV)', 'Lạc Trôi', 'Sơn Tùng M-TP', 230),
+    'json3': ls.parse_json3_events(events),
+    'artist': [mf.primary_artist('Sơn Tùng M-TP, SlimV'), mf.primary_artist(''), mf.primary_artist('Đen ft. JustaTee')],
+}
+print(json.dumps(res, ensure_ascii=False))
+"""
+        root = str(Path(__file__).resolve().parent.parent)
+        outputs: dict[str, str] = {}
+        for mode in ("0", "1"):
+            env = dict(os.environ)
+            env["FAST_ANYTHING_DISABLE"] = mode
+            proc = subprocess.run([sys.executable, "-c", parity_code], cwd=root, env=env, capture_output=True, text=True, check=True)
+            outputs[mode] = proc.stdout.strip()
+        self.assertEqual(outputs["0"], outputs["1"])
+        parsed = json.loads(outputs["0"])
+        self.assertGreaterEqual(len(parsed["variants"]), 5)
+        self.assertEqual(parsed["artist"][0], "son tung m-tp")
 
 
 if __name__ == "__main__":

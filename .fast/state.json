@@ -7,37 +7,63 @@
   "lang": "python",
   "runtime": "E:\\Spotube\\.venv\\Scripts\\python.exe",
   "base": ".",
-  "wall": 0.45134490000782534,
-  "unprofiled": 0.424201,
+  "wall": 2.5863719999906607,
   "hotspots": [
     {
-      "id": "backend.lyrics_service.build_query_variants",
+      "id": "backend.lyrics_service.parse_json3_events",
       "file": "backend/lyrics_service.py",
-      "line": 124,
-      "end_line": 179,
-      "name": "build_query_variants",
-      "qualname": "build_query_variants",
+      "line": 324,
+      "end_line": 332,
+      "name": "parse_json3_events",
+      "qualname": "parse_json3_events",
       "module": "backend.lyrics_service",
       "kind": "function",
-      "ncalls": 180,
-      "tottime": 0.0008517,
-      "cumtime": 0.0115738,
-      "share": 0.025642917422572707,
-      "self_share": 0.0018870269720234643,
+      "ncalls": 2160,
+      "tottime": 0.2734241,
+      "cumtime": 1.1280928,
+      "share": 0.4361680377007149,
+      "self_share": 0.1057172363453468,
       "portability": 1.0,
-      "score": 0.025642917422572707,
+      "score": 0.4361680377007149,
       "blockers": [],
-      "warnings": [
-        "calls _fold, clean_track_title, is_generic_uploader, they get ported together with it"
-      ],
+      "warnings": [],
       "params": [
         {
-          "name": "title",
-          "annotation": "str",
+          "name": "events",
+          "annotation": "list[dict[str, Any]]",
           "default": null,
           "kwonly": false,
           "splat": false
-        },
+        }
+      ],
+      "returns": "list[dict[str, Any]]",
+      "source": "def parse_json3_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:\n    lines: list[dict[str, Any]] = []\n    for ev in events or []:\n        segs = ev.get(\"segs\") or []\n        txt = \"\".join(s.get(\"utf8\", \"\") for s in segs).replace(\"\\n\", \" \").strip()\n        txt = re.sub(r\"\\s+\", \" \", txt)\n        if txt and not _CREDIT_LINE.match(txt):\n            lines.append({\"time\": round((ev.get(\"tStartMs\") or 0) / 1000.0, 3), \"text\": txt})\n    return lines if len(lines) >= 6 else []",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.mood_flow.primary_artist",
+      "file": "backend/mood_flow.py",
+      "line": 112,
+      "end_line": 117,
+      "name": "primary_artist",
+      "qualname": "primary_artist",
+      "module": "backend.mood_flow",
+      "kind": "function",
+      "ncalls": 7632,
+      "tottime": 0.0148098,
+      "cumtime": 0.08657440000000001,
+      "share": 0.03347329773146037,
+      "self_share": 0.00572609044640658,
+      "portability": 1.0,
+      "score": 0.03347329773146037,
+      "blockers": [],
+      "warnings": [
+        "calls _fold, they get ported together with it"
+      ],
+      "params": [
         {
           "name": "artist",
           "annotation": "str",
@@ -46,13 +72,48 @@
           "splat": false
         }
       ],
-      "returns": "list[tuple[str, str]]",
-      "source": "def build_query_variants(title: str, artist: str) -> list[tuple[str, str]]:\n    \"\"\"Generate smart ordered (query_text, artist_hint) pairs.\"\"\"\n    clean = clean_track_title(title)\n    # Normalize \"MTP\" -> \"M-TP\" for LRCLib exact spelling too\n    clean_norm = re.sub(r\"\\bMTP\\b\", \"M-TP\", clean, flags=re.I)\n    p_art = primary_artist(artist)\n    generic_ch = is_generic_uploader(p_art)\n\n    variants: list[tuple[str, str]] = []\n    seen: set[tuple[str, str]] = set()\n\n    def add(t: str, a: str) -> None:\n        t2, a2 = re.sub(r\"\\s+\", \" \", t).strip(), a.strip()\n        key = (t2.lower(), a2.lower())\n        if t2 and key not in seen:\n            seen.add(key)\n            variants.append((t2, a2))\n\n    # 1. Clean title + real artist (skip artist if uploader looks like a reupload TV/Lyrics channel)\n    if not generic_ch:\n        add(clean_norm, p_art)\n        if clean_norm.lower() != clean.lower():\n            add(clean, p_art)\n\n    # 2. Clean title alone (handles \"Em Đừng Đi Sơn Tùng M-TP\" where artist is inside title!)\n    add(clean_norm, \"\")\n    if clean_norm.lower() != clean.lower():\n        add(clean, \"\")\n\n    # 3. If clean title has >= 5 words (often \"<Song Name> <Artist Name>\"), try trimming last 1-2 words\n    #    e.g. \"Em Đừng Đi Sơn Tùng M-TP\" -> \"Em Đừng Đi Sơn Tùng\" (hits LRCLib cleanly!)\n    words = clean.split()\n    if len(words) >= 5:\n        add(\" \".join(words[:-1]), \"\" if generic_ch else p_art)\n        if not generic_ch:\n            add(\" \".join(words[:-1]), \"\")\n\n    # 4. Bilingual split on \" - \" (e.g. \"アメヲマツ、 - Ame Wo Matsu\")\n    if \" - \" in clean:\n        for part in [p.strip() for p in clean.split(\" - \") if len(p.strip()) >= 2]:\n            if not generic_ch:\n                add(part, p_art)\n            add(part, \"\")\n\n    # 4.5 Unaccented normalized variant (catches LRCLib/NetEase uploads stripped of Vietnamese diacritics)\n    unacc = _fold(clean_norm).strip()\n    if unacc and unacc != clean_norm.lower():\n        if not generic_ch:\n            add(unacc, _fold(p_art).strip())\n        add(unacc, \"\")\n\n    # 5. Fallback with raw channel artist if we skipped it earlier\n    if generic_ch and p_art:\n        add(clean_norm, p_art)\n\n    return variants[:7]",
+      "returns": "str",
+      "source": "def primary_artist(artist: str) -> str:\n    s = str(artist or \"\").strip()\n    if not s:\n        return \"unknown\"\n    head = s.split(\",\", 1)[0].split(\"&\", 1)[0].split(\"feat.\", 1)[0].split(\"ft.\", 1)[0].strip()\n    return _fold(head) or \"unknown\"",
       "calls": [
-        "_fold",
-        "clean_track_title",
-        "is_generic_uploader",
-        "primary_artist"
+        "_fold"
+      ],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.lyrics_service.clean_track_title",
+      "file": "backend/lyrics_service.py",
+      "line": 104,
+      "end_line": 123,
+      "name": "clean_track_title",
+      "qualname": "clean_track_title",
+      "module": "backend.lyrics_service",
+      "kind": "function",
+      "ncalls": 2160,
+      "tottime": 0.008059400000000001,
+      "cumtime": 0.0601811,
+      "share": 0.023268539869832072,
+      "self_share": 0.0031161024013672835,
+      "portability": 1.0,
+      "score": 0.023268539869832072,
+      "blockers": [],
+      "warnings": [
+        "calls _clean_segment_noise, they get ported together with it"
+      ],
+      "params": [
+        {
+          "name": "title",
+          "annotation": "str",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": "str",
+      "source": "def clean_track_title(title: str) -> str:\n    \"\"\"Strip YouTube noise: smart pipe picking, track numbers, brackets, speed-up clauses, MV/Lyrics/HD.\"\"\"\n    s = (title or \"\").strip()\n    # Pick the first non-noise pipe-separated segment (handles both \"Song | MV\" and \"Vietsub | Song - Artist | Lyrics\")\n    if \"|\" in s or \"｜\" in s:\n        parts = [p.strip() for p in re.split(r\"[|｜]\", s) if p.strip()]\n        chosen = \"\"\n        for p in parts:\n            cand = _clean_segment_noise(p)\n            if len(cand) >= 2:\n                chosen = cand\n                break\n        if not chosen and parts:\n            for p in parts:\n                cand = _clean_segment_noise(p)\n                if cand:\n                    chosen = cand\n                    break\n        return chosen\n    return _clean_segment_noise(s)",
+      "calls": [
+        "_clean_segment_noise"
       ],
       "covered_by": null,
       "owner": null,
@@ -62,18 +123,18 @@
       "id": "backend.ytm_service.normalize_track",
       "file": "backend/ytm_service.py",
       "line": 60,
-      "end_line": 89,
+      "end_line": 92,
       "name": "normalize_track",
       "qualname": "normalize_track",
       "module": "backend.ytm_service",
       "kind": "function",
-      "ncalls": 180,
-      "tottime": 0.0006375,
-      "cumtime": 0.0017296000000000002,
-      "share": 0.0038321026779520777,
-      "self_share": 0.0014124453383409167,
+      "ncalls": 2160,
+      "tottime": 0.0142,
+      "cumtime": 0.0484513,
+      "share": 0.01873330673243252,
+      "self_share": 0.005490316164902526,
       "portability": 1.0,
-      "score": 0.0038321026779520777,
+      "score": 0.01873330673243252,
       "blockers": [],
       "warnings": [
         "calls _parse_duration, _pick_thumb, they get ported together with it"
@@ -102,7 +163,7 @@
         }
       ],
       "returns": "dict[str, Any] | None",
-      "source": "def normalize_track(item: dict[str, Any], fallback_thumb: str = \"\", fallback_album: str = \"\") -> dict[str, Any] | None:\n    vid = item.get(\"videoId\")\n    if not vid:\n        return None\n    artists_list = item.get(\"artists\") or []\n    artists = [a.get(\"name\", \"\") for a in artists_list if isinstance(a, dict) and a.get(\"name\")]\n    if not artists and isinstance(item.get(\"author\"), str):\n        artists = [item[\"author\"]]\n    album_obj = item.get(\"album\")\n    album_name = fallback_album\n    if isinstance(album_obj, dict) and album_obj.get(\"name\"):\n        album_name = album_obj[\"name\"]\n    elif isinstance(album_obj, str) and album_obj:\n        album_name = album_obj\n\n    dur = item.get(\"duration_seconds\")\n    if dur is None:\n        dur = _parse_duration(item.get(\"duration\") or item.get(\"length\") or 0)\n    thumb = _pick_thumb(item.get(\"thumbnails\") or item.get(\"thumbnail\")) or fallback_thumb\n    if not thumb and vid:\n        thumb = f\"https://i.ytimg.com/vi/{vid}/hqdefault.jpg\"\n    return {\n        \"id\": vid,\n        \"title\": item.get(\"title\", \"Unknown Track\"),\n        \"artist\": \", \".join(artists) if artists else \"Unknown Artist\",\n        \"album\": album_name,\n        \"duration\": int(dur or 0),\n        \"thumbnail\": thumb,\n        \"source\": \"ytm\",\n    }",
+      "source": "def normalize_track(item: dict[str, Any], fallback_thumb: str = \"\", fallback_album: str = \"\") -> dict[str, Any] | None:\n    vid = item.get(\"videoId\")\n    if not vid:\n        return None\n    artists_list = item.get(\"artists\") or []\n    artists = [a.get(\"name\", \"\") for a in artists_list if isinstance(a, dict) and a.get(\"name\")]\n    if not artists and isinstance(item.get(\"author\"), str):\n        artists = [item[\"author\"]]\n    album_obj = item.get(\"album\")\n    album_name = fallback_album\n    if isinstance(album_obj, dict) and album_obj.get(\"name\"):\n        album_name = album_obj[\"name\"]\n    elif isinstance(album_obj, str) and album_obj:\n        album_name = album_obj\n\n    dur = item.get(\"duration_seconds\")\n    if dur is None:\n        dur = _parse_duration(item.get(\"duration\") or item.get(\"length\") or 0)\n    thumb = _pick_thumb(item.get(\"thumbnails\") or item.get(\"thumbnail\")) or fallback_thumb\n    if not thumb and vid:\n        thumb = f\"https://i.ytimg.com/vi/{vid}/hqdefault.jpg\"\n    out = {\n        \"id\": vid,\n        \"title\": item.get(\"title\", \"Unknown Track\"),\n        \"artist\": \", \".join(artists) if artists else \"Unknown Artist\",\n        \"album\": album_name,\n        \"duration\": int(dur or 0),\n        \"thumbnail\": thumb,\n        \"source\": \"ytm\",\n    }\n    if item.get(\"setVideoId\"):\n        out[\"setVideoId\"] = str(item[\"setVideoId\"])\n    return out",
       "calls": [
         "_parse_duration",
         "_pick_thumb"
@@ -112,26 +173,128 @@
       "records": {}
     },
     {
-      "id": "bench_workload.py:load_real_tracks",
-      "file": "bench_workload.py",
-      "line": 66,
-      "end_line": 95,
-      "name": "load_real_tracks",
-      "qualname": "load_real_tracks",
-      "module": "__main__",
+      "id": "backend.mood_flow._clean_track",
+      "file": "backend/mood_flow.py",
+      "line": 173,
+      "end_line": 191,
+      "name": "_clean_track",
+      "qualname": "_clean_track",
+      "module": "backend.mood_flow",
       "kind": "function",
-      "ncalls": 1,
-      "tottime": 4.800000000000001e-6,
-      "cumtime": 0.0000843,
-      "share": 0.0001867751247406106,
-      "self_share": 0.000010634882547508078,
+      "ncalls": 8112,
+      "tottime": 0.0274736,
+      "cumtime": 0.042927700000000006,
+      "share": 0.016597651072682126,
+      "self_share": 0.010622447196342678,
       "portability": 1.0,
-      "score": 0.0001867751247406106,
+      "score": 0.016597651072682126,
       "blockers": [],
       "warnings": [],
-      "params": [],
-      "returns": "list[dict]",
-      "source": "def load_real_tracks() -> list[dict]:\n    cache_path = ROOT / \"data\" / \"home_cache.json\"\n    tracks: list[dict] = []\n    if cache_path.exists():\n        obj = json.loads(cache_path.read_text(encoding=\"utf-8\"))\n        for sec in obj.get(\"sections\", []):\n            for item in sec.get(\"items\", []):\n                if item.get(\"kind\") == \"track\" or item.get(\"id\"):\n                    tracks.append(\n                        {\n                            \"videoId\": item.get(\"id\", \"dQw4w9WgXcQ\"),\n                            \"title\": f\"{item.get('title', 'Track')} (Official MV) | 4K Lyrics\",\n                            \"artists\": [{\"name\": item.get(\"artist\", \"Artist\")}],\n                            \"album\": {\"name\": item.get(\"album\", \"Album\")},\n                            \"duration\": \"03:45\",\n                            \"thumbnails\": [{\"url\": item.get(\"thumbnail\", \"\"), \"width\": 544}],\n                        }\n                    )\n    if not tracks:\n        tracks = [\n            {\n                \"videoId\": \"abc123def45\",\n                \"title\": \"Sơn Tùng M-TP | Chúng Ta Của Hiện Tại (Official Music Video) [HD]\",\n                \"artists\": [{\"name\": \"Sơn Tùng M-TP\"}],\n                \"album\": {\"name\": \"Single\"},\n                \"duration\": \"05:01\",\n                \"thumbnails\": [{\"url\": \"https://i.ytimg.com/vi/abc123def45/hqdefault.jpg\", \"width\": 480}],\n            }\n        ]\n    return tracks",
+      "params": [
+        {
+          "name": "track",
+          "annotation": "dict[str, Any] | None",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": "dict[str, Any] | None",
+      "source": "def _clean_track(track: dict[str, Any] | None) -> dict[str, Any] | None:\n    if not isinstance(track, dict):\n        return None\n    tid = str(track.get(\"id\") or \"\").strip()\n    title = str(track.get(\"title\") or \"\").strip()\n    if not tid or not title:\n        return None\n    out = {\n        \"id\": tid,\n        \"title\": title,\n        \"artist\": str(track.get(\"artist\") or \"Unknown Artist\"),\n        \"album\": str(track.get(\"album\") or \"\"),\n        \"duration\": int(track.get(\"duration\") or 0),\n        \"thumbnail\": str(track.get(\"thumbnail\") or \"\"),\n        \"source\": str(track.get(\"source\") or \"ytm\"),\n    }\n    if track.get(\"path\"):\n        out[\"path\"] = str(track[\"path\"])\n    return out",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.ytm_service._same_song_title",
+      "file": "backend/ytm_service.py",
+      "line": 139,
+      "end_line": 156,
+      "name": "_same_song_title",
+      "qualname": "_same_song_title",
+      "module": "backend.ytm_service",
+      "kind": "function",
+      "ncalls": 600,
+      "tottime": 0.0016317,
+      "cumtime": 0.0407632,
+      "share": 0.015760764499517934,
+      "self_share": 0.0006308837243853135,
+      "portability": 1.0,
+      "score": 0.015760764499517934,
+      "blockers": [],
+      "warnings": [
+        "calls _fold_ascii, _title_tokens, they get ported together with it"
+      ],
+      "params": [
+        {
+          "name": "toks_a",
+          "annotation": "set[str]",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "joined_a",
+          "annotation": "str",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "title_b",
+          "annotation": "str",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "artist_toks",
+          "annotation": "set[str] | None",
+          "default": "None",
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": "bool",
+      "source": "def _same_song_title(toks_a: set[str], joined_a: str, title_b: str, artist_toks: set[str] | None = None) -> bool:\n    toks_b = _title_tokens(title_b)\n    if artist_toks:\n        # Remove artist tokens if YouTube title prefixed \"<Artist> - <Song>\"\n        cleaned_b = toks_b - artist_toks\n        if cleaned_b:\n            toks_b = cleaned_b\n        cleaned_a = toks_a - artist_toks\n        if cleaned_a:\n            toks_a = cleaned_a\n    if not toks_a or not toks_b:\n        return False\n    joined_b = re.sub(r\"[^a-z0-9\\u3040-\\u9fff\\uac00-\\ud7af]\", \"\", _fold_ascii(title_b))\n    if joined_a and len(joined_a) >= 4 and (joined_a in joined_b or joined_b in joined_a):\n        return True\n    inter = toks_a & toks_b\n    overlap = len(inter) / min(len(toks_a), len(toks_b))\n    return overlap >= 0.72",
+      "calls": [
+        "_fold_ascii",
+        "_title_tokens"
+      ],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.sora_jam.sanitize_jam_track",
+      "file": "backend/sora_jam.py",
+      "line": 200,
+      "end_line": 221,
+      "name": "sanitize_jam_track",
+      "qualname": "sanitize_jam_track",
+      "module": "backend.sora_jam",
+      "kind": "function",
+      "ncalls": 3690,
+      "tottime": 0.015672500000000002,
+      "cumtime": 0.0248184,
+      "share": 0.009595835401902597,
+      "self_share": 0.006059646485523581,
+      "portability": 1.0,
+      "score": 0.009595835401902597,
+      "blockers": [],
+      "warnings": [],
+      "params": [
+        {
+          "name": "track",
+          "annotation": "dict[str, Any] | None",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": "dict[str, Any] | None",
+      "source": "def sanitize_jam_track(track: dict[str, Any] | None) -> dict[str, Any] | None:\n    if not isinstance(track, dict):\n        return None\n    tid = str(track.get(\"id\") or \"\").strip()\n    title = str(track.get(\"title\") or \"\").strip()\n    if not tid or not title or tid.startswith(\"local::\"):\n        return None\n    thumb = str(track.get(\"thumbnail\") or \"\").strip()\n    if thumb and not (thumb.startswith(\"https://\") or thumb.startswith(\"http://\")):\n        thumb = \"\"\n    try:\n        dur = max(0, min(86400, int(track.get(\"duration\") or 0)))\n    except (TypeError, ValueError):\n        dur = 0\n    return {\n        \"id\": tid[:120],\n        \"title\": title[:300],\n        \"artist\": str(track.get(\"artist\") or \"Unknown Artist\").strip()[:300],\n        \"album\": str(track.get(\"album\") or \"\").strip()[:300],\n        \"thumbnail\": thumb[:1200],\n        \"duration\": dur,\n    }",
       "calls": [],
       "covered_by": null,
       "owner": null,
@@ -146,13 +309,13 @@
       "qualname": "upgrade_thumb_url",
       "module": "backend.spotube_sync",
       "kind": "function",
-      "ncalls": 180,
-      "tottime": 0.0000394,
-      "cumtime": 0.0000394,
-      "share": 0.00008729466091079547,
-      "self_share": 0.00008729466091079547,
+      "ncalls": 2160,
+      "tottime": 0.0033134,
+      "cumtime": 0.0107353,
+      "share": 0.004150717684864654,
+      "self_share": 0.0012810995479428191,
       "portability": 1.0,
-      "score": 0.00008729466091079547,
+      "score": 0.004150717684864654,
       "blockers": [],
       "warnings": [],
       "params": [
@@ -179,32 +342,466 @@
       "records": {}
     },
     {
+      "id": "backend.sora_jam.validate_role_color",
+      "file": "backend/sora_jam.py",
+      "line": 119,
+      "end_line": 123,
+      "name": "validate_role_color",
+      "qualname": "validate_role_color",
+      "module": "backend.sora_jam",
+      "kind": "function",
+      "ncalls": 3780,
+      "tottime": 0.003248,
+      "cumtime": 0.006913600000000001,
+      "share": 0.0026730880167373313,
+      "self_share": 0.0012558131622255918,
+      "portability": 1.0,
+      "score": 0.0026730880167373313,
+      "blockers": [],
+      "warnings": [],
+      "params": [
+        {
+          "name": "color",
+          "annotation": "str | None",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "fallback",
+          "annotation": "str",
+          "default": "'#94A3B8'",
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": "str",
+      "source": "def validate_role_color(color: str | None, fallback: str = \"#94A3B8\") -> str:\n    raw = str(color or \"\").strip()\n    if HEX_COLOR_RE.fullmatch(raw):\n        return raw.upper()\n    return fallback",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.sora_cloud.merge_history_docs",
+      "file": "backend/sora_cloud.py",
+      "line": 395,
+      "end_line": 436,
+      "name": "merge_history_docs",
+      "qualname": "merge_history_docs",
+      "module": "backend.sora_cloud",
+      "kind": "function",
+      "ncalls": 1,
+      "tottime": 0.0006798,
+      "cumtime": 0.0033782,
+      "share": 0.00130615394846998,
+      "self_share": 0.00026283922034512237,
+      "portability": 1.0,
+      "score": 0.00130615394846998,
+      "blockers": [],
+      "warnings": [
+        "calls _cap_history_doc_bytes, _dedup_tracks, _now, they get ported together with it"
+      ],
+      "params": [
+        {
+          "name": "local",
+          "annotation": "dict[str, Any]",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "remote",
+          "annotation": "dict[str, Any] | None",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "now_ts",
+          "annotation": "int | None",
+          "default": "None",
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": "dict[str, Any]",
+      "source": "def merge_history_docs(local: dict[str, Any], remote: dict[str, Any] | None, now_ts: int | None = None) -> dict[str, Any]:\n    \"\"\"Byte-compatible union merge matching `mobile/src/sync.rs::merge_history`.\"\"\"\n    ts = int(now_ts if now_ts is not None else max(int(local.get(\"updatedAt\") or 0), int((remote or {}).get(\"updatedAt\") or 0), _now()))\n    recent = _dedup_tracks(\n        list(local.get(\"recent\") or []) + list((remote or {}).get(\"recent\") or []),\n        MAX_CLOUD_RECENT,\n    )\n    session_map: dict[str, dict[str, Any]] = {}\n    for raw in list(local.get(\"sessions\") or []) + list((remote or {}).get(\"sessions\") or []):\n        if not isinstance(raw, dict):\n            continue\n        clean_tr = _sanitize_track(raw.get(\"track\") or {})\n        if clean_tr is None:\n            continue\n        t_stamp = int(raw.get(\"timestamp\") or 0)\n        ms = max(0, min(7_200_000, int(raw.get(\"milliseconds\") or 0)))\n        if t_stamp <= 0 or ms < 8000:\n            continue\n        sid = str(raw.get(\"id\") or f\"{clean_tr['id']}:{t_stamp}\").strip() or f\"{clean_tr['id']}:{t_stamp}\"\n        existing = session_map.get(sid)\n        if existing is None:\n            session_map[sid] = {\n                \"id\": sid,\n                \"track\": clean_tr,\n                \"timestamp\": t_stamp,\n                \"milliseconds\": ms,\n            }\n        else:\n            existing[\"milliseconds\"] = max(existing[\"milliseconds\"], ms)\n            existing[\"timestamp\"] = max(existing[\"timestamp\"], t_stamp)\n\n    sessions = sorted(session_map.values(), key=lambda s: int(s[\"timestamp\"]))\n    if len(sessions) > MAX_CLOUD_SESSIONS:\n        sessions = sessions[-MAX_CLOUD_SESSIONS:]\n    out = {\n        \"schemaVersion\": SCHEMA_VERSION,\n        \"updatedAt\": ts,\n        \"recent\": recent,\n        \"sessions\": sessions,\n    }\n    _cap_history_doc_bytes(out)\n    return out",
+      "calls": [
+        "_cap_history_doc_bytes",
+        "_dedup_tracks",
+        "_now",
+        "_sanitize_track"
+      ],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.mood_flow._hour_distance",
+      "file": "backend/mood_flow.py",
+      "line": 194,
+      "end_line": 196,
+      "name": "_hour_distance",
+      "qualname": "_hour_distance",
+      "module": "backend.mood_flow",
+      "kind": "function",
+      "ncalls": 2268,
+      "tottime": 0.0011111,
+      "cumtime": 0.0017584,
+      "share": 0.000679871263687648,
+      "self_share": 0.00042959790780445047,
+      "portability": 1.0,
+      "score": 0.000679871263687648,
+      "blockers": [],
+      "warnings": [],
+      "params": [
+        {
+          "name": "h1",
+          "annotation": "int",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "h2",
+          "annotation": "int",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": "int",
+      "source": "def _hour_distance(h1: int, h2: int) -> int:\n    diff = abs((h1 % 24) - (h2 % 24))\n    return min(diff, 24 - diff)",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "bench_workload.py:load_real_tracks",
+      "file": "bench_workload.py",
+      "line": 83,
+      "end_line": 121,
+      "name": "load_real_tracks",
+      "qualname": "load_real_tracks",
+      "module": "__main__",
+      "kind": "function",
+      "ncalls": 1,
+      "tottime": 0.0005395,
+      "cumtime": 0.0015571,
+      "share": 0.0006020402324204031,
+      "self_share": 0.0002085933500679516,
+      "portability": 1.0,
+      "score": 0.0006020402324204031,
+      "blockers": [],
+      "warnings": [],
+      "params": [],
+      "returns": "list[dict]",
+      "source": "def load_real_tracks() -> list[dict]:\n    cache_path = ROOT / \"data\" / \"home_cache.json\"\n    tracks: list[dict] = []\n    if cache_path.exists():\n        obj = json.loads(cache_path.read_text(encoding=\"utf-8\"))\n        for sec in obj.get(\"sections\", []):\n            for item in sec.get(\"items\", []):\n                if item.get(\"kind\") == \"track\" or item.get(\"id\"):\n                    tracks.append(\n                        {\n                            \"videoId\": item.get(\"id\", \"dQw4w9WgXcQ\"),\n                            \"title\": f\"{item.get('title', 'Track')} (Official MV) | 4K Lyrics\",\n                            \"artists\": [{\"name\": item.get(\"artist\", \"Artist\")}],\n                            \"album\": {\"name\": item.get(\"album\", \"Album\")},\n                            \"duration\": \"03:45\",\n                            \"thumbnails\": [{\"url\": item.get(\"thumbnail\", \"\"), \"width\": 544}],\n                        }\n                    )\n    if not tracks:\n        titles = [\n            (\"abc123def45\", \"Chúng Ta Của Hiện Tại (Official Music Video) [HD]\", \"Sơn Tùng M-TP\"),\n            (\"xyz987uvw65\", \"Vietsub | Lạc Trôi – Sơn Tùng M-TP | Lyrics\", \"Nhạc Mới Mỗi Ngày\"),\n            (\"mno456pqr12\", \"Đừng Làm Trái Tim Anh Đau - Lyrics Video\", \"Sơn Tùng M-TP\"),\n            (\"jkl321stu89\", \"Lối Nhỏ (feat. Phương Anh Đào)\", \"Đen\"),\n            (\"ghi654vwx21\", \"Nơi Này Có Anh [Slowed + Reverb]\", \"Sơn Tùng M-TP\"),\n            (\"def789yza34\", \"Mưa Tháng Sáu (Live Acoustic)\", \"Văn Mai Hương\"),\n        ]\n        for vid, ttl, art in titles * 7:\n            tracks.append(\n                {\n                    \"videoId\": vid,\n                    \"title\": ttl,\n                    \"artists\": [{\"name\": art}],\n                    \"album\": {\"name\": \"Single\"},\n                    \"duration\": \"04:15\",\n                    \"thumbnails\": [{\"url\": f\"https://i.ytimg.com/vi/{vid}/hqdefault.jpg\", \"width\": 480}],\n                }\n            )\n    return tracks",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "bench_workload.py:_build_synthetic_events",
+      "file": "bench_workload.py",
+      "line": 124,
+      "end_line": 142,
+      "name": "_build_synthetic_events",
+      "qualname": "_build_synthetic_events",
+      "module": "__main__",
+      "kind": "function",
+      "ncalls": 1,
+      "tottime": 0.0008269000000000001,
+      "cumtime": 0.001248,
+      "share": 0.0004825291953379121,
+      "self_share": 0.0003197142561097112,
+      "portability": 1.0,
+      "score": 0.0004825291953379121,
+      "blockers": [],
+      "warnings": [],
+      "params": [
+        {
+          "name": "norm_tracks",
+          "annotation": "list[dict]",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "base_ts",
+          "annotation": "int",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": "list[dict]",
+      "source": "def _build_synthetic_events(norm_tracks: list[dict], base_ts: int) -> list[dict]:\n    events: list[dict] = []\n    for i in range(600):\n        t = norm_tracks[i % len(norm_tracks)]\n        events.append(\n            {\n                \"id\": t[\"id\"],\n                \"title\": t[\"title\"],\n                \"artist\": t[\"artist\"],\n                \"album\": t.get(\"album\", \"\"),\n                \"thumbnail\": t.get(\"thumbnail\", \"\"),\n                \"duration\": t.get(\"duration\", 210),\n                \"source\": \"ytm\",\n                \"ts\": base_ts - (i * 1800),\n                \"sec\": 180.0 if i % 5 != 0 else 15.0,\n                \"listenedSec\": 180 if i % 5 != 0 else 15,\n            }\n        )\n    return events",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.sora_cloud._compact_json_bytes",
+      "file": "backend/sora_cloud.py",
+      "line": 221,
+      "end_line": 222,
+      "name": "_compact_json_bytes",
+      "qualname": "_compact_json_bytes",
+      "module": "backend.sora_cloud",
+      "kind": "function",
+      "ncalls": 2,
+      "tottime": 8.8e-6,
+      "cumtime": 0.0007112,
+      "share": 0.0002749797786252589,
+      "self_share": 3.402449454305791e-6,
+      "portability": 1.0,
+      "score": 0.0002749797786252589,
+      "blockers": [],
+      "warnings": [],
+      "params": [
+        {
+          "name": "doc",
+          "annotation": "dict[str, Any]",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": "bytes",
+      "source": "def _compact_json_bytes(doc: dict[str, Any]) -> bytes:\n    return json.dumps(doc, ensure_ascii=False, separators=(\",\", \":\")).encode(\"utf-8\")",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.sora_cloud.merge_library_docs",
+      "file": "backend/sora_cloud.py",
+      "line": 293,
+      "end_line": 392,
+      "name": "merge_library_docs",
+      "qualname": "merge_library_docs",
+      "module": "backend.sora_cloud",
+      "kind": "function",
+      "ncalls": 1,
+      "tottime": 0.00004,
+      "cumtime": 0.0006037000000000001,
+      "share": 0.00023341576540504615,
+      "self_share": 0.000015465679337753594,
+      "portability": 1.0,
+      "score": 0.00023341576540504615,
+      "blockers": [],
+      "warnings": [
+        "calls _cap_library_doc_bytes, _clean_playlist_title, _dedup_collections, they get ported together with it"
+      ],
+      "params": [
+        {
+          "name": "local",
+          "annotation": "dict[str, Any]",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "remote",
+          "annotation": "dict[str, Any] | None",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "now_ts",
+          "annotation": "int | None",
+          "default": "None",
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": "dict[str, Any]",
+      "source": "def merge_library_docs(local: dict[str, Any], remote: dict[str, Any] | None, now_ts: int | None = None) -> dict[str, Any]:\n    \"\"\"Byte-compatible union merge matching `mobile/src/sync.rs::merge_library`.\"\"\"\n    ts = int(now_ts if now_ts is not None else max(int(local.get(\"updatedAt\") or 0), int((remote or {}).get(\"updatedAt\") or 0), _now()))\n    if not remote:\n        doc = {\n            \"schemaVersion\": SCHEMA_VERSION,\n            \"updatedAt\": ts,\n            \"liked\": _dedup_tracks(list(local.get(\"liked\") or []), MAX_CLOUD_LIKED),\n            \"playlists\": [],\n            \"savedAlbums\": _dedup_collections(list(local.get(\"savedAlbums\") or []), MAX_CLOUD_COLLECTIONS),\n            \"savedArtists\": _dedup_collections(list(local.get(\"savedArtists\") or []), MAX_CLOUD_COLLECTIONS),\n            \"homePicks\": _dedup_tracks(list(local.get(\"homePicks\") or []), MAX_CLOUD_HOME_PICKS),\n            \"homeFeatured\": _dedup_collections(list(local.get(\"homeFeatured\") or []), MAX_CLOUD_HOME_FEATURED),\n            \"homeUpdatedAt\": int(local.get(\"homeUpdatedAt\") or 0),\n        }\n        for i, pl in enumerate(local.get(\"playlists\") or []):\n            if len(doc[\"playlists\"]) >= MAX_CLOUD_PLAYLISTS:\n                break\n            title = _clean_playlist_title(str(pl.get(\"title\") or \"\"))\n            if not title:\n                continue\n            pid = str(pl.get(\"id\") or \"\").strip() or _fallback_playlist_id(title, i)\n            doc[\"playlists\"].append({\n                \"id\": pid,\n                \"title\": title,\n                \"tracks\": _dedup_tracks(list(pl.get(\"tracks\") or []), MAX_CLOUD_PLAYLIST_TRACKS),\n            })\n        _cap_library_doc_bytes(doc)\n        return doc\n\n    liked = _dedup_tracks(list(local.get(\"liked\") or []) + list(remote.get(\"liked\") or []), MAX_CLOUD_LIKED)\n    albums = _dedup_collections(list(local.get(\"savedAlbums\") or []) + list(remote.get(\"savedAlbums\") or []), MAX_CLOUD_COLLECTIONS)\n    artists = _dedup_collections(list(local.get(\"savedArtists\") or []) + list(remote.get(\"savedArtists\") or []), MAX_CLOUD_COLLECTIONS)\n\n    merged_pls: list[dict[str, Any]] = []\n    by_id: dict[str, int] = {}\n    by_title: dict[str, int] = {}\n\n    def ingest_pl(pl: dict[str, Any], salt: int) -> None:\n        if not isinstance(pl, dict):\n            return\n        title = _clean_playlist_title(str(pl.get(\"title\") or \"\"))\n        if not title:\n            return\n        pid = str(pl.get(\"id\") or \"\").strip() or _fallback_playlist_id(title, salt)\n        tkey = _norm_title(title)\n        idx = by_id.get(pid)\n        if idx is None:\n            idx = by_title.get(tkey)\n        raw_tracks = list(pl.get(\"tracks\") or [])\n        if idx is not None:\n            cur = merged_pls[idx]\n            cur[\"tracks\"] = _dedup_tracks(cur[\"tracks\"] + raw_tracks, MAX_CLOUD_PLAYLIST_TRACKS)\n            # Prefer canonical stable prefixes if merging duplicate titles\n            if cur[\"id\"].startswith(\"mobpl_\") and not pid.startswith(\"mobpl_\"):\n                cur[\"id\"] = pid\n                by_id[pid] = idx\n        else:\n            if len(merged_pls) >= MAX_CLOUD_PLAYLISTS:\n                return\n            pos = len(merged_pls)\n            merged_pls.append({\n                \"id\": pid,\n                \"title\": title,\n                \"tracks\": _dedup_tracks(raw_tracks, MAX_CLOUD_PLAYLIST_TRACKS),\n            })\n            by_id[pid] = pos\n            by_title[tkey] = pos\n\n    for i, pl in enumerate(local.get(\"playlists\") or []):\n        ingest_pl(pl, i)\n    for i, pl in enumerate(remote.get(\"playlists\") or []):\n        ingest_pl(pl, i + 10_000)\n\n    local_home_ts = int(local.get(\"homeUpdatedAt\") or 0)\n    remote_home_ts = int(remote.get(\"homeUpdatedAt\") or 0)\n    local_picks = list(local.get(\"homePicks\") or [])\n    remote_picks = list(remote.get(\"homePicks\") or [])\n    local_feat = list(local.get(\"homeFeatured\") or [])\n    remote_feat = list(remote.get(\"homeFeatured\") or [])\n    if remote_home_ts >= local_home_ts:\n        home_picks = _dedup_tracks(remote_picks if remote_picks else local_picks, MAX_CLOUD_HOME_PICKS)\n        home_feat = _dedup_collections(remote_feat if remote_feat else local_feat, MAX_CLOUD_HOME_FEATURED)\n    else:\n        home_picks = _dedup_tracks(local_picks if local_picks else remote_picks, MAX_CLOUD_HOME_PICKS)\n        home_feat = _dedup_collections(local_feat if local_feat else remote_feat, MAX_CLOUD_HOME_FEATURED)\n\n    out = {\n        \"schemaVersion\": SCHEMA_VERSION,\n        \"updatedAt\": ts,\n        \"liked\": liked,\n        \"playlists\": merged_pls,\n        \"savedAlbums\": albums,\n        \"savedArtists\": artists,\n        \"homePicks\": home_picks,\n        \"homeFeatured\": home_feat,\n        \"homeUpdatedAt\": max(local_home_ts, remote_home_ts),\n    }\n    _cap_library_doc_bytes(out)\n    return out",
+      "calls": [
+        "_cap_library_doc_bytes",
+        "_clean_playlist_title",
+        "_dedup_collections",
+        "_dedup_tracks",
+        "_fallback_playlist_id",
+        "_norm_title",
+        "_now"
+      ],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.sora_jam.sanitize_permissions",
+      "file": "backend/sora_jam.py",
+      "line": 138,
+      "end_line": 145,
+      "name": "sanitize_permissions",
+      "qualname": "sanitize_permissions",
+      "module": "backend.sora_jam",
+      "kind": "function",
+      "ncalls": 180,
+      "tottime": 0.0002926,
+      "cumtime": 0.0004383,
+      "share": 0.000169465181343435,
+      "self_share": 0.00011313144435566756,
+      "portability": 1.0,
+      "score": 0.000169465181343435,
+      "blockers": [],
+      "warnings": [],
+      "params": [
+        {
+          "name": "raw",
+          "annotation": "dict[str, Any] | None",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "default_add_queue",
+          "annotation": "bool",
+          "default": "True",
+          "kwonly": true,
+          "splat": false
+        }
+      ],
+      "returns": "dict[str, bool]",
+      "source": "def sanitize_permissions(raw: dict[str, Any] | None, *, default_add_queue: bool = True) -> dict[str, bool]:\n    src = raw if isinstance(raw, dict) else {}\n    return {\n        \"canControlPlayback\": bool(src.get(\"canControlPlayback\", False)),\n        \"canAddQueue\": bool(src.get(\"canAddQueue\", default_add_queue)),\n        \"canEditQueue\": bool(src.get(\"canEditQueue\", False)),\n        \"canManageMembers\": bool(src.get(\"canManageMembers\", False)),\n    }",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.sora_jam._fs_str",
+      "file": "backend/sora_jam.py",
+      "line": 646,
+      "end_line": 650,
+      "name": "_fs_str",
+      "qualname": "_fs_str",
+      "module": "backend.sora_jam",
+      "kind": "function",
+      "ncalls": 120,
+      "tottime": 0.0000939,
+      "cumtime": 0.00013020000000000002,
+      "share": 0.00005034078624438796,
+      "self_share": 0.000036305682245376566,
+      "portability": 1.0,
+      "score": 0.00005034078624438796,
+      "blockers": [],
+      "warnings": [],
+      "params": [
+        {
+          "name": "fields",
+          "annotation": "dict[str, Any]",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "key",
+          "annotation": "str",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "default",
+          "annotation": "str",
+          "default": "''",
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": "str",
+      "source": "def _fs_str(fields: dict[str, Any], key: str, default: str = \"\") -> str:\n    val = fields.get(key)\n    if isinstance(val, dict) and \"stringValue\" in val:\n        return str(val[\"stringValue\"])\n    return default",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.sora_jam._fs_int",
+      "file": "backend/sora_jam.py",
+      "line": 636,
+      "end_line": 643,
+      "name": "_fs_int",
+      "qualname": "_fs_int",
+      "module": "backend.sora_jam",
+      "kind": "function",
+      "ncalls": 90,
+      "tottime": 0.00006900000000000001,
+      "cumtime": 0.0000936,
+      "share": 0.000036189689650343406,
+      "self_share": 0.000026678296857624953,
+      "portability": 1.0,
+      "score": 0.000036189689650343406,
+      "blockers": [],
+      "warnings": [],
+      "params": [
+        {
+          "name": "fields",
+          "annotation": "dict[str, Any]",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "key",
+          "annotation": "str",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "default",
+          "annotation": "int",
+          "default": "0",
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": "int",
+      "source": "def _fs_int(fields: dict[str, Any], key: str, default: int = 0) -> int:\n    val = fields.get(key)\n    if isinstance(val, dict) and \"integerValue\" in val:\n        try:\n            return int(val[\"integerValue\"])\n        except (TypeError, ValueError):\n            return default\n    return default",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
       "id": "bench_workload.py:main",
       "file": "bench_workload.py",
-      "line": 98,
-      "end_line": 114,
+      "line": 145,
+      "end_line": 247,
       "name": "main",
       "qualname": "main",
       "module": "__main__",
       "kind": "function",
       "ncalls": 1,
-      "tottime": 0.0006592000000000001,
-      "cumtime": 0.0256713,
-      "share": 0.05687734590455086,
-      "self_share": 0.001460523869857776,
+      "tottime": 0.0213244,
+      "cumtime": 1.7654228,
+      "share": 0.6825865730089774,
+      "self_share": 0.008244908311749819,
       "portability": 0.0,
       "score": 0.0,
       "blockers": [
-        "does I/O: print",
-        "not deterministic: time.perf_counter"
+        "does I/O: os.environ.get, pathlib.Path, print",
+        "not deterministic: time.perf_counter, time.time"
       ],
       "warnings": [
-        "calls load_real_tracks, they get ported together with it"
+        "calls _build_synthetic_events, load_real_tracks, they get ported together with it"
       ],
       "params": [],
       "returns": "None",
-      "source": "def main() -> None:\n    tracks = load_real_tracks()\n    t0 = time.perf_counter()\n    acc = 0.0\n    for _ in range(180):\n        for tr in tracks[:40]:\n            norm = normalize_track(tr)\n            if not norm:\n                continue\n            cleaned = clean_track_title(norm[\"title\"])\n            _ = build_query_variants(norm[\"title\"], norm[\"artist\"])\n            for cand in SAMPLE_CANDIDATES:\n                acc += score_candidate(cand, norm[\"title\"], cleaned, norm[\"artist\"], 300)\n            lines = parse_lrc(SAMPLE_LRC)\n            acc += len(lines)\n    dt = time.perf_counter() - t0\n    print(f\"bench_workload finished in {dt:.3f}s (acc={acc:.1f}, tracks={len(tracks)})\")",
+      "source": "def main() -> None:\n    tracks = load_real_tracks()\n    t0 = time.perf_counter()\n    acc = 0.0\n    norm_pool: list[dict] = []\n\n    # 1. Track normalization, lyrics query variants, candidate scoring, LRC & JSON3 parsing\n    for r in range(60):\n        for tr in tracks[:36]:\n            norm = normalize_track(tr)\n            if not norm:\n                continue\n            if r == 0:\n                norm_pool.append(norm)\n            cleaned = clean_track_title(norm[\"title\"])\n            _ = build_query_variants(norm[\"title\"], norm[\"artist\"])\n            for cand in SAMPLE_CANDIDATES:\n                acc += score_candidate(cand, norm[\"title\"], cleaned, norm[\"artist\"], 300)\n            lines = parse_lrc(SAMPLE_LRC)\n            j3 = parse_json3_events(SAMPLE_JSON3_EVENTS)\n            acc += len(lines) + len(j3)\n\n    # 2. YTM title deduplication\n    for tr in norm_pool[:30]:\n        toks = _title_tokens(tr[\"title\"])\n        joined = \"\".join(sorted(toks)) if not toks else _fold_ascii(tr[\"title\"])\n        joined_clean = \"\".join(ch for ch in joined if ch.isalnum())\n        for other in norm_pool[:20]:\n            if _same_song_title(set(toks), joined_clean, other[\"title\"], set()):\n                acc += 1\n\n    # 3. Mood Flow scoring & discovery plan\n    base_ts = (int(time.time()) // 86400) * 86400 + 36000\n    events = _build_synthetic_events(norm_pool, base_ts)\n    taste = TasteProfile(selected_genres=[\"vpop\", \"indie\", \"ballad\"], explore_ratio=35)\n    for mood_id in (\"night_drive\", \"deep_focus\", \"rainy_chill\", \"daily_mix\"):\n        for _ in range(3):\n            plan = build_mood_plan(\n                mood_id=mood_id,\n                taste=taste,\n                events=events,\n                liked_tracks=norm_pool[:20],\n                recent_tracks=norm_pool[10:30],\n                catalog_tracks=norm_pool,\n                now_ts=base_ts,\n                current_hour=21,\n                target_size=22,\n            )\n            acc += len(plan[\"familiarRanked\"])\n\n    # 4. Stats summary & Cloud merge (isolated temp dir)\n    with tempfile.TemporaryDirectory() as td:\n        stats = StatsService(Path(td))\n        stats._events = list(events)\n        for period in (\"week\", \"month\", \"all\"):\n            summary = stats.get_summary(period)\n            acc += summary[\"totalPlays\"] + len(summary[\"dailyActivity\"])\n        exported = stats.export_sessions(limit=400)\n        acc += stats.merge_cloud_sessions(exported[:120])\n\n    lib_doc = {\n        \"liked\": norm_pool[:25],\n        \"recent\": norm_pool[5:30],\n        \"playlists\": [{\"id\": \"localpl_1\", \"name\": \"Mix\", \"tracks\": norm_pool[:15]}],\n        \"savedAlbums\": [{\"id\": \"alb_1\", \"title\": \"Album 1\"}],\n        \"savedArtists\": [{\"id\": \"art_1\", \"name\": \"Sơn Tùng M-TP\"}],\n    }\n    merged_lib = merge_library_docs(lib_doc, lib_doc)\n    merged_hist = merge_history_docs({\"sessions\": exported[:120]}, {\"sessions\": exported[60:180]})\n    acc += len(merged_lib[\"liked\"]) + len(merged_hist[\"sessions\"])\n\n    # 5. Sora Jam state normalization & Firestore encode/decode roundtrip (40-track queue)\n    jam_state = default_jam_state(1_765_000_000_000)\n    jam_state[\"queue\"] = [\n        {\n            \"queueId\": f\"q_{i:03d}\",\n            \"track\": t,\n            \"addedByUid\": f\"u_{i % 4}\",\n            \"addedByName\": \"User\",\n            \"addedByRoleName\": \"Thành viên\",\n            \"addedByRoleColor\": \"#94A3B8\",\n            \"addedAtMs\": 1_765_000_000_000 + i,\n        }\n        for i, t in enumerate((norm_pool * 2)[:40])\n    ]\n    for _ in range(30):\n        normalized = _ensure_state_shape(jam_state)\n        fields = encode_room_fields(\n            room_code=\"ABC234\",\n            name=\"Benchmark Room\",\n            host_uid=\"u_0\",\n            revision=12,\n            created_at_ms=1_765_000_000_000,\n            updated_at_ms=1_765_000_005_000,\n            state=normalized,\n        )\n        decoded = decode_room_doc({\"fields\": fields, \"updateTime\": \"t1\"})\n        acc += len(decoded[\"state\"][\"queue\"])\n\n    dt = time.perf_counter() - t0\n    print(f\"bench_workload ok (acc={acc:.1f}, tracks={len(tracks)})\")\n    if os.environ.get(\"SORA_BENCH_TIMING\") == \"1\":\n        print(f\"elapsed_ms={dt * 1000:.2f}\")",
       "calls": [
+        "_build_synthetic_events",
         "load_real_tracks"
       ],
       "covered_by": null,
@@ -212,26 +809,150 @@
       "records": {}
     },
     {
-      "id": "backend.lyrics_service.clean_track_title",
-      "file": "backend/lyrics_service.py",
-      "line": 82,
-      "end_line": 108,
-      "name": "clean_track_title",
-      "qualname": "clean_track_title",
-      "module": "backend.lyrics_service",
+      "id": "backend.mood_flow.build_mood_plan",
+      "file": "backend/mood_flow.py",
+      "line": 199,
+      "end_line": 356,
+      "name": "build_mood_plan",
+      "qualname": "build_mood_plan",
+      "module": "backend.mood_flow",
       "kind": "function",
-      "ncalls": 360,
-      "tottime": 0.0008339,
-      "cumtime": 0.0062709,
-      "share": 0.013893809368160084,
-      "self_share": 0.0018475892825764557,
+      "ncalls": 12,
+      "tottime": 0.0413893,
+      "cumtime": 0.2170563,
+      "share": 0.08392307835098115,
+      "self_share": 0.016002841045352118,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "not deterministic: datetime.fromtimestamp, time.time"
+      ],
+      "warnings": [
+        "calls _clean_track, _fold, _hour_distance, they get ported together with it"
+      ],
+      "params": [
+        {
+          "name": "mood_id",
+          "annotation": "str",
+          "default": null,
+          "kwonly": true,
+          "splat": false
+        },
+        {
+          "name": "taste",
+          "annotation": "TasteProfile",
+          "default": null,
+          "kwonly": true,
+          "splat": false
+        },
+        {
+          "name": "events",
+          "annotation": "list[dict[str, Any]] | None",
+          "default": "None",
+          "kwonly": true,
+          "splat": false
+        },
+        {
+          "name": "liked_tracks",
+          "annotation": "list[dict[str, Any]] | None",
+          "default": "None",
+          "kwonly": true,
+          "splat": false
+        },
+        {
+          "name": "recent_tracks",
+          "annotation": "list[dict[str, Any]] | None",
+          "default": "None",
+          "kwonly": true,
+          "splat": false
+        },
+        {
+          "name": "catalog_tracks",
+          "annotation": "list[dict[str, Any]] | None",
+          "default": "None",
+          "kwonly": true,
+          "splat": false
+        },
+        {
+          "name": "top_artists",
+          "annotation": "list[str] | None",
+          "default": "None",
+          "kwonly": true,
+          "splat": false
+        },
+        {
+          "name": "now_ts",
+          "annotation": "int | None",
+          "default": "None",
+          "kwonly": true,
+          "splat": false
+        },
+        {
+          "name": "current_hour",
+          "annotation": "int | None",
+          "default": "None",
+          "kwonly": true,
+          "splat": false
+        },
+        {
+          "name": "target_size",
+          "annotation": "int",
+          "default": "22",
+          "kwonly": true,
+          "splat": false
+        }
+      ],
+      "returns": "dict[str, Any]",
+      "source": "def build_mood_plan(\n    *,\n    mood_id: str,\n    taste: TasteProfile,\n    events: list[dict[str, Any]] | None = None,\n    liked_tracks: list[dict[str, Any]] | None = None,\n    recent_tracks: list[dict[str, Any]] | None = None,\n    catalog_tracks: list[dict[str, Any]] | None = None,\n    top_artists: list[str] | None = None,\n    now_ts: int | None = None,\n    current_hour: int | None = None,\n    target_size: int = 22,\n) -> dict[str, Any]:\n    \"\"\"Score familiar catalog and derive seeds + discovery queries deterministically.\"\"\"\n    mood = get_mood_preset(mood_id)\n    now = int(now_ts if now_ts is not None else time.time())\n    hour = int(current_hour if current_hour is not None else datetime.fromtimestamp(now).hour) % 24\n    clamped_size = max(20, min(25, int(target_size or 22)))\n\n    # Assemble candidate catalog & aggregate event statistics\n    catalog: dict[str, dict[str, Any]] = {}\n    liked_ids: set[str] = set()\n    recent_order: dict[str, int] = {}\n\n    for t in liked_tracks or []:\n        c = _clean_track(t)\n        if c:\n            catalog.setdefault(c[\"id\"], c)\n            liked_ids.add(c[\"id\"])\n    for idx, t in enumerate(recent_tracks or []):\n        c = _clean_track(t)\n        if c:\n            catalog.setdefault(c[\"id\"], c)\n            recent_order.setdefault(c[\"id\"], idx)\n    for t in catalog_tracks or []:\n        c = _clean_track(t)\n        if c:\n            catalog.setdefault(c[\"id\"], c)\n\n    stats_by_id: dict[str, dict[str, Any]] = {}\n    artist_plays: dict[str, int] = {}\n    for ev in events or []:\n        if not isinstance(ev, dict):\n            continue\n        c = _clean_track(ev.get(\"track\") if isinstance(ev.get(\"track\"), dict) else ev)\n        if not c:\n            continue\n        catalog.setdefault(c[\"id\"], c)\n        tid = c[\"id\"]\n        ts = int(ev.get(\"ts\") or ev.get(\"timestamp\") or 0)\n        sec = float(ev.get(\"sec\") if ev.get(\"sec\") is not None else (float(ev.get(\"milliseconds\") or 0) / 1000.0))\n        completed = bool(ev.get(\"completed\")) or (c[\"duration\"] > 0 and sec >= c[\"duration\"] * 0.85)\n        st = stats_by_id.setdefault(\n            tid,\n            {\"plays\": 0, \"completed\": 0, \"early_skips\": 0, \"last_ts\": 0, \"hours\": []},\n        )\n        st[\"plays\"] += 1\n        if completed:\n            st[\"completed\"] += 1\n        elif 0.0 < sec < EARLY_SKIP_SEC:\n            st[\"early_skips\"] += 1\n        if ts > st[\"last_ts\"]:\n            st[\"last_ts\"] = ts\n        if ts > 0:\n            st[\"hours\"].append(datetime.fromtimestamp(ts).hour)\n        art_k = primary_artist(c[\"artist\"])\n        if art_k != \"unknown\" and sec >= EARLY_SKIP_SEC:\n            artist_plays[art_k] = artist_plays.get(art_k, 0) + 1\n\n    # Top artist affinity set\n    fav_artists: set[str] = {primary_artist(a) for a in (top_artists or []) if primary_artist(a) != \"unknown\"}\n    for ak, cnt in sorted(artist_plays.items(), key=lambda kv: kv[1], reverse=True)[:10]:\n        fav_artists.add(ak)\n\n    mood_kw = [_fold(k) for k in mood.get(\"keywords\") or []]\n    genre_kw: list[str] = []\n    for gid in taste.selected_genres:\n        g = _GENRE_MAP.get(gid)\n        if g:\n            genre_kw.extend(_fold(k) for k in g.get(\"keywords\") or [])\n\n    scored: list[tuple[float, int, str, dict[str, Any]]] = []\n    for tid, tr in catalog.items():\n        score = 0.0\n        st = stats_by_id.get(tid)\n        last_ts = int(st[\"last_ts\"]) if st else 0\n        if st:\n            score += min(st[\"plays\"], 12) * 1.4\n            score += min(st[\"completed\"], 8) * 1.0\n            # Early-skip penalty (< 25s and not completed)\n            if st[\"early_skips\"] > 0:\n                score -= min(st[\"early_skips\"] * 4.5, 16.0)\n            # Time-of-day match (played within +/- 2 hours of current hour)\n            if any(_hour_distance(h, hour) <= 2 for h in st[\"hours\"]):\n                score += 2.2\n        if tid in liked_ids:\n            score += 3.0\n        if tid in recent_order:\n            score += max(0.2, 1.8 - recent_order[tid] * 0.08)\n\n        art_k = primary_artist(tr[\"artist\"])\n        if art_k in fav_artists:\n            score += 1.4\n\n        hay = _fold(f\"{tr['title']} {tr['artist']} {tr['album']}\")\n        kw_hits = sum(1 for kw in mood_kw if kw and kw in hay)\n        score += min(kw_hits * 2.5, 7.5)\n        if hour in (mood.get(\"preferredHours\") or []) and kw_hits > 0:\n            score += 1.2\n\n        if genre_kw:\n            g_hits = sum(1 for kw in genre_kw if kw and kw in hay)\n            score += min(g_hits * 1.8, 5.4)\n\n        # 2-hour repeat cooldown penalty so songs played just now rotate out\n        in_cooldown = last_ts > 0 and (now - last_ts) < REPEAT_COOLDOWN_SEC\n        if in_cooldown:\n            score -= 10.0\n\n        scored.append((score, 1 if in_cooldown else 0, tid, tr))\n\n    # Non-cooldown & higher score come first; tie-break deterministically by tid\n    scored.sort(key=lambda item: (-item[0], item[1], item[2]))\n    familiar_ranked = [item[3] for item in scored]\n    # Pick top non-local YTM seeds for Radio\n    seeds = [t for t in familiar_ranked if not str(t[\"id\"]).startswith(\"local::\") and t.get(\"source\") != \"local\"][:3]\n\n    # Build discovery queries when explore_ratio > 20 OR catalog is empty\n    discovery_queries: list[str] = []\n    if taste.explore_ratio > 20 or len(familiar_ranked) < 6:\n        for gid in taste.selected_genres[:2]:\n            g = _GENRE_MAP.get(gid)\n            if g:\n                if mood[\"id\"] == \"daily_mix\":\n                    discovery_queries.append(g[\"query\"])\n                else:\n                    discovery_queries.append(f\"{g['query']} {mood['discoveryQueries'][0].split()[0]}\")\n        for dq in mood.get(\"discoveryQueries\") or []:\n            if dq not in discovery_queries:\n                discovery_queries.append(dq)\n        discovery_queries = discovery_queries[:3]\n\n    return {\n        \"mood\": mood[\"id\"],\n        \"label\": mood[\"label\"],\n        \"subtitle\": mood[\"subtitle\"],\n        \"autoSleepMinutes\": mood[\"autoSleepMinutes\"],\n        \"exploreRatio\": taste.explore_ratio,\n        \"selectedGenres\": list(taste.selected_genres),\n        \"targetSize\": clamped_size,\n        \"seeds\": seeds,\n        \"discoveryQueries\": discovery_queries,\n        \"familiarRanked\": familiar_ranked,\n        \"scoredDebug\": [\n            {\"id\": tid, \"score\": round(sc, 2), \"cooldown\": bool(cd)}\n            for sc, cd, tid, _ in scored[:30]\n        ],\n    }",
+      "calls": [
+        "_clean_track",
+        "_fold",
+        "_hour_distance",
+        "get_mood_preset",
+        "primary_artist"
+      ],
+      "covered_by": null,
+      "owner": null,
+      "records": {
+        "TasteProfile": [
+          {
+            "name": "selected_genres",
+            "annotation": "list[str]",
+            "default": null,
+            "kwonly": false,
+            "splat": false
+          },
+          {
+            "name": "explore_ratio",
+            "annotation": "int",
+            "default": null,
+            "kwonly": false,
+            "splat": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "backend.mood_flow._fold",
+      "file": "backend/mood_flow.py",
+      "line": 106,
+      "end_line": 109,
+      "name": "_fold",
+      "qualname": "_fold",
+      "module": "backend.mood_flow",
+      "kind": "function",
+      "ncalls": 8520,
+      "tottime": 0.0131613,
+      "cumtime": 0.078959,
+      "share": 0.03052886437074215,
+      "self_share": 0.00508871113669941,
       "portability": 1.0,
       "score": 0.0,
       "blockers": [],
       "warnings": [],
       "params": [
         {
-          "name": "title",
+          "name": "text",
           "annotation": "str",
           "default": null,
           "kwonly": false,
@@ -239,26 +960,104 @@
         }
       ],
       "returns": "str",
-      "source": "def clean_track_title(title: str) -> str:\n    \"\"\"Strip YouTube noise: full-width/ASCII pipes, track numbers, brackets, speed-up clauses, MV/Lyrics/HD.\"\"\"\n    s = (title or \"\").strip()\n    # Cut after ASCII '|' or full-width Japanese '｜'\n    if \"|\" in s or \"｜\" in s:\n        left = re.split(r\"[|｜]\", s, maxsplit=1)[0].strip()\n        if len(left) >= 2:\n            s = left\n    # Strip leading album track numbers like \"04 Chiec Khan Gio Am\" or \"01. Title\"\n    s = re.sub(r\"^\\d{1,2}\\s*[\\.\\-\\s]\\s*(?=[A-Za-zÀ-ỹ\\u3040-\\u9fff])\", \"\", s)\n    # Remove (...), [...], 【...】\n    s = re.sub(r\"\\s*[\\(\\[\\【][^)\\]\\】]*[\\)\\]\\】]\", \" \", s)\n    # Remove trailing clauses after - or / that contain speed up / cover / remix / official / mv\n    s = re.sub(\n        r\"\\s*[/\\-–—]\\s*(?:speed\\s*up|sped\\s*up|slowed|reverb|remix|cover|live|acoustic|official|m/?v|lyrics?|audio|ver\\.?|version|hd|4k|prod\\.?|ft\\.?|feat\\.?).*$\",\n        \"\",\n        s,\n        flags=re.I,\n    )\n    if \" / \" in s:\n        first = s.split(\" / \", 1)[0].strip()\n        if len(first) >= 2:\n            s = first\n    # Strip standalone YouTube noise words (e.g. \"Em Đừng Đi Sơn Tùng MTP MV Lyrics HD\")\n    s = _JUNK_WORDS.sub(\" \", s)\n    s = re.sub(r\"\\s+\", \" \", s).strip(\" -–—/|｜\")\n    return s",
+      "source": "def _fold(text: str) -> str:\n    raw = (text or \"\").lower().replace(\"đ\", \"d\")\n    norm = unicodedata.normalize(\"NFKD\", raw)\n    return \"\".join(ch for ch in norm if not unicodedata.combining(ch))",
       "calls": [],
-      "covered_by": "backend.lyrics_service.build_query_variants",
+      "covered_by": "backend.mood_flow.primary_artist",
       "owner": null,
       "records": {}
     },
     {
-      "id": "backend.lyrics_service._fold",
+      "id": "backend.sora_jam._ensure_state_shape",
+      "file": "backend/sora_jam.py",
+      "line": 224,
+      "end_line": 371,
+      "name": "_ensure_state_shape",
+      "qualname": "_ensure_state_shape",
+      "module": "backend.sora_jam",
+      "kind": "function",
+      "ncalls": 90,
+      "tottime": 0.0153453,
+      "cumtime": 0.054760100000000006,
+      "share": 0.021172553677583018,
+      "self_share": 0.0059331372285407556,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "not deterministic: uuid.uuid4"
+      ],
+      "warnings": [
+        "calls _sanitize_jam_avatar, default_roles, sanitize_jam_track, they get ported together with it"
+      ],
+      "params": [
+        {
+          "name": "raw",
+          "annotation": "Any",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": "dict[str, Any]",
+      "source": "def _ensure_state_shape(raw: Any) -> dict[str, Any]:\n    src = raw if isinstance(raw, dict) else {}\n    pb_raw = src.get(\"playback\") if isinstance(src.get(\"playback\"), dict) else {}\n    try:\n        rate = max(0.5, min(2.0, float(pb_raw.get(\"playbackRate\") or 1.0)))\n    except (TypeError, ValueError):\n        rate = 1.0\n    try:\n        offset_ms = max(-2000, min(2000, int(pb_raw.get(\"lyricOffsetMs\") or 0)))\n    except (TypeError, ValueError):\n        offset_ms = 0\n    playback = {\n        \"track\": sanitize_jam_track(pb_raw.get(\"track\")),\n        \"isPlaying\": bool(pb_raw.get(\"isPlaying\", False)),\n        \"anchorPositionMs\": max(0, int(pb_raw.get(\"anchorPositionMs\") or 0)),\n        \"anchorServerMs\": max(0, int(pb_raw.get(\"anchorServerMs\") or 0)),\n        \"playbackRate\": round(rate, 3),\n        \"lyricOffsetMs\": offset_ms,\n    }\n\n    roles_in = src.get(\"roles\") if isinstance(src.get(\"roles\"), list) else []\n    roles: list[dict[str, Any]] = []\n    seen_role_ids: set[str] = set()\n    for r in roles_in:\n        if not isinstance(r, dict):\n            continue\n        rid = str(r.get(\"id\") or \"\").strip()[:MAX_ROLE_ID_CHARS]\n        rname = str(r.get(\"name\") or \"\").strip()[:MAX_ROLE_NAME_CHARS]\n        if not rid or not rname or rid in seen_role_ids:\n            continue\n        seen_role_ids.add(rid)\n        roles.append(\n            {\n                \"id\": rid,\n                \"name\": rname,\n                \"color\": validate_role_color(r.get(\"color\")),\n                \"isSystem\": bool(r.get(\"isSystem\", rid in (\"host\", \"member\"))),\n                \"permissions\": sanitize_permissions(r.get(\"permissions\")),\n            }\n        )\n        if len(roles) >= MAX_ROLES:\n            break\n    # Always guarantee system roles exist with exact baseline privileges\n    for sys_role in default_roles():\n        if sys_role[\"id\"] not in seen_role_ids:\n            roles.insert(0 if sys_role[\"id\"] == \"host\" else len(roles), sys_role)\n    if len(roles) > MAX_ROLES:\n        # Preserve system roles when trimming\n        sys_only = [r for r in roles if r[\"id\"] in (\"host\", \"member\")]\n        custom_only = [r for r in roles if r[\"id\"] not in (\"host\", \"member\")]\n        roles = sys_only + custom_only[: MAX_ROLES - len(sys_only)]\n\n    queue_in = src.get(\"queue\") if isinstance(src.get(\"queue\"), list) else []\n    queue: list[dict[str, Any]] = []\n    for item in queue_in[:MAX_QUEUE_ITEMS]:\n        if not isinstance(item, dict):\n            continue\n        tr = sanitize_jam_track(item.get(\"track\"))\n        if tr is None:\n            continue\n        queue.append(\n            {\n                \"queueId\": str(item.get(\"queueId\") or uuid.uuid4().hex[:12])[:40],\n                \"track\": tr,\n                \"addedByUid\": str(item.get(\"addedByUid\") or \"\")[:128],\n                \"addedByName\": str(item.get(\"addedByName\") or \"User\")[:MAX_DISPLAY_NAME_CHARS],\n                \"addedByRoleName\": str(item.get(\"addedByRoleName\") or \"Thành viên\")[:MAX_ROLE_NAME_CHARS],\n                \"addedByRoleColor\": validate_role_color(item.get(\"addedByRoleColor\")),\n                \"addedAtMs\": max(0, int(item.get(\"addedAtMs\") or 0)),\n            }\n        )\n\n    rx_in = src.get(\"reactions\") if isinstance(src.get(\"reactions\"), list) else []\n    reactions: list[dict[str, Any]] = []\n    for r in rx_in[-MAX_REACTIONS:]:\n        if not isinstance(r, dict):\n            continue\n        emoji = str(r.get(\"emoji\") or \"\")\n        if emoji not in ALLOWED_REACTIONS:\n            continue\n        reactions.append(\n            {\n                \"id\": str(r.get(\"id\") or uuid.uuid4().hex[:10])[:40],\n                \"emoji\": emoji,\n                \"senderUid\": str(r.get(\"senderUid\") or \"\")[:128],\n                \"senderName\": str(r.get(\"senderName\") or \"User\")[:MAX_DISPLAY_NAME_CHARS],\n                \"roleColor\": validate_role_color(r.get(\"roleColor\")),\n                \"sentAtMs\": max(0, int(r.get(\"sentAtMs\") or 0)),\n            }\n        )\n\n    kicked_raw = src.get(\"kickedUids\") if isinstance(src.get(\"kickedUids\"), list) else []\n    kicked_uids = list(dict.fromkeys(str(u).strip()[:128] for u in kicked_raw if str(u).strip()))[-MAX_KICKED_UIDS:]\n\n    sessions_raw = src.get(\"memberSessions\") if isinstance(src.get(\"memberSessions\"), dict) else {}\n    member_sessions: dict[str, dict[str, Any]] = {}\n    for raw_uid, raw_entry in sessions_raw.items():\n        uid = str(raw_uid or \"\").strip()[:128]\n        if not uid or not isinstance(raw_entry, dict):\n            continue\n        sid = str(raw_entry.get(\"sessionId\") or \"\").strip()[:40]\n        if not sid or not _SESSION_ID_RE.fullmatch(sid):\n            continue\n        plat = \"mobile\" if str(raw_entry.get(\"platform\") or \"\").strip().lower() == \"mobile\" else \"pc\"\n        try:\n            joined_ms = max(0, int(raw_entry.get(\"joinedAtMs\") or 0))\n        except (TypeError, ValueError):\n            joined_ms = 0\n        member_sessions[uid] = {\n            \"sessionId\": sid,\n            \"platform\": plat,\n            \"joinedAtMs\": joined_ms,\n        }\n    if len(member_sessions) > MAX_MEMBER_SESSIONS:\n        ordered_sessions = sorted(\n            member_sessions.items(),\n            key=lambda kv: (int(kv[1].get(\"joinedAtMs\") or 0), kv[0]),\n        )\n        member_sessions = dict(ordered_sessions[-MAX_MEMBER_SESSIONS:])\n\n    avatars_raw = src.get(\"memberAvatars\") if isinstance(src.get(\"memberAvatars\"), dict) else {}\n    member_avatars: dict[str, str] = {}\n    for raw_uid, raw_av in avatars_raw.items():\n        uid = str(raw_uid or \"\").strip()[:128]\n        if not uid:\n            continue\n        clean_av = _sanitize_jam_avatar(raw_av)\n        if clean_av:\n            member_avatars[uid] = clean_av\n    if len(member_avatars) > MAX_MEMBER_AVATARS:\n        # Prioritize active memberSessions (newest first), then remaining entries\n        def _av_priority(item: tuple[str, str]) -> tuple[int, int]:\n            u = item[0]\n            sess = member_sessions.get(u)\n            return (1 if sess is not None else 0, int((sess or {}).get(\"joinedAtMs\") or 0))\n\n        ordered_av = sorted(member_avatars.items(), key=_av_priority, reverse=True)\n        member_avatars = dict(ordered_av[:MAX_MEMBER_AVATARS])\n\n    return {\n        \"playback\": playback,\n        \"queue\": queue,\n        \"roles\": roles,\n        \"reactions\": reactions,\n        \"kickedUids\": kicked_uids,\n        \"memberSessions\": member_sessions,\n        \"memberAvatars\": member_avatars,\n    }",
+      "calls": [
+        "_sanitize_jam_avatar",
+        "default_roles",
+        "sanitize_jam_track",
+        "sanitize_permissions",
+        "validate_role_color"
+      ],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.lyrics_service._clean_segment_noise",
       "file": "backend/lyrics_service.py",
-      "line": 43,
-      "end_line": 50,
-      "name": "_fold",
-      "qualname": "_fold",
+      "line": 85,
+      "end_line": 101,
+      "name": "_clean_segment_noise",
+      "qualname": "_clean_segment_noise",
       "module": "backend.lyrics_service",
       "kind": "function",
-      "ncalls": 360,
-      "tottime": 0.0004629,
-      "cumtime": 0.0034771000000000003,
-      "share": 0.007703864605404237,
-      "self_share": 0.0010256014856753102,
+      "ncalls": 2160,
+      "tottime": 0.0057878,
+      "cumtime": 0.0428534,
+      "share": 0.016568923573312248,
+      "self_share": 0.0022378064717762563,
+      "portability": 1.0,
+      "score": 0.0,
+      "blockers": [],
+      "warnings": [],
+      "params": [
+        {
+          "name": "seg",
+          "annotation": "str",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": "str",
+      "source": "def _clean_segment_noise(seg: str) -> str:\n    \"\"\"Strip brackets, trailing variant clauses, and YouTube noise words from a single segment.\"\"\"\n    t = (seg or \"\").strip()\n    t = re.sub(r\"^\\d{1,2}\\s*[\\.\\-\\s]\\s*(?=[A-Za-zÀ-ỹ\\u3040-\\u9fff])\", \"\", t)\n    t = re.sub(r\"\\s*[\\(\\[\\【][^)\\]\\】]*[\\)\\]\\】]\", \" \", t)\n    t = re.sub(\n        r\"\\s*[/\\-–—]\\s*(?:speed\\s*up|sped\\s*up|slowed|reverb|remix|cover|live|acoustic|official|m/?v|lyrics?|audio|ver\\.?|version|hd|4k|prod\\.?|ft\\.?|feat\\.?).*$\",\n        \"\",\n        t,\n        flags=re.I,\n    )\n    if \" / \" in t:\n        first = t.split(\" / \", 1)[0].strip()\n        if len(first) >= 2:\n            t = first\n    t = _JUNK_WORDS.sub(\" \", t)\n    return re.sub(r\"\\s+\", \" \", t).strip(\" -–—/|｜\")",
+      "calls": [],
+      "covered_by": "backend.lyrics_service.clean_track_title",
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.ytm_service._fold_ascii",
+      "file": "backend/ytm_service.py",
+      "line": 112,
+      "end_line": 115,
+      "name": "_fold_ascii",
+      "qualname": "_fold_ascii",
+      "module": "backend.ytm_service",
+      "kind": "function",
+      "ncalls": 1260,
+      "tottime": 0.0018615,
+      "cumtime": 0.0245249,
+      "share": 0.009482355979761829,
+      "self_share": 0.000719734052180708,
       "portability": 1.0,
       "score": 0.0,
       "blockers": [],
@@ -273,214 +1072,180 @@
         }
       ],
       "returns": "str",
-      "source": "def _fold(s: str) -> str:\n    \"\"\"Lowercase and strip Vietnamese/Latin diacritics while keeping CJK/Kana/Hangul intact.\"\"\"\n    s = (s or \"\").lower().replace(\"đ\", \"d\")\n    s = unicodedata.normalize(\"NFKD\", s)\n    s = \"\".join(ch for ch in s if not unicodedata.combining(ch))\n    # Normalize common Vietnamese/pop artist spelling variants\n    s = re.sub(r\"\\bm[\\-\\s]?tp\\b\", \"mtp\", s)\n    return s",
+      "source": "def _fold_ascii(s: str) -> str:\n    s = (s or \"\").lower().replace(\"đ\", \"d\")\n    s = unicodedata.normalize(\"NFKD\", s)\n    return \"\".join(ch for ch in s if not unicodedata.combining(ch))",
       "calls": [],
-      "covered_by": "backend.lyrics_service.build_query_variants",
+      "covered_by": "backend.ytm_service._same_song_title",
       "owner": null,
       "records": {}
     },
     {
-      "id": "backend.lyrics_service.build_query_variants.<locals>.add",
-      "file": "backend/lyrics_service.py",
-      "line": 135,
-      "end_line": 140,
-      "name": "add",
-      "qualname": "build_query_variants.<locals>.add",
-      "module": "backend.lyrics_service",
-      "kind": "nested",
-      "ncalls": 720,
-      "tottime": 0.0009549,
-      "cumtime": 0.0027069000000000004,
-      "share": 0.005997409076635337,
-      "self_share": 0.002115676946794888,
+      "id": "backend.sora_jam.decode_room_doc",
+      "file": "backend/sora_jam.py",
+      "line": 828,
+      "end_line": 844,
+      "name": "decode_room_doc",
+      "qualname": "decode_room_doc",
+      "module": "backend.sora_jam",
+      "kind": "function",
+      "ncalls": 30,
+      "tottime": 0.0002154,
+      "cumtime": 0.0243994,
+      "share": 0.009433832410839628,
+      "self_share": 0.0000832826832338031,
       "portability": 0.0,
       "score": 0.0,
       "blockers": [
-        "nested function"
+        "calls _ensure_state_shape, which is not deterministic: uuid.uuid4"
       ],
-      "warnings": [],
+      "warnings": [
+        "calls _ensure_state_shape, _fs_int, _fs_str, they get ported together with it"
+      ],
       "params": [
         {
-          "name": "t",
+          "name": "doc",
+          "annotation": "dict[str, Any]",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": "dict[str, Any]",
+      "source": "def decode_room_doc(doc: dict[str, Any]) -> dict[str, Any]:\n    fields = doc.get(\"fields\") if isinstance(doc.get(\"fields\"), dict) else {}\n    state_str = _fs_str(fields, \"stateJson\", \"{}\")\n    try:\n        raw_state = json.loads(state_str) if state_str else {}\n    except Exception:\n        raw_state = {}\n    return {\n        \"roomCode\": _fs_str(fields, \"roomCode\", \"\"),\n        \"name\": _fs_str(fields, \"name\", \"Phòng nghe Sora\"),\n        \"hostUid\": _fs_str(fields, \"hostUid\", \"\"),\n        \"revision\": max(1, _fs_int(fields, \"revision\", 1)),\n        \"createdAtMs\": max(0, _fs_int(fields, \"createdAtMs\", 0)),\n        \"updatedAtMs\": max(0, _fs_int(fields, \"updatedAtMs\", 0)),\n        \"state\": _ensure_state_shape(raw_state),\n        \"_updateTime\": str(doc.get(\"updateTime\") or \"\"),\n    }",
+      "calls": [
+        "_ensure_state_shape",
+        "_fs_int",
+        "_fs_str"
+      ],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.sora_jam.encode_room_fields",
+      "file": "backend/sora_jam.py",
+      "line": 783,
+      "end_line": 825,
+      "name": "encode_room_fields",
+      "qualname": "encode_room_fields",
+      "module": "backend.sora_jam",
+      "kind": "function",
+      "ncalls": 30,
+      "tottime": 0.0001924,
+      "cumtime": 0.022745300000000003,
+      "share": 0.008794287906025171,
+      "self_share": 0.00007438991761459478,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "calls _ensure_state_shape, which is not deterministic: uuid.uuid4"
+      ],
+      "warnings": [
+        "calls _ensure_state_shape, sanitize_room_name, they get ported together with it"
+      ],
+      "params": [
+        {
+          "name": "room_code",
           "annotation": "str",
+          "default": null,
+          "kwonly": true,
+          "splat": false
+        },
+        {
+          "name": "name",
+          "annotation": "str",
+          "default": null,
+          "kwonly": true,
+          "splat": false
+        },
+        {
+          "name": "host_uid",
+          "annotation": "str",
+          "default": null,
+          "kwonly": true,
+          "splat": false
+        },
+        {
+          "name": "revision",
+          "annotation": "int",
+          "default": null,
+          "kwonly": true,
+          "splat": false
+        },
+        {
+          "name": "created_at_ms",
+          "annotation": "int",
+          "default": null,
+          "kwonly": true,
+          "splat": false
+        },
+        {
+          "name": "updated_at_ms",
+          "annotation": "int",
+          "default": null,
+          "kwonly": true,
+          "splat": false
+        },
+        {
+          "name": "state",
+          "annotation": "dict[str, Any]",
+          "default": null,
+          "kwonly": true,
+          "splat": false
+        }
+      ],
+      "returns": "dict[str, Any]",
+      "source": "def encode_room_fields(\n    *,\n    room_code: str,\n    name: str,\n    host_uid: str,\n    revision: int,\n    created_at_ms: int,\n    updated_at_ms: int,\n    state: dict[str, Any],\n) -> dict[str, Any]:\n    clean_state = _ensure_state_shape(state)\n    state_json = json.dumps(clean_state, ensure_ascii=False, separators=(\",\", \":\"))\n    if len(state_json) > MAX_STATE_JSON_CHARS:\n        # Eviction priority: 1) trim reactions -> 2) prune memberAvatars (inactive then largest/oldest) -> 3) trim queue\n        clean_state[\"reactions\"] = clean_state[\"reactions\"][-6:]\n        state_json = json.dumps(clean_state, ensure_ascii=False, separators=(\",\", \":\"))\n        if len(state_json) > MAX_STATE_JSON_CHARS and clean_state.get(\"memberAvatars\"):\n            active_sessions = clean_state.get(\"memberSessions\") or {}\n            avatars = clean_state[\"memberAvatars\"]\n            for inactive_uid in [u for u in list(avatars.keys()) if u not in active_sessions]:\n                avatars.pop(inactive_uid, None)\n            state_json = json.dumps(clean_state, ensure_ascii=False, separators=(\",\", \":\"))\n            while len(state_json) > MAX_STATE_JSON_CHARS and avatars:\n                victim = max(\n                    avatars.keys(),\n                    key=lambda u: (len(avatars[u]), -int((active_sessions.get(u) or {}).get(\"joinedAtMs\") or 0)),\n                )\n                avatars.pop(victim, None)\n                state_json = json.dumps(clean_state, ensure_ascii=False, separators=(\",\", \":\"))\n        while len(state_json) > MAX_STATE_JSON_CHARS and clean_state[\"queue\"]:\n            clean_state[\"queue\"].pop()\n            state_json = json.dumps(clean_state, ensure_ascii=False, separators=(\",\", \":\"))\n        if len(state_json) > MAX_STATE_JSON_CHARS:\n            raise ValueError(\"Trạng thái phòng vượt quá giới hạn 220KB của Firestore.\")\n    return {\n        \"roomCode\": {\"stringValue\": str(room_code)},\n        \"name\": {\"stringValue\": sanitize_room_name(name)},\n        \"hostUid\": {\"stringValue\": str(host_uid)[:128]},\n        \"revision\": {\"integerValue\": str(max(1, int(revision)))},\n        \"createdAtMs\": {\"integerValue\": str(max(0, int(created_at_ms)))},\n        \"updatedAtMs\": {\"integerValue\": str(max(0, int(updated_at_ms)))},\n        \"stateJson\": {\"stringValue\": state_json},\n    }",
+      "calls": [
+        "_ensure_state_shape",
+        "sanitize_room_name"
+      ],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.stats_service.StatsService.get_summary",
+      "file": "backend/stats_service.py",
+      "line": 196,
+      "end_line": 309,
+      "name": "get_summary",
+      "qualname": "StatsService.get_summary",
+      "module": "backend.stats_service",
+      "kind": "method",
+      "ncalls": 3,
+      "tottime": 0.0086365,
+      "cumtime": 0.020142,
+      "share": 0.007787742830525822,
+      "self_share": 0.0033392334900127227,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "method (module-level functions, @staticmethods and @classmethods only for now)",
+        "not deterministic: datetime.fromtimestamp, datetime.now"
+      ],
+      "warnings": [
+        "missing type hints, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "self",
+          "annotation": null,
           "default": null,
           "kwonly": false,
           "splat": false
         },
         {
-          "name": "a",
+          "name": "period",
           "annotation": "str",
-          "default": null,
+          "default": "'week'",
           "kwonly": false,
           "splat": false
         }
       ],
-      "returns": "None",
-      "source": "    def add(t: str, a: str) -> None:\n        t2, a2 = re.sub(r\"\\s+\", \" \", t).strip(), a.strip()\n        key = (t2.lower(), a2.lower())\n        if t2 and key not in seen:\n            seen.add(key)\n            variants.append((t2, a2))",
+      "returns": "dict[str, Any]",
+      "source": "    def get_summary(self, period: str = \"week\") -> dict[str, Any]:\n        now_dt = datetime.now()\n        if period == \"week\":\n            days = 7\n            cutoff = int((now_dt - timedelta(days=7)).timestamp())\n        elif period == \"month\":\n            days = 30\n            cutoff = int((now_dt - timedelta(days=30)).timestamp())\n        else:\n            days = 30\n            cutoff = 0\n\n        with self._lock:\n            filtered = [e for e in self._events if int(e.get(\"ts\") or 0) >= cutoff]\n\n        total_sec = 0.0\n        track_agg: dict[str, dict[str, Any]] = {}\n        artist_agg: dict[str, dict[str, Any]] = {}\n        hour_sec: dict[int, float] = defaultdict(float)\n        day_sec: dict[str, float] = defaultdict(float)\n        active_days: set[str] = set()\n\n        for e in filtered:\n            sec = float(e.get(\"sec\") or 0.0)\n            ts = int(e.get(\"ts\") or 0)\n            total_sec += sec\n            dt = datetime.fromtimestamp(ts) if ts > 0 else now_dt\n            day_key = dt.strftime(\"%Y-%m-%d\")\n            day_sec[day_key] += sec\n            active_days.add(day_key)\n            hour_sec[dt.hour] += sec\n\n            tid = str(e.get(\"id\") or \"\")\n            if tid:\n                ta = track_agg.get(tid)\n                if ta is None:\n                    ta = {\n                        \"id\": tid,\n                        \"title\": e.get(\"title\") or \"Unknown\",\n                        \"artist\": e.get(\"artist\") or \"Unknown\",\n                        \"album\": e.get(\"album\") or \"\",\n                        \"thumbnail\": e.get(\"thumbnail\") or \"\",\n                        \"duration\": int(e.get(\"duration\") or 0),\n                        \"source\": e.get(\"source\") or \"ytm\",\n                        \"plays\": 0,\n                        \"seconds\": 0.0,\n                    }\n                    if e.get(\"path\"):\n                        ta[\"path\"] = e[\"path\"]\n                    track_agg[tid] = ta\n                ta[\"plays\"] += 1\n                ta[\"seconds\"] += sec\n                if not ta[\"thumbnail\"] and e.get(\"thumbnail\"):\n                    ta[\"thumbnail\"] = e[\"thumbnail\"]\n\n            raw_artist = str(e.get(\"artist\") or \"Unknown Artist\")\n            primary_art = raw_artist.split(\",\")[0].strip() or \"Unknown Artist\"\n            ak = primary_art.lower()\n            aa = artist_agg.get(ak)\n            if aa is None:\n                aa = {\n                    \"name\": primary_art,\n                    \"plays\": 0,\n                    \"seconds\": 0.0,\n                    \"thumbnail\": e.get(\"thumbnail\") or \"\",\n                }\n                artist_agg[ak] = aa\n            aa[\"plays\"] += 1\n            aa[\"seconds\"] += sec\n            if not aa[\"thumbnail\"] and e.get(\"thumbnail\"):\n                aa[\"thumbnail\"] = e[\"thumbnail\"]\n\n        top_tracks = sorted(track_agg.values(), key=lambda x: (x[\"plays\"], x[\"seconds\"]), reverse=True)[:10]\n        for t in top_tracks:\n            t[\"seconds\"] = round(t[\"seconds\"], 1)\n\n        top_artists = sorted(artist_agg.values(), key=lambda x: (x[\"seconds\"], x[\"plays\"]), reverse=True)[:8]\n        for a in top_artists:\n            a[\"seconds\"] = round(a[\"seconds\"], 1)\n\n        # Build daily bar chart series\n        daily: list[dict[str, Any]] = []\n        chart_days = 7 if period == \"week\" else 14\n        for offset in range(chart_days - 1, -1, -1):\n            d = now_dt - timedelta(days=offset)\n            k = d.strftime(\"%Y-%m-%d\")\n            lbl = d.strftime(\"%d/%m\")\n            daily.append({\"date\": k, \"label\": lbl, \"minutes\": round(day_sec.get(k, 0.0) / 60.0, 1)})\n\n        # Current listening streak (consecutive days ending today or yesterday)\n        streak = 0\n        probe = now_dt.date()\n        if probe.strftime(\"%Y-%m-%d\") not in active_days:\n            probe = probe - timedelta(days=1)\n        while probe.strftime(\"%Y-%m-%d\") in active_days:\n            streak += 1\n            probe = probe - timedelta(days=1)\n\n        peak_hour = max(hour_sec.items(), key=lambda kv: kv[1])[0] if hour_sec else None\n\n        return {\n            \"period\": period,\n            \"totalSeconds\": round(total_sec, 1),\n            \"totalMinutes\": round(total_sec / 60.0, 1),\n            \"totalHours\": round(total_sec / 3600.0, 2),\n            \"totalPlays\": len(filtered),\n            \"uniqueTracks\": len(track_agg),\n            \"uniqueArtists\": len(artist_agg),\n            \"streakDays\": streak,\n            \"peakHour\": peak_hour,\n            \"topTracks\": top_tracks,\n            \"topArtists\": top_artists,\n            \"dailyActivity\": daily,\n        }",
       "calls": [],
       "covered_by": null,
-      "owner": null,
-      "records": {}
-    },
-    {
-      "id": "backend.lyrics_service._fast_anything_load",
-      "file": "backend/lyrics_service.py",
-      "line": 1269,
-      "end_line": 1280,
-      "name": "_fast_anything_load",
-      "qualname": "_fast_anything_load",
-      "module": "backend.lyrics_service",
-      "kind": "function",
-      "ncalls": 1,
-      "tottime": 0.0000148,
-      "cumtime": 0.0026625000000000004,
-      "share": 0.005899036413070887,
-      "self_share": 0.00003279088785481657,
-      "portability": 0.0,
-      "score": 0.0,
-      "blockers": [
-        "does I/O: os.environ.get, os.path.abspath, sys.path.append"
-      ],
-      "warnings": [
-        "missing type hints, types are inferred from recorded calls"
-      ],
-      "params": [],
-      "returns": null,
-      "source": "def _fast_anything_load():\n    import os, sys\n    if os.environ.get(\"FAST_ANYTHING_DISABLE\"):\n        return None\n    lib = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), \"../.fast/lib\"))\n    if lib not in sys.path:\n        sys.path.append(lib)\n    try:\n        from fa_backend_lyrics_service_score_candidate import score_candidate\n    except ImportError:\n        return None\n    return score_candidate",
-      "calls": [],
-      "covered_by": null,
-      "owner": null,
-      "records": {}
-    },
-    {
-      "id": "backend.lyrics_service._fast_anything_load",
-      "file": "backend/lyrics_service.py",
-      "line": 1288,
-      "end_line": 1299,
-      "name": "_fast_anything_load",
-      "qualname": "_fast_anything_load",
-      "module": "backend.lyrics_service",
-      "kind": "function",
-      "ncalls": 1,
-      "tottime": 0.0000111,
-      "cumtime": 0.0014289,
-      "share": 0.003165871598361311,
-      "self_share": 0.00002459316589111243,
-      "portability": 0.0,
-      "score": 0.0,
-      "blockers": [
-        "does I/O: os.environ.get, os.path.abspath, sys.path.append"
-      ],
-      "warnings": [
-        "missing type hints, types are inferred from recorded calls"
-      ],
-      "params": [],
-      "returns": null,
-      "source": "def _fast_anything_load():\n    import os, sys\n    if os.environ.get(\"FAST_ANYTHING_DISABLE\"):\n        return None\n    lib = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), \"../.fast/lib\"))\n    if lib not in sys.path:\n        sys.path.append(lib)\n    try:\n        from fa_backend_lyrics_service_parse_lrc import parse_lrc\n    except ImportError:\n        return None\n    return parse_lrc",
-      "calls": [],
-      "covered_by": null,
-      "owner": null,
-      "records": {}
-    },
-    {
-      "id": "backend.lyrics_service.primary_artist",
-      "file": "backend/lyrics_service.py",
-      "line": 111,
-      "end_line": 115,
-      "name": "primary_artist",
-      "qualname": "primary_artist",
-      "module": "backend.lyrics_service",
-      "kind": "function",
-      "ncalls": 180,
-      "tottime": 0.0001662,
-      "cumtime": 0.0012804,
-      "share": 0.0028368549195477793,
-      "self_share": 0.0003682328082074672,
-      "portability": 1.0,
-      "score": 0.0,
-      "blockers": [],
-      "warnings": [],
-      "params": [
-        {
-          "name": "artist",
-          "annotation": "str",
-          "default": null,
-          "kwonly": false,
-          "splat": false
-        }
-      ],
-      "returns": "str",
-      "source": "def primary_artist(artist: str) -> str:\n    s = (artist or \"\").strip()\n    s = re.sub(r\"\\s*-\\s*Topic$\", \"\", s, flags=re.I)\n    s = re.split(r\"[,&×]|feat\\.?|ft\\.?\", s, maxsplit=1, flags=re.I)[0].strip()\n    return s",
-      "calls": [],
-      "covered_by": "backend.lyrics_service.build_query_variants",
-      "owner": null,
-      "records": {}
-    },
-    {
-      "id": "backend.lyrics_service.is_generic_uploader",
-      "file": "backend/lyrics_service.py",
-      "line": 118,
-      "end_line": 121,
-      "name": "is_generic_uploader",
-      "qualname": "is_generic_uploader",
-      "module": "backend.lyrics_service",
-      "kind": "function",
-      "ncalls": 180,
-      "tottime": 0.0001105,
-      "cumtime": 0.0003958,
-      "share": 0.0008769346900632703,
-      "self_share": 0.00024482385864575885,
-      "portability": 1.0,
-      "score": 0.0,
-      "blockers": [],
-      "warnings": [],
-      "params": [
-        {
-          "name": "artist",
-          "annotation": "str",
-          "default": null,
-          "kwonly": false,
-          "splat": false
-        }
-      ],
-      "returns": "bool",
-      "source": "def is_generic_uploader(artist: str) -> bool:\n    if not artist or not artist.strip():\n        return True\n    return bool(_GENERIC_UPLOADER.search(artist))",
-      "calls": [],
-      "covered_by": "backend.lyrics_service.build_query_variants",
-      "owner": null,
-      "records": {}
-    },
-    {
-      "id": "backend.ytm_service._parse_duration",
-      "file": "backend/ytm_service.py",
-      "line": 36,
-      "end_line": 50,
-      "name": "_parse_duration",
-      "qualname": "_parse_duration",
-      "module": "backend.ytm_service",
-      "kind": "function",
-      "ncalls": 180,
-      "tottime": 0.000255,
-      "cumtime": 0.0003863,
-      "share": 0.0008558864850213272,
-      "self_share": 0.0005649781353363666,
-      "portability": 1.0,
-      "score": 0.0,
-      "blockers": [],
-      "warnings": [],
-      "params": [
-        {
-          "name": "val",
-          "annotation": "Any",
-          "default": null,
-          "kwonly": false,
-          "splat": false
-        }
-      ],
-      "returns": "int",
-      "source": "def _parse_duration(val: Any) -> int:\n    if isinstance(val, (int, float)):\n        return int(val)\n    if not isinstance(val, str):\n        return 0\n    parts = val.strip().split(\":\")\n    try:\n        nums = [int(p) for p in parts]\n        if len(nums) == 2:\n            return nums[0] * 60 + nums[1]\n        if len(nums) == 3:\n            return nums[0] * 3600 + nums[1] * 60 + nums[2]\n    except ValueError:\n        pass\n    return 0",
-      "calls": [],
-      "covered_by": "backend.ytm_service.normalize_track",
       "owner": null,
       "records": {}
     },
@@ -493,11 +1258,11 @@
       "qualname": "_pick_thumb",
       "module": "backend.ytm_service",
       "kind": "function",
-      "ncalls": 180,
-      "tottime": 0.0001405,
-      "cumtime": 0.0003845,
-      "share": 0.0008518984040660117,
-      "self_share": 0.00031129187456768433,
+      "ncalls": 2160,
+      "tottime": 0.0033593000000000004,
+      "cumtime": 0.0194856,
+      "share": 0.007533951032593285,
+      "self_share": 0.0012988464149828914,
       "portability": 1.0,
       "score": 0.0,
       "blockers": [],
@@ -524,6 +1289,468 @@
       "covered_by": "backend.ytm_service.normalize_track",
       "owner": null,
       "records": {}
+    },
+    {
+      "id": "backend.ytm_service._title_tokens",
+      "file": "backend/ytm_service.py",
+      "line": 118,
+      "end_line": 129,
+      "name": "_title_tokens",
+      "qualname": "_title_tokens",
+      "module": "backend.ytm_service",
+      "kind": "function",
+      "ncalls": 630,
+      "tottime": 0.0024031,
+      "cumtime": 0.0186533,
+      "share": 0.007212148909772978,
+      "self_share": 0.0009291393504138916,
+      "portability": 1.0,
+      "score": 0.0,
+      "blockers": [],
+      "warnings": [
+        "calls _fold_ascii, they get ported together with it"
+      ],
+      "params": [
+        {
+          "name": "title",
+          "annotation": "str",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": "set[str]",
+      "source": "def _title_tokens(title: str) -> set[str]:\n    t = (title or \"\").strip()\n    if \"|\" in t or \"｜\" in t:\n        left = re.split(r\"[|｜]\", t, maxsplit=1)[0].strip()\n        if len(left) >= 2:\n            t = left\n    t = _BRACKETS_RE.sub(\" \", t)\n    t = _NOISE_TAIL_RE.sub(\"\", t)\n    t = _JUNK_WORDS_RE.sub(\" \", t)\n    folded = _fold_ascii(t)\n    toks = re.findall(r\"[a-z0-9]+|[\\u3040-\\u30ff\\u3400-\\u9fff\\uac00-\\ud7af]+\", folded)\n    return {w for w in toks if len(w) > 0}",
+      "calls": [
+        "_fold_ascii"
+      ],
+      "covered_by": "backend.ytm_service._same_song_title",
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.ytm_service._parse_duration",
+      "file": "backend/ytm_service.py",
+      "line": 36,
+      "end_line": 50,
+      "name": "_parse_duration",
+      "qualname": "_parse_duration",
+      "module": "backend.ytm_service",
+      "kind": "function",
+      "ncalls": 2160,
+      "tottime": 0.0054849,
+      "cumtime": 0.008447000000000001,
+      "share": 0.003265964834150116,
+      "self_share": 0.002120692614991117,
+      "portability": 1.0,
+      "score": 0.0,
+      "blockers": [],
+      "warnings": [],
+      "params": [
+        {
+          "name": "val",
+          "annotation": "Any",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": "int",
+      "source": "def _parse_duration(val: Any) -> int:\n    if isinstance(val, (int, float)):\n        return int(val)\n    if not isinstance(val, str):\n        return 0\n    parts = val.strip().split(\":\")\n    try:\n        nums = [int(p) for p in parts]\n        if len(nums) == 2:\n            return nums[0] * 60 + nums[1]\n        if len(nums) == 3:\n            return nums[0] * 3600 + nums[1] * 60 + nums[2]\n    except ValueError:\n        pass\n    return 0",
+      "calls": [],
+      "covered_by": "backend.ytm_service.normalize_track",
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.stats_service.StatsService.export_sessions",
+      "file": "backend/stats_service.py",
+      "line": 102,
+      "end_line": 131,
+      "name": "export_sessions",
+      "qualname": "StatsService.export_sessions",
+      "module": "backend.stats_service",
+      "kind": "method",
+      "ncalls": 1,
+      "tottime": 0.0022034000000000003,
+      "cumtime": 0.0032471,
+      "share": 0.0012554651844404925,
+      "self_share": 0.0008519269463201568,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "method (module-level functions, @staticmethods and @classmethods only for now)"
+      ],
+      "warnings": [
+        "missing type hints, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "self",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "limit",
+          "annotation": "int",
+          "default": "1200",
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": "list[dict[str, Any]]",
+      "source": "    def export_sessions(self, limit: int = 1200) -> list[dict[str, Any]]:\n        \"\"\"Export listening events in exact Sora Mobile CloudHistoryDoc Session format.\"\"\"\n        with self._lock:\n            events = self._events[-max(1, int(limit)):]\n        out: list[dict[str, Any]] = []\n        for e in events:\n            tid = str(e.get(\"id\") or \"\").strip()\n            title = str(e.get(\"title\") or \"\").strip()\n            ts = int(e.get(\"ts\") or 0)\n            sec = float(e.get(\"sec\") or 0.0)\n            if not tid or not title or ts <= 0 or sec < 8.0:\n                continue\n            sid = str(e.get(\"sessionId\") or f\"{tid}:{ts}\")\n            out.append(\n                {\n                    \"id\": sid,\n                    \"track\": {\n                        \"id\": tid,\n                        \"title\": title,\n                        \"artist\": str(e.get(\"artist\") or \"Unknown Artist\"),\n                        \"album\": str(e.get(\"album\") or \"\"),\n                        \"duration\": int(e.get(\"duration\") or 0),\n                        \"thumbnail\": str(e.get(\"thumbnail\") or \"\"),\n                        \"source\": str(e.get(\"source\") or \"ytm\"),\n                    },\n                    \"timestamp\": ts,\n                    \"milliseconds\": int(round(max(0.0, min(7200.0, sec)) * 1000)),\n                }\n            )\n        return out",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.lyrics_service._fast_anything_load",
+      "file": "backend/lyrics_service.py",
+      "line": 1347,
+      "end_line": 1358,
+      "name": "_fast_anything_load",
+      "qualname": "_fast_anything_load",
+      "module": "backend.lyrics_service",
+      "kind": "function",
+      "ncalls": 1,
+      "tottime": 0.0000156,
+      "cumtime": 0.0025581,
+      "share": 0.0009890688578476866,
+      "self_share": 6.031614941723901e-6,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "does I/O: os.path.abspath, sys.path.append"
+      ],
+      "warnings": [
+        "calls _fast_disabled, they get ported together with it",
+        "missing type hints, types are inferred from recorded calls"
+      ],
+      "params": [],
+      "returns": null,
+      "source": "def _fast_anything_load():\n    import os, sys\n    if _fast_disabled():\n        return None\n    lib = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), \"../.fast/lib\"))\n    if lib not in sys.path:\n        sys.path.append(lib)\n    try:\n        from fa_backend_lyrics_service_score_candidate import score_candidate\n    except ImportError:\n        return None\n    return score_candidate",
+      "calls": [
+        "_fast_disabled"
+      ],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.lyrics_service._fast_anything_load",
+      "file": "backend/lyrics_service.py",
+      "line": 1385,
+      "end_line": 1396,
+      "name": "_fast_anything_load",
+      "qualname": "_fast_anything_load",
+      "module": "backend.lyrics_service",
+      "kind": "function",
+      "ncalls": 1,
+      "tottime": 9.7e-6,
+      "cumtime": 0.002441,
+      "share": 0.0009437930815864133,
+      "self_share": 3.7504272394052463e-6,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "does I/O: os.path.abspath, sys.path.append"
+      ],
+      "warnings": [
+        "calls _fast_disabled, they get ported together with it",
+        "missing type hints, types are inferred from recorded calls"
+      ],
+      "params": [],
+      "returns": null,
+      "source": "def _fast_anything_load():\n    import os, sys\n    if _fast_disabled():\n        return None\n    lib = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), \"../.fast/lib\"))\n    if lib not in sys.path:\n        sys.path.append(lib)\n    try:\n        from fa_backend_lyrics_service_build_query_variants import build_query_variants\n    except ImportError:\n        return None\n    return build_query_variants",
+      "calls": [
+        "_fast_disabled"
+      ],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.stats_service.StatsService.merge_cloud_sessions",
+      "file": "backend/stats_service.py",
+      "line": 133,
+      "end_line": 194,
+      "name": "merge_cloud_sessions",
+      "qualname": "StatsService.merge_cloud_sessions",
+      "module": "backend.stats_service",
+      "kind": "method",
+      "ncalls": 1,
+      "tottime": 0.0014569,
+      "cumtime": 0.0020785,
+      "share": 0.0008036353625880212,
+      "self_share": 0.0005632987056793302,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "method (module-level functions, @staticmethods and @classmethods only for now)"
+      ],
+      "warnings": [
+        "missing type hints, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "self",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "sessions",
+          "annotation": "list[dict[str, Any]]",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": "int",
+      "source": "    def merge_cloud_sessions(self, sessions: list[dict[str, Any]]) -> int:\n        \"\"\"Merge remote Mobile/Cloud sessions into local listening log without duplicates.\"\"\"\n        if not sessions:\n            return 0\n        added_or_updated = 0\n        with self._lock:\n            index_by_key: dict[str, int] = {}\n            for idx, ev in enumerate(self._events):\n                tid = str(ev.get(\"id\") or \"\")\n                ts = int(ev.get(\"ts\") or 0)\n                sid = str(ev.get(\"sessionId\") or f\"{tid}:{ts}\")\n                index_by_key[sid] = idx\n                if tid and ts > 0:\n                    index_by_key[f\"{tid}:{ts}\"] = idx\n\n            for s in sessions:\n                if not isinstance(s, dict):\n                    continue\n                tr = s.get(\"track\") or {}\n                if not isinstance(tr, dict):\n                    continue\n                tid = str(tr.get(\"id\") or \"\").strip()\n                title = str(tr.get(\"title\") or \"\").strip()\n                ts = int(s.get(\"timestamp\") or 0)\n                ms = int(s.get(\"milliseconds\") or 0)\n                sec = round(max(0.0, min(7200.0, ms / 1000.0)), 1)\n                if not tid or not title or ts <= 0 or sec < 8.0:\n                    continue\n                sid = str(s.get(\"id\") or f\"{tid}:{ts}\").strip() or f\"{tid}:{ts}\"\n                existing_idx = index_by_key.get(sid)\n                if existing_idx is None:\n                    existing_idx = index_by_key.get(f\"{tid}:{ts}\")\n                if existing_idx is not None:\n                    cur = self._events[existing_idx]\n                    if sec > float(cur.get(\"sec\") or 0.0):\n                        cur[\"sec\"] = sec\n                        added_or_updated += 1\n                    continue\n                new_ev = {\n                    \"ts\": ts,\n                    \"id\": tid,\n                    \"sessionId\": sid,\n                    \"title\": title,\n                    \"artist\": str(tr.get(\"artist\") or \"Unknown Artist\"),\n                    \"album\": str(tr.get(\"album\") or \"\"),\n                    \"thumbnail\": str(tr.get(\"thumbnail\") or \"\"),\n                    \"duration\": int(tr.get(\"duration\") or 0),\n                    \"source\": str(tr.get(\"source\") or \"ytm\"),\n                    \"sec\": sec,\n                    \"completed\": bool(tr.get(\"duration\") and sec >= int(tr[\"duration\"]) * 0.85),\n                }\n                index_by_key[sid] = len(self._events)\n                index_by_key[f\"{tid}:{ts}\"] = len(self._events)\n                self._events.append(new_ev)\n                added_or_updated += 1\n\n            if added_or_updated:\n                self._events.sort(key=lambda e: int(e.get(\"ts\") or 0))\n                if len(self._events) > MAX_EVENTS:\n                    self._events = self._events[-MAX_EVENTS:]\n                self._save_unlocked()\n        return added_or_updated",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.sora_cloud._sanitize_track",
+      "file": "backend/sora_cloud.py",
+      "line": 137,
+      "end_line": 157,
+      "name": "_sanitize_track",
+      "qualname": "_sanitize_track",
+      "module": "backend.sora_cloud",
+      "kind": "function",
+      "ncalls": 290,
+      "tottime": 0.0012383,
+      "cumtime": 0.0019412,
+      "share": 0.0007505494182611819,
+      "self_share": 0.0004787787680985069,
+      "portability": 1.0,
+      "score": 0.0,
+      "blockers": [],
+      "warnings": [],
+      "params": [
+        {
+          "name": "track",
+          "annotation": "dict[str, Any]",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": "dict[str, Any] | None",
+      "source": "def _sanitize_track(track: dict[str, Any]) -> dict[str, Any] | None:\n    if not isinstance(track, dict):\n        return None\n    tid = str(track.get(\"id\") or \"\").strip()\n    title = str(track.get(\"title\") or \"\").strip()\n    if not tid or not title or tid.startswith(\"local::\"):\n        return None\n    if track.get(\"path\"):\n        return None\n    thumb = str(track.get(\"thumbnail\") or \"\").strip()\n    if thumb and not (thumb.startswith(\"https://\") or thumb.startswith(\"http://\")):\n        thumb = \"\"\n    return {\n        \"id\": tid,\n        \"title\": title[:300],\n        \"artist\": str(track.get(\"artist\") or \"Unknown Artist\")[:300],\n        \"album\": str(track.get(\"album\") or \"\")[:300],\n        \"duration\": max(0, min(86400, int(track.get(\"duration\") or 0))),\n        \"thumbnail\": thumb[:1200],\n        \"source\": str(track.get(\"source\") or \"ytm\")[:40],\n    }",
+      "calls": [],
+      "covered_by": "backend.sora_cloud.merge_history_docs",
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.lyrics_service._fast_anything_load",
+      "file": "backend/lyrics_service.py",
+      "line": 1366,
+      "end_line": 1377,
+      "name": "_fast_anything_load",
+      "qualname": "_fast_anything_load",
+      "module": "backend.lyrics_service",
+      "kind": "function",
+      "ncalls": 1,
+      "tottime": 0.0000158,
+      "cumtime": 0.0015343000000000002,
+      "share": 0.0005932247951978835,
+      "self_share": 6.10894333841267e-6,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "does I/O: os.path.abspath, sys.path.append"
+      ],
+      "warnings": [
+        "calls _fast_disabled, they get ported together with it",
+        "missing type hints, types are inferred from recorded calls"
+      ],
+      "params": [],
+      "returns": null,
+      "source": "def _fast_anything_load():\n    import os, sys\n    if _fast_disabled():\n        return None\n    lib = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), \"../.fast/lib\"))\n    if lib not in sys.path:\n        sys.path.append(lib)\n    try:\n        from fa_backend_lyrics_service_parse_lrc import parse_lrc\n    except ImportError:\n        return None\n    return parse_lrc",
+      "calls": [
+        "_fast_disabled"
+      ],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.sora_cloud._cap_history_doc_bytes",
+      "file": "backend/sora_cloud.py",
+      "line": 265,
+      "end_line": 279,
+      "name": "_cap_history_doc_bytes",
+      "qualname": "_cap_history_doc_bytes",
+      "module": "backend.sora_cloud",
+      "kind": "function",
+      "ncalls": 1,
+      "tottime": 1.9e-6,
+      "cumtime": 0.0006041,
+      "share": 0.00023357042219842368,
+      "self_share": 7.346197685432958e-7,
+      "portability": 1.0,
+      "score": 0.0,
+      "blockers": [],
+      "warnings": [
+        "calls _compact_json_bytes, they get ported together with it"
+      ],
+      "params": [
+        {
+          "name": "doc",
+          "annotation": "dict[str, Any]",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": "None",
+      "source": "def _cap_history_doc_bytes(doc: dict[str, Any]) -> None:\n    while len(_compact_json_bytes(doc)) > MAX_FIRESTORE_PAYLOAD_BYTES:\n        encoded_len = len(_compact_json_bytes(doc))\n        ratio = (MAX_FIRESTORE_PAYLOAD_BYTES / max(1, encoded_len)) * 0.85\n        sessions = doc.get(\"sessions\") or []\n        if len(sessions) > 50:\n            target_keep = max(1, int(len(sessions) * ratio))\n            drop = min(len(sessions), max(1, len(sessions) - target_keep))\n            doc[\"sessions\"] = sessions[drop:]\n        elif doc.get(\"recent\"):\n            doc[\"recent\"] = doc[\"recent\"][: len(doc[\"recent\"]) // 2]\n        elif sessions:\n            doc[\"sessions\"] = sessions[1:]\n        else:\n            break",
+      "calls": [
+        "_compact_json_bytes"
+      ],
+      "covered_by": "backend.sora_cloud.merge_history_docs",
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.sora_cloud._dedup_tracks",
+      "file": "backend/sora_cloud.py",
+      "line": 160,
+      "end_line": 171,
+      "name": "_dedup_tracks",
+      "qualname": "_dedup_tracks",
+      "module": "backend.sora_cloud",
+      "kind": "function",
+      "ncalls": 3,
+      "tottime": 0.0000435,
+      "cumtime": 0.0004098,
+      "share": 0.00015844588481528558,
+      "self_share": 0.000016818926279807035,
+      "portability": 1.0,
+      "score": 0.0,
+      "blockers": [],
+      "warnings": [
+        "calls _sanitize_track, they get ported together with it"
+      ],
+      "params": [
+        {
+          "name": "tracks",
+          "annotation": "list[dict[str, Any]]",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "limit",
+          "annotation": "int",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": "list[dict[str, Any]]",
+      "source": "def _dedup_tracks(tracks: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:\n    seen: set[str] = set()\n    out: list[dict[str, Any]] = []\n    for raw in tracks:\n        if len(out) >= limit:\n            break\n        clean = _sanitize_track(raw)\n        if clean is None or clean[\"id\"] in seen:\n            continue\n        seen.add(clean[\"id\"])\n        out.append(clean)\n    return out",
+      "calls": [
+        "_sanitize_track"
+      ],
+      "covered_by": "backend.sora_cloud.merge_history_docs",
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.stats_service.StatsService.__init__",
+      "file": "backend/stats_service.py",
+      "line": 16,
+      "end_line": 22,
+      "name": "__init__",
+      "qualname": "StatsService.__init__",
+      "module": "backend.stats_service",
+      "kind": "method",
+      "ncalls": 1,
+      "tottime": 0.000014,
+      "cumtime": 0.0003955,
+      "share": 0.0001529169044520387,
+      "self_share": 5.4129877682137574e-6,
+      "portability": 0.0,
+      "score": 0.0,
+      "blockers": [
+        "method (module-level functions, @staticmethods and @classmethods only for now)",
+        "does I/O: threading.RLock"
+      ],
+      "warnings": [
+        "missing type hints, types are inferred from recorded calls"
+      ],
+      "params": [
+        {
+          "name": "self",
+          "annotation": null,
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        },
+        {
+          "name": "data_dir",
+          "annotation": "Path",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": "None",
+      "source": "    def __init__(self, data_dir: Path) -> None:\n        self.data_dir = data_dir\n        self.data_dir.mkdir(parents=True, exist_ok=True)\n        self.path = self.data_dir / \"listening_stats.json\"\n        self._lock = threading.RLock()\n        self._events: list[dict[str, Any]] = []\n        self._load()",
+      "calls": [],
+      "covered_by": null,
+      "owner": null,
+      "records": {}
+    },
+    {
+      "id": "backend.sora_cloud._cap_library_doc_bytes",
+      "file": "backend/sora_cloud.py",
+      "line": 225,
+      "end_line": 262,
+      "name": "_cap_library_doc_bytes",
+      "qualname": "_cap_library_doc_bytes",
+      "module": "backend.sora_cloud",
+      "kind": "function",
+      "ncalls": 1,
+      "tottime": 2.9e-6,
+      "cumtime": 0.0001128,
+      "share": 0.00004361321573246514,
+      "self_share": 1.1212617519871356e-6,
+      "portability": 1.0,
+      "score": 0.0,
+      "blockers": [],
+      "warnings": [
+        "calls _compact_json_bytes, they get ported together with it"
+      ],
+      "params": [
+        {
+          "name": "doc",
+          "annotation": "dict[str, Any]",
+          "default": null,
+          "kwonly": false,
+          "splat": false
+        }
+      ],
+      "returns": "None",
+      "source": "def _cap_library_doc_bytes(doc: dict[str, Any]) -> None:\n    while len(_compact_json_bytes(doc)) > MAX_FIRESTORE_PAYLOAD_BYTES:\n        encoded_len = len(_compact_json_bytes(doc))\n        ratio = (MAX_FIRESTORE_PAYLOAD_BYTES / max(1, encoded_len)) * 0.85\n        playlists = doc.get(\"playlists\") or []\n        total_pl_tracks = sum(len(pl.get(\"tracks\") or []) for pl in playlists)\n        if total_pl_tracks > 0:\n            for pl in playlists:\n                tr = pl.get(\"tracks\") or []\n                if tr:\n                    keep = min(max(0, len(tr) - 1), int(len(tr) * ratio))\n                    pl[\"tracks\"] = tr[:keep]\n            continue\n        liked = doc.get(\"liked\") or []\n        if len(liked) > 100:\n            keep = min(len(liked) - 1, int(len(liked) * ratio))\n            doc[\"liked\"] = liked[:keep]\n            continue\n        if playlists:\n            keep = min(len(playlists) - 1, int(len(playlists) * ratio))\n            doc[\"playlists\"] = playlists[:keep]\n            continue\n        if doc.get(\"savedAlbums\"):\n            doc[\"savedAlbums\"] = doc[\"savedAlbums\"][: len(doc[\"savedAlbums\"]) // 2]\n            continue\n        if doc.get(\"savedArtists\"):\n            doc[\"savedArtists\"] = doc[\"savedArtists\"][: len(doc[\"savedArtists\"]) // 2]\n            continue\n        if doc.get(\"homePicks\"):\n            doc[\"homePicks\"] = doc[\"homePicks\"][: len(doc[\"homePicks\"]) // 2]\n            continue\n        if doc.get(\"homeFeatured\"):\n            doc[\"homeFeatured\"] = doc[\"homeFeatured\"][: len(doc[\"homeFeatured\"]) // 2]\n            continue\n        if liked:\n            doc[\"liked\"] = liked[: len(liked) // 2]\n        else:\n            break",
+      "calls": [
+        "_compact_json_bytes"
+      ],
+      "covered_by": "backend.sora_cloud.merge_library_docs",
+      "owner": null,
+      "records": {}
     }
   ],
   "ports": {
@@ -547,13 +1774,13 @@
         "failed": 0,
         "failures": [],
         "micro": {
-          "original_ns": 34282.222218785646,
-          "rust_ns": 10102.777822693395,
-          "speedup": 3.3933461489946946,
+          "original_ns": 42150.00000032079,
+          "rust_ns": 9974.999961236284,
+          "speedup": 4.225563926227503,
           "clock_ns": 0.0
         },
         "lang": "python",
-        "source_hash": "f2b36914cfaec53d",
+        "source_hash": "9def142847e932ba",
         "switched_off": false
       },
       "enabled": true,
@@ -566,6 +1793,81 @@
         "def clean_track_title(title: str) -> str:\n    \"\"\"Strip YouTube noise: full-width/ASCII pipes, track numbers, brackets, speed-up clauses, MV/Lyrics/HD.\"\"\"\n    s = (title or \"\").strip()\n    # Cut after ASCII '|' or full-width Japanese '｜'\n    if \"|\" in s or \"｜\" in s:\n        left = re.split(r\"[|｜]\", s, maxsplit=1)[0].strip()\n        if len(left) >= 2:\n            s = left\n    # Strip leading album track numbers like \"04 Chiec Khan Gio Am\" or \"01. Title\"\n    s = re.sub(r\"^\\d{1,2}\\s*[\\.\\-\\s]\\s*(?=[A-Za-zÀ-ỹ\\u3040-\\u9fff])\", \"\", s)\n    # Remove (...), [...], 【...】\n    s = re.sub(r\"\\s*[\\(\\[\\【][^)\\]\\】]*[\\)\\]\\】]\", \" \", s)\n    # Remove trailing clauses after - or / that contain speed up / cover / remix / official / mv\n    s = re.sub(\n        r\"\\s*[/\\-–—]\\s*(?:speed\\s*up|sped\\s*up|slowed|reverb|remix|cover|live|acoustic|official|m/?v|lyrics?|audio|ver\\.?|version|hd|4k|prod\\.?|ft\\.?|feat\\.?).*$\",\n        \"\",\n        s,\n        flags=re.I,\n    )\n    if \" / \" in s:\n        first = s.split(\" / \", 1)[0].strip()\n        if len(first) >= 2:\n            s = first\n    # Strip standalone YouTube noise words (e.g. \"Em Đừng Đi Sơn Tùng MTP MV Lyrics HD\")\n    s = _JUNK_WORDS.sub(\" \", s)\n    s = re.sub(r\"\\s+\", \" \", s).strip(\" -–—/|｜\")\n    return s",
         "def is_generic_uploader(artist: str) -> bool:\n    if not artist or not artist.strip():\n        return True\n    return bool(_GENERIC_UPLOADER.search(artist))",
         "def primary_artist(artist: str) -> str:\n    s = (artist or \"\").strip()\n    s = re.sub(r\"\\s*-\\s*Topic$\", \"\", s, flags=re.I)\n    s = re.split(r\"[,&×]|feat\\.?|ft\\.?\", s, maxsplit=1, flags=re.I)[0].strip()\n    return s"
+      ]
+    },
+    "backend.lyrics_service.clean_track_title": {
+      "id": "backend.lyrics_service.clean_track_title",
+      "file": "backend/lyrics_service.py",
+      "module": "backend.lyrics_service",
+      "func": "clean_track_title",
+      "ext": "fa_backend_lyrics_service_clean_track_title",
+      "crate_dir": ".fast/ports/backend.lyrics_service.clean_track_title",
+      "recorded": 500,
+      "calls_seen": 4320,
+      "verify": {
+        "built": true,
+        "build_log": null,
+        "total": 760,
+        "derived": 260,
+        "edges": 60,
+        "held_out": 100,
+        "passed": 760,
+        "failed": 0,
+        "failures": [],
+        "micro": {
+          "original_ns": 8645.19999595359,
+          "rust_ns": 2110.400004312396,
+          "speedup": 4.096474591683078,
+          "clock_ns": 0.0
+        },
+        "lang": "python",
+        "source_hash": "b9d8dd10b46e89eb",
+        "switched_off": false
+      },
+      "enabled": true,
+      "lang": "python",
+      "owner": null,
+      "line": 104,
+      "sources": [
+        "def clean_track_title(title: str) -> str:\n    \"\"\"Strip YouTube noise: smart pipe picking, track numbers, brackets, speed-up clauses, MV/Lyrics/HD.\"\"\"\n    s = (title or \"\").strip()\n    # Pick the first non-noise pipe-separated segment (handles both \"Song | MV\" and \"Vietsub | Song - Artist | Lyrics\")\n    if \"|\" in s or \"｜\" in s:\n        parts = [p.strip() for p in re.split(r\"[|｜]\", s) if p.strip()]\n        chosen = \"\"\n        for p in parts:\n            cand = _clean_segment_noise(p)\n            if len(cand) >= 2:\n                chosen = cand\n                break\n        if not chosen and parts:\n            for p in parts:\n                cand = _clean_segment_noise(p)\n                if cand:\n                    chosen = cand\n                    break\n        return chosen\n    return _clean_segment_noise(s)",
+        "def _clean_segment_noise(seg: str) -> str:\n    \"\"\"Strip brackets, trailing variant clauses, and YouTube noise words from a single segment.\"\"\"\n    t = (seg or \"\").strip()\n    t = re.sub(r\"^\\d{1,2}\\s*[\\.\\-\\s]\\s*(?=[A-Za-zÀ-ỹ\\u3040-\\u9fff])\", \"\", t)\n    t = re.sub(r\"\\s*[\\(\\[\\【][^)\\]\\】]*[\\)\\]\\】]\", \" \", t)\n    t = re.sub(\n        r\"\\s*[/\\-–—]\\s*(?:speed\\s*up|sped\\s*up|slowed|reverb|remix|cover|live|acoustic|official|m/?v|lyrics?|audio|ver\\.?|version|hd|4k|prod\\.?|ft\\.?|feat\\.?).*$\",\n        \"\",\n        t,\n        flags=re.I,\n    )\n    if \" / \" in t:\n        first = t.split(\" / \", 1)[0].strip()\n        if len(first) >= 2:\n            t = first\n    t = _JUNK_WORDS.sub(\" \", t)\n    return re.sub(r\"\\s+\", \" \", t).strip(\" -–—/|｜\")"
+      ]
+    },
+    "backend.lyrics_service.parse_json3_events": {
+      "id": "backend.lyrics_service.parse_json3_events",
+      "file": "backend/lyrics_service.py",
+      "module": "backend.lyrics_service",
+      "func": "parse_json3_events",
+      "ext": "fa_backend_lyrics_service_parse_json3_events",
+      "crate_dir": ".fast/ports/backend.lyrics_service.parse_json3_events",
+      "recorded": 500,
+      "calls_seen": 2160,
+      "verify": {
+        "built": true,
+        "build_log": null,
+        "total": 706,
+        "derived": 206,
+        "edges": 6,
+        "held_out": 100,
+        "passed": 706,
+        "failed": 0,
+        "failures": [],
+        "micro": {
+          "original_ns": 259064.6000462584,
+          "rust_ns": 34995.000052731484,
+          "speedup": 7.402903262062933,
+          "clock_ns": 0.0
+        },
+        "lang": "python",
+        "source_hash": "69662dc5983d311d",
+        "switched_off": false
+      },
+      "enabled": true,
+      "lang": "python",
+      "owner": null,
+      "line": 324,
+      "sources": [
+        "def parse_json3_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:\n    lines: list[dict[str, Any]] = []\n    for ev in events or []:\n        segs = ev.get(\"segs\") or []\n        txt = \"\".join(s.get(\"utf8\", \"\") for s in segs).replace(\"\\n\", \" \").strip()\n        txt = re.sub(r\"\\s+\", \" \", txt)\n        if txt and not _CREDIT_LINE.match(txt):\n            lines.append({\"time\": round((ev.get(\"tStartMs\") or 0) / 1000.0, 3), \"text\": txt})\n    return lines if len(lines) >= 6 else []"
       ]
     },
     "backend.lyrics_service.parse_lrc": {
@@ -645,6 +1947,44 @@
         "def is_generic_uploader(artist: str) -> bool:\n    if not artist or not artist.strip():\n        return True\n    return bool(_GENERIC_UPLOADER.search(artist))",
         "def primary_artist(artist: str) -> str:\n    s = (artist or \"\").strip()\n    s = re.sub(r\"\\s*-\\s*Topic$\", \"\", s, flags=re.I)\n    s = re.split(r\"[,&×]|feat\\.?|ft\\.?\", s, maxsplit=1, flags=re.I)[0].strip()\n    return s"
       ]
+    },
+    "backend.mood_flow.primary_artist": {
+      "id": "backend.mood_flow.primary_artist",
+      "file": "backend/mood_flow.py",
+      "module": "backend.mood_flow",
+      "func": "primary_artist",
+      "ext": "fa_backend_mood_flow_primary_artist",
+      "crate_dir": ".fast/ports/backend.mood_flow.primary_artist",
+      "recorded": 500,
+      "calls_seen": 7632,
+      "verify": {
+        "built": true,
+        "build_log": null,
+        "total": 773,
+        "derived": 273,
+        "edges": 73,
+        "held_out": 100,
+        "passed": 773,
+        "failed": 0,
+        "failures": [],
+        "micro": {
+          "original_ns": 1741.1999870091677,
+          "rust_ns": 416.1999677307904,
+          "speedup": 4.183565886615887,
+          "clock_ns": 0.0
+        },
+        "lang": "python",
+        "source_hash": "678d3ba1c0a2dab1",
+        "switched_off": false
+      },
+      "enabled": true,
+      "lang": "python",
+      "owner": null,
+      "line": 112,
+      "sources": [
+        "def primary_artist(artist: str) -> str:\n    s = str(artist or \"\").strip()\n    if not s:\n        return \"unknown\"\n    head = s.split(\",\", 1)[0].split(\"&\", 1)[0].split(\"feat.\", 1)[0].split(\"ft.\", 1)[0].strip()\n    return _fold(head) or \"unknown\"",
+        "def _fold(text: str) -> str:\n    raw = (text or \"\").lower().replace(\"đ\", \"d\")\n    norm = unicodedata.normalize(\"NFKD\", raw)\n    return \"\".join(ch for ch in norm if not unicodedata.combining(ch))"
+      ]
     }
   },
   "bench": {
@@ -656,50 +1996,52 @@
     "runs": 5,
     "ports": [
       "backend.lyrics_service.build_query_variants",
+      "backend.lyrics_service.clean_track_title",
+      "backend.lyrics_service.parse_json3_events",
       "backend.lyrics_service.parse_lrc",
-      "backend.lyrics_service.score_candidate"
+      "backend.lyrics_service.score_candidate",
+      "backend.mood_flow.primary_artist"
     ],
     "before": {
-      "median": 0.478794,
-      "mean": 0.49426037999999994,
-      "min": 0.4314239,
-      "max": 0.5974817,
-      "stddev": 0.060159916308232995
+      "median": 1.9759099,
+      "mean": 2.00016018,
+      "min": 1.6357757,
+      "max": 2.4692223,
+      "stddev": 0.32070653476839167
     },
     "after": {
-      "median": 0.4690938,
-      "mean": 0.46785151999999997,
-      "min": 0.3816422,
-      "max": 0.547952,
-      "stddev": 0.05594822975095459
+      "median": 0.954311,
+      "mean": 0.9840563400000001,
+      "min": 0.6871058,
+      "max": 1.4062567000000001,
+      "stddev": 0.25316300983251566
     },
-    "speedup": 1.1304407636262448,
-    "speedup_q1": 0.8801580842006613,
-    "speedup_q3": 1.2274417526796806,
+    "speedup": 2.0959324238182337,
+    "speedup_q1": 1.7825331950787804,
+    "speedup_q3": 2.3959201379157276,
     "aa": {
-      "median": -9.294135401657366,
-      "q1": -18.52353363002795,
-      "q3": -5.467695200454193
+      "median": 3.9739372580238186,
+      "q1": -11.231470121169247,
+      "q3": 26.60675569818166
     },
-    "verdict": "noise",
+    "verdict": "faster",
     "cpu_before": {
-      "median": 0.4375,
-      "mean": 0.41875,
-      "min": 0.3125,
-      "max": 0.46875,
-      "stddev": 0.05796011559684815
+      "median": 1.6875,
+      "mean": 1.6375,
+      "min": 1.375,
+      "max": 1.890625,
+      "stddev": 0.2004389713853072
     },
     "cpu_after": {
-      "median": 0.375,
-      "mean": 0.38125,
-      "min": 0.328125,
-      "max": 0.4375,
-      "stddev": 0.0426193178030808
+      "median": 0.734375,
+      "mean": 0.71875,
+      "min": 0.53125,
+      "max": 0.890625,
+      "stddev": 0.1242162932146987
     },
-    "cpu_speedup": 1.037037037037037,
-    "output_diff": "the original prints something different from run to run, so its output can't be compared with the Rust ports'",
+    "cpu_speedup": 2.2439024390243905,
     "scope": {
-      "date": "2026-12-05",
+      "date": "2026-12-15",
       "os": "windows",
       "arch": "x86_64",
       "cpus": 16,

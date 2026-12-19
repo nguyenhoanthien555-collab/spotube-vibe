@@ -11,6 +11,7 @@ export struct JamQueueRow {
     role-name: string,
     role-color: color,
     is-current: bool,
+    can-remove: bool,
 }
 
 export struct JamMemberRow {
@@ -49,6 +50,7 @@ export struct JamChatRow {
     time-label: string,
     is-self: bool,
     can-delete: bool,
+    grouped: bool,
 }
 
 export struct JamVoicePeerRow {
@@ -223,6 +225,7 @@ export component JamPage inherits Rectangle {
     in property <bool> jam-voice-deafened;
     in property <bool> jam-voice-auto-duck: true;
     in property <string> jam-voice-status;
+    in property <bool> jam-radio-busy;
 
     // 0 = Hàng đợi, 1 = Thành viên, 2 = Role
     private property <int> active-tab: 0;
@@ -260,6 +263,9 @@ export component JamPage inherits Rectangle {
     callback adjust-room-lyric-offset(int);
     callback adjust-room-audio-offset(int);
     callback add-current-to-jam();
+    callback add-radio-to-jam();
+    callback clear-jam-queue();
+    callback open-mic-settings();
     callback play-jam-queue(string);
     callback remove-jam-queue(string);
     callback cycle-member-role(string);
@@ -888,6 +894,24 @@ export component JamPage inherits Rectangle {
                             selected => { root.toggle-voice-auto-duck(); }
                         }
                     }
+
+                    if !root.jam-in-voice && root.jam-voice-status != "": HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        Chip {
+                            label: "Mở Cài đặt Micro";
+                            height: 30px;
+                            has-icon: true;
+                            icon: @image-url("icons/settings.svg");
+                            selected => { root.open-mic-settings(); }
+                        }
+                        Chip {
+                            label: "Thử lại";
+                            height: 30px;
+                            enabled: !root.jam-voice-connecting && !root.offline;
+                            selected => { root.join-voice(); }
+                        }
+                    }
                 }
 
                 // Segmented 4-Tab Switcher (Chat | Hàng đợi | Thành viên | Role)
@@ -917,55 +941,91 @@ export component JamPage inherits Rectangle {
                     }
                 }
 
-                // ---------- TAB 0: ROOM TEXT CHAT ----------
+                // ---------- TAB 0: VELVET EDITORIAL ROOM CHAT ----------
                 if root.active-tab == 0: JamCard {
                     HorizontalLayout {
                         spacing: 8px;
-                        Text {
-                            text: "Trò chuyện phòng (" + root.jam-messages.length + ")";
-                            color: Theme.current.text;
-                            font-size: 14.5px;
-                            font-weight: 750;
-                            vertical-alignment: center;
-                            horizontal-stretch: 1;
+                        alignment: space-between;
+                        HorizontalLayout {
+                            spacing: 7px;
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 7px;
+                                    height: 7px;
+                                    border-radius: 3.5px;
+                                    background: Theme.current.ready;
+                                }
+                            }
+                            Text {
+                                text: "Trò chuyện phòng";
+                                color: Theme.current.text;
+                                font-size: 14.5px;
+                                font-weight: 750;
+                                vertical-alignment: center;
+                            }
+                        }
+                        Rectangle {
+                            height: 22px;
+                            preferred-width: chat-cnt-lbl.preferred-width + 14px;
+                            border-radius: 11px;
+                            background: Theme.current.canvas;
+                            border-width: 1px;
+                            border-color: Theme.current.border;
+                            chat-cnt-lbl := Text {
+                                text: root.jam-messages.length + " tin";
+                                color: Theme.current.secondary;
+                                font-size: 10.5px;
+                                font-weight: 650;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
                         }
                     }
 
                     if root.jam-messages.length == 0: Rectangle {
-                        min-height: 76px;
-                        border-radius: 12px;
+                        min-height: 82px;
+                        border-radius: 14px;
                         border-width: 1px;
                         border-color: Theme.current.border;
                         background: Theme.current.canvas;
                         Text {
-                            width: parent.width - 20px;
-                            x: 10px;
-                            text: "Chưa có tin nhắn. Gửi lời chào đến mọi người trong phòng!";
+                            width: parent.width - 28px;
+                            x: 14px;
+                            height: parent.height;
+                            text: "Chưa có tin nhắn. Gửi lời chào đầu tiên đến phòng nghe chung!";
                             color: Theme.current.secondary;
-                            font-size: 12px;
+                            font-size: 12.2px;
                             horizontal-alignment: center;
                             vertical-alignment: center;
                             wrap: word-wrap;
                         }
                     }
 
-                    for msg in root.jam-messages: Rectangle {
-                        border-radius: 12px;
-                        border-width: 1px;
-                        border-color: msg.is-self ? #818cf855 : Theme.current.border;
-                        background: msg.is-self ? #6366f11c : Theme.current.canvas;
-                        VerticalLayout {
-                            padding: 9px;
-                            spacing: 4px;
+                    VerticalLayout {
+                        spacing: 4px;
+                        for msg in root.jam-messages: Rectangle {
+                            border-radius: 14px;
+                            border-width: msg.grouped ? 0px : 1px;
+                            border-color: msg.is-self
+                                ? Theme.current.accent.with-alpha(0.32)
+                                : Theme.current.border;
+                            background: msg.is-self
+                                ? Theme.current.accent.with-alpha(0.11)
+                                : msg.grouped ? transparent : Theme.current.canvas;
                             HorizontalLayout {
-                                spacing: 6px;
-                                VerticalLayout {
-                                    alignment: center;
+                                padding-left: 10px;
+                                padding-right: 8px;
+                                padding-top: msg.grouped ? 2px : 8px;
+                                padding-bottom: msg.grouped ? 3px : 8px;
+                                spacing: 8px;
+                                if !msg.grouped: VerticalLayout {
+                                    alignment: start;
                                     Rectangle {
-                                        width: 20px;
-                                        height: 20px;
-                                        border-radius: 10px;
-                                        border-width: 1px;
+                                        width: 24px;
+                                        height: 24px;
+                                        border-radius: 12px;
+                                        border-width: 1.5px;
                                         border-color: msg.role-color;
                                         background: Theme.current.surface;
                                         Text {
@@ -973,88 +1033,125 @@ export component JamPage inherits Rectangle {
                                             height: parent.height;
                                             text: msg.initial;
                                             color: msg.role-color;
-                                            font-size: 10px;
+                                            font-size: 10.5px;
                                             font-weight: 800;
                                             horizontal-alignment: center;
                                             vertical-alignment: center;
                                         }
                                     }
                                 }
-                                Text {
-                                    text: msg.display-name;
-                                    color: msg.role-color;
-                                    font-size: 12px;
-                                    font-weight: 750;
-                                    vertical-alignment: center;
-                                    max-width: 120px;
-                                    overflow: elide;
+                                if msg.grouped: Rectangle {
+                                    width: 24px;
+                                    height: 1px;
                                 }
-                                Rectangle {
-                                    height: 17px;
-                                    preferred-width: role-pill-txt.preferred-width + 10px;
-                                    border-radius: 8px;
-                                    border-width: 1px;
-                                    border-color: msg.role-color;
-                                    background: Theme.current.surface;
-                                    role-pill-txt := Text {
-                                        text: msg.role-name;
-                                        color: msg.role-color;
-                                        font-size: 9.5px;
-                                        font-weight: 700;
-                                        horizontal-alignment: center;
-                                        vertical-alignment: center;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    spacing: msg.grouped ? 0px : 3px;
+                                    if !msg.grouped: HorizontalLayout {
+                                        spacing: 5px;
+                                        alignment: start;
+                                        Text {
+                                            text: msg.display-name;
+                                            color: msg.role-color;
+                                            font-size: 12px;
+                                            font-weight: 750;
+                                            vertical-alignment: center;
+                                            max-width: 118px;
+                                            overflow: elide;
+                                        }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            Rectangle {
+                                                height: 16px;
+                                                preferred-width: role-pill-txt.preferred-width + 10px;
+                                                border-radius: 8px;
+                                                border-width: 1px;
+                                                border-color: msg.role-color.with-alpha(0.55);
+                                                background: msg.role-color.with-alpha(0.12);
+                                                role-pill-txt := Text {
+                                                    text: msg.role-name;
+                                                    color: msg.role-color;
+                                                    font-size: 9px;
+                                                    font-weight: 750;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+                                        Rectangle { horizontal-stretch: 1; }
+                                        Text {
+                                            text: msg.time-label;
+                                            color: Theme.current.muted;
+                                            font-size: 10px;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    Text {
+                                        text: msg.text;
+                                        color: Theme.current.text;
+                                        font-size: 12.8px;
+                                        wrap: word-wrap;
                                     }
                                 }
-                                Text {
-                                    text: msg.platform;
-                                    color: Theme.current.muted;
-                                    font-size: 10px;
-                                    vertical-alignment: center;
+                                if msg.can-delete: VerticalLayout {
+                                    alignment: center;
+                                    IconButton {
+                                        width: 24px;
+                                        height: 24px;
+                                        icon: @image-url("icons/close.svg");
+                                        description: "Xóa tin nhắn";
+                                        subtle: true;
+                                        activated => { root.delete-chat(msg.id); }
+                                    }
                                 }
-                                Rectangle { horizontal-stretch: 1; }
-                                Text {
-                                    text: msg.time-label;
-                                    color: Theme.current.muted;
-                                    font-size: 10px;
-                                    vertical-alignment: center;
-                                }
-                                if msg.can-delete: IconButton {
-                                    width: 24px;
-                                    height: 24px;
-                                    icon: @image-url("icons/trash.svg");
-                                    description: "Xóa tin nhắn";
-                                    subtle: true;
-                                    activated => { root.delete-chat(msg.id); }
-                                }
-                            }
-                            Text {
-                                text: msg.text;
-                                color: Theme.current.text;
-                                font-size: 12.5px;
-                                wrap: word-wrap;
                             }
                         }
                     }
 
                     HorizontalLayout {
                         spacing: 8px;
-                        LineEdit {
+                        Rectangle {
                             horizontal-stretch: 1;
-                            text <=> root.chat-draft;
-                            placeholder-text: "Nhắn tin trong phòng…";
-                            enabled: !root.offline;
-                            accepted(v) => {
-                                if v != "" {
-                                    root.send-chat(v);
-                                    root.chat-draft = "";
+                            height: 40px;
+                            border-radius: 20px;
+                            border-width: 1px;
+                            border-color: chat-input.has-focus ? Theme.current.strong : Theme.current.border;
+                            background: Theme.current.canvas;
+                            animate border-color { duration: 150ms; easing: ease-out; }
+                            HorizontalLayout {
+                                padding-left: 14px;
+                                padding-right: 12px;
+                                chat-input := TextInput {
+                                    horizontal-stretch: 1;
+                                    vertical-alignment: center;
+                                    text <=> root.chat-draft;
+                                    color: Theme.current.text;
+                                    font-size: 13px;
+                                    enabled: !root.offline;
+                                    accepted => {
+                                        if self.text != "" {
+                                            root.send-chat(self.text);
+                                            root.chat-draft = "";
+                                        }
+                                        dismiss-kb.focus();
+                                    }
                                 }
-                                dismiss-kb.focus();
+                            }
+                            if root.chat-draft == "": Text {
+                                x: 14px;
+                                width: parent.width - 28px;
+                                height: parent.height;
+                                text: "Nhắn tin trong phòng…";
+                                color: Theme.current.muted;
+                                font-size: 13px;
+                                vertical-alignment: center;
                             }
                         }
                         Chip {
                             label: "Gửi";
                             accent-style: true;
-                            height: 38px;
+                            height: 40px;
                             enabled: !root.offline && root.chat-draft != "";
                             selected => {
                                 if root.chat-draft != "" {
@@ -1071,6 +1168,7 @@ export component JamPage inherits Rectangle {
                 if root.active-tab == 1: JamCard {
                     HorizontalLayout {
                         spacing: 8px;
+                        alignment: space-between;
                         Text {
                             text: "Hàng đợi chung (" + root.jam-queue.length + ")";
                             color: Theme.current.text;
@@ -1079,19 +1177,36 @@ export component JamPage inherits Rectangle {
                             vertical-alignment: center;
                             horizontal-stretch: 1;
                         }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
                         Chip {
-                            label: "Thêm bài đang phát";
+                            label: "+ Đang phát";
                             height: 32px;
                             accent-style: true;
-                            has-icon: true;
-                            icon: @image-url("icons/plus.svg");
                             enabled: root.can-add-queue && root.has-current-track && !root.busy;
                             selected => { root.add-current-to-jam(); }
+                        }
+                        Chip {
+                            label: root.jam-radio-busy ? "Đang chọn…" : "+ Radio";
+                            height: 32px;
+                            has-icon: true;
+                            icon: @image-url("icons/radio.svg");
+                            enabled: root.can-add-queue && !root.busy && !root.jam-radio-busy;
+                            selected => { root.add-radio-to-jam(); }
+                        }
+                        if root.can-edit-queue && root.jam-queue.length > 0: Chip {
+                            label: "Xóa sạch";
+                            height: 32px;
+                            enabled: !root.busy;
+                            selected => { root.clear-jam-queue(); }
                         }
                     }
 
                     if root.jam-queue.length == 0: Text {
-                        text: "Chưa có bài hát nào trong hàng đợi chung. Hãy thêm bài đang phát để cả phòng cùng nghe!";
+                        text: "Chưa có bài hát nào trong hàng đợi chung. Hãy thêm bài đang phát hoặc bấm + Radio theo gu của bạn!";
                         color: Theme.current.secondary;
                         font-size: 12.5px;
                         wrap: word-wrap;
@@ -1106,10 +1221,10 @@ export component JamPage inherits Rectangle {
                         HorizontalLayout {
                             padding: 9px;
                             spacing: 8px;
-                            alignment: stretch;
 
                             Rectangle {
                                 horizontal-stretch: 1;
+                                min-width: 0px;
                                 VerticalLayout {
                                     spacing: 2px;
                                     Text {
@@ -1128,33 +1243,39 @@ export component JamPage inherits Rectangle {
                                     HorizontalLayout {
                                         spacing: 6px;
                                         alignment: start;
-                                        Rectangle {
-                                            width: 7px;
-                                            height: 7px;
-                                            y: 4px;
-                                            border-radius: 3.5px;
-                                            background: item.role-color;
+                                        VerticalLayout {
+                                            alignment: center;
+                                            Rectangle {
+                                                width: 6px;
+                                                height: 6px;
+                                                border-radius: 3px;
+                                                background: item.role-color;
+                                            }
                                         }
                                         Text {
-                                            text: "Thêm bởi " + item.added-by-name;
+                                            text: item.added-by-name;
                                             color: Theme.current.secondary;
                                             font-size: 10.5px;
+                                            vertical-alignment: center;
                                             overflow: elide;
                                         }
-                                        if item.role-name != "": Rectangle {
-                                            height: 16px;
-                                            preferred-width: qr-lbl.preferred-width + 10px;
-                                            border-radius: 8px;
-                                            border-width: 1px;
-                                            border-color: item.role-color;
-                                            background: transparent;
-                                            qr-lbl := Text {
-                                                text: item.role-name;
-                                                color: item.role-color;
-                                                font-size: 9.5px;
-                                                font-weight: 700;
-                                                horizontal-alignment: center;
-                                                vertical-alignment: center;
+                                        if item.role-name != "": VerticalLayout {
+                                            alignment: center;
+                                            Rectangle {
+                                                height: 16px;
+                                                preferred-width: qr-lbl.preferred-width + 10px;
+                                                border-radius: 8px;
+                                                border-width: 1px;
+                                                border-color: item.role-color;
+                                                background: transparent;
+                                                qr-lbl := Text {
+                                                    text: item.role-name;
+                                                    color: item.role-color;
+                                                    font-size: 9.5px;
+                                                    font-weight: 700;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                }
                                             }
                                         }
                                     }
@@ -1165,15 +1286,17 @@ export component JamPage inherits Rectangle {
                                 }
                             }
 
-                            if root.can-edit-queue: IconButton {
-                                width: 34px;
-                                height: 34px;
-                                y: 8px;
-                                icon: @image-url("icons/trash.svg");
-                                description: "Xóa khỏi hàng đợi chung";
-                                subtle: true;
-                                enabled: !root.busy;
-                                activated => { root.remove-jam-queue(item.queue-id); }
+                            if root.can-edit-queue || item.can-remove: VerticalLayout {
+                                alignment: center;
+                                IconButton {
+                                    width: 28px;
+                                    height: 28px;
+                                    icon: @image-url("icons/close.svg");
+                                    description: "Xóa khỏi hàng đợi chung";
+                                    subtle: true;
+                                    enabled: !root.busy;
+                                    activated => { root.remove-jam-queue(item.queue-id); }
+                                }
                             }
                         }
                     }
@@ -1197,30 +1320,32 @@ export component JamPage inherits Rectangle {
                         HorizontalLayout {
                             padding: 9px;
                             spacing: 9px;
-                            alignment: stretch;
 
-                            Rectangle {
-                                width: 36px;
-                                height: 36px;
-                                y: 2px;
-                                border-radius: 18px;
-                                border-width: 1.5px;
-                                border-color: mem.role-color;
-                                background: Theme.current.surface;
-                                Text {
-                                    width: parent.width;
-                                    height: parent.height;
-                                    text: mem.initial != "" ? mem.initial : "U";
-                                    color: mem.role-color;
-                                    font-size: 14px;
-                                    font-weight: 800;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 36px;
+                                    height: 36px;
+                                    border-radius: 18px;
+                                    border-width: 1.5px;
+                                    border-color: mem.role-color;
+                                    background: Theme.current.surface;
+                                    Text {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        text: mem.initial != "" ? mem.initial : "U";
+                                        color: mem.role-color;
+                                        font-size: 14px;
+                                        font-weight: 800;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
                                 }
                             }
 
                             VerticalLayout {
                                 horizontal-stretch: 1;
+                                min-width: 0px;
                                 alignment: center;
                                 spacing: 3px;
                                 HorizontalLayout {
@@ -1249,7 +1374,7 @@ export component JamPage inherits Rectangle {
                                         border-radius: 9px;
                                         border-width: 1px;
                                         border-color: mem.role-color;
-                                        background: transparent;
+                                        background: mem.role-color.with-alpha(0.12);
                                         mr-txt := Text {
                                             text: mem.role-name;
                                             color: mem.role-color;
@@ -1276,24 +1401,31 @@ export component JamPage inherits Rectangle {
                                 }
                             }
 
-                            if root.can-manage-members && !mem.is-host && !mem.is-self: HorizontalLayout {
-                                spacing: 4px;
-                                Chip {
-                                    label: "Đổi role";
-                                    height: 30px;
-                                    y: 5px;
-                                    enabled: !root.busy && root.jam-roles.length > 1;
-                                    selected => { root.cycle-member-role(mem.uid); }
-                                }
-                                IconButton {
-                                    width: 32px;
-                                    height: 32px;
-                                    y: 4px;
-                                    icon: @image-url("icons/close.svg");
-                                    description: "Mời ra khỏi phòng";
-                                    subtle: true;
-                                    enabled: !root.busy;
-                                    activated => { root.kick-member(mem.uid); }
+                            if root.can-manage-members && !mem.is-host && !mem.is-self: VerticalLayout {
+                                alignment: center;
+                                HorizontalLayout {
+                                    spacing: 4px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Chip {
+                                            label: "Đổi role";
+                                            height: 30px;
+                                            enabled: !root.busy && root.jam-roles.length > 1;
+                                            selected => { root.cycle-member-role(mem.uid); }
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        IconButton {
+                                            width: 30px;
+                                            height: 30px;
+                                            icon: @image-url("icons/close.svg");
+                                            description: "Mời ra khỏi phòng";
+                                            subtle: true;
+                                            enabled: !root.busy;
+                                            activated => { root.kick-member(mem.uid); }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1346,18 +1478,21 @@ export component JamPage inherits Rectangle {
                             HorizontalLayout {
                                 padding: 10px;
                                 spacing: 9px;
-                                alignment: stretch;
 
-                                Rectangle {
-                                    width: 14px;
-                                    height: 14px;
-                                    y: 4px;
-                                    border-radius: 7px;
-                                    background: role.role-color;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 12px;
+                                        height: 12px;
+                                        border-radius: 6px;
+                                        background: role.role-color;
+                                    }
                                 }
 
                                 VerticalLayout {
                                     horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    alignment: center;
                                     spacing: 2px;
                                     HorizontalLayout {
                                         spacing: 6px;
@@ -1387,44 +1522,70 @@ export component JamPage inherits Rectangle {
                                     }
                                 }
 
-                                if root.can-manage-members: HorizontalLayout {
-                                    spacing: 2px;
-                                    IconButton {
-                                        width: 32px;
-                                        height: 32px;
-                                        icon: @image-url("icons/edit.svg");
-                                        description: "Sửa role";
-                                        subtle: true;
-                                        enabled: !root.busy;
-                                        activated => {
-                                            root.editing-role-id = role.id;
-                                            root.role-name-input = role.name;
-                                            root.role-color-input = role.color-hex;
-                                            root.role-color-preview = role.role-color;
-                                            root.role-perm-play = role.can-control-playback;
-                                            root.role-perm-add = role.can-add-queue;
-                                            root.role-perm-edit = role.can-edit-queue;
-                                            root.role-perm-manage = role.can-manage-members;
-                                            root.editing-is-host = role.id == "host";
-                                            root.role-editor-open = true;
+                                if root.can-manage-members: VerticalLayout {
+                                    alignment: center;
+                                    HorizontalLayout {
+                                        spacing: 2px;
+                                        IconButton {
+                                            width: 30px;
+                                            height: 30px;
+                                            icon: @image-url("icons/edit.svg");
+                                            description: "Sửa role";
+                                            subtle: true;
+                                            enabled: !root.busy;
+                                            activated => {
+                                                root.editing-role-id = role.id;
+                                                root.role-name-input = role.name;
+                                                root.role-color-input = role.color-hex;
+                                                root.role-color-preview = role.role-color;
+                                                root.role-perm-play = role.can-control-playback;
+                                                root.role-perm-add = role.can-add-queue;
+                                                root.role-perm-edit = role.can-edit-queue;
+                                                root.role-perm-manage = role.can-manage-members;
+                                                root.editing-is-host = role.id == "host";
+                                                root.role-editor-open = true;
+                                            }
                                         }
-                                    }
-                                    if !role.is-system: IconButton {
-                                        width: 32px;
-                                        height: 32px;
-                                        icon: @image-url("icons/trash.svg");
-                                        description: "Xóa role";
-                                        subtle: true;
-                                        enabled: !root.busy;
-                                        activated => { root.delete-role(role.id); }
+                                        if !role.is-system: IconButton {
+                                            width: 30px;
+                                            height: 30px;
+                                            icon: @image-url("icons/trash.svg");
+                                            description: "Xóa role";
+                                            subtle: true;
+                                            enabled: !root.busy;
+                                            activated => { root.delete-role(role.id); }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
+                }
+            }
+        }
+    }
 
-                    // Create / Edit Role Editor Panel
-                    if root.can-manage-members && root.role-editor-open: JamCard {
+    // Floating Role Editor Modal Sheet (always centered on screen, never hidden below ScrollView)
+    if root.in-room && root.can-manage-members && root.role-editor-open: Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        background: #05060ad8;
+        TouchArea { clicked => { root.role-editor-open = false; } }
+        Rectangle {
+            width: min(parent.width - 28px, 380px);
+            height: modal-body.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: max(12px, (parent.height - 96px - self.height) / 2);
+            border-radius: 18px;
+            border-width: 1px;
+            border-color: Theme.current.strong;
+            background: Theme.current.light ? #f7f8fb : #13161e;
+            TouchArea {}
+            modal-body := VerticalLayout {
+                padding: 14px;
+                spacing: 8px;
                         Text {
                             text: root.editing-role-id == "" ? "Tạo role mới" : "Chỉnh sửa role";
                             color: Theme.current.text;
@@ -1466,7 +1627,6 @@ export component JamPage inherits Rectangle {
                             }
                         }
 
-                        // 12 Discord color swatches in 2x6 circular grid
                         VerticalLayout {
                             spacing: 8px;
                             for srow in 2: HorizontalLayout {
@@ -1475,19 +1635,19 @@ export component JamPage inherits Rectangle {
                                 for scol in 6: swatch := Rectangle {
                                     property <int> sw-idx: srow * 6 + scol;
                                     property <bool> picked: root.role-color-input == root.palette-hex[self.sw-idx];
-                                    width: 34px;
-                                    height: 34px;
-                                    border-radius: 17px;
+                                    width: 30px;
+                                    height: 30px;
+                                    border-radius: 15px;
                                     border-width: self.picked ? 2.5px : 1px;
                                     border-color: self.picked ? #ffffff : #ffffff30;
                                     background: root.palette-colors[self.sw-idx];
                                     if swatch.picked: Image {
                                         source: @image-url("icons/check.svg");
                                         colorize: #08090d;
-                                        width: 16px;
-                                        height: 16px;
-                                        x: 9px;
-                                        y: 9px;
+                                        width: 15px;
+                                        height: 15px;
+                                        x: 7.5px;
+                                        y: 7.5px;
                                     }
                                     TouchArea {
                                         clicked => {
@@ -1560,8 +1720,6 @@ export component JamPage inherits Rectangle {
                                 }
                             }
                         }
-                    }
-                }
             }
         }
     }
