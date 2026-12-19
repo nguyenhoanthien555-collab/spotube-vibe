@@ -1,5 +1,22 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Hotfix: Chặn bật cửa sổ Terminal khi fallback HLS & sửa lỗi phát nhạc HLS/AAC (`2026-12-19 18:01 (+07:00)`)
+
+- **Nguyên nhân gốc đã bắt trực tiếp trên `Merry Christmas Mr. Lawrence` (`1OZDaRhHHyM`)**:
+  1. `iter_hls_audio()` trong `backend/audio_engine.py` gọi `subprocess.Popen(ffmpeg)` **thiếu `CREATE_NO_WINDOW` (`0x08000000`) / `STARTUPINFO(STARTF_USESHOWWINDOW, SW_HIDE)`** nên mỗi khi fallback sang HLS (`91/92/93`) Windows mở cửa sổ Windows Terminal đen giữa màn hình (`C:\Users\Hoan Thien\AppData\...\ffmpeg.EXE`).
+  2. `ffmpeg.exe` kết nối HTTPS trực tiếp bị `[tls] Peer certificate failed verification` (không nhận `certifi` / `SSL_CERT_FILE`).
+  3. Đoạn HLS YouTube (`91/92/93`) là MPEG-TS ADTS AAC — remux `-c:a copy -f mp4` thiếu `-bsf:a aac_adtstoasc` làm `ffmpeg` lỗi `Malformed AAC bitstream detected` sau `742` bytes.
+- **Đã sửa**:
+  - `backend/audio_engine.py`: thêm `_hidden_subprocess_kwargs()` (`CREATE_NO_WINDOW` + `SW_HIDE`), thêm `_parse_m3u8_media_segments()` + `_fetch_hls_segments()` tải segment bằng `self._http` (xác minh TLS chuẩn qua `certifi`/`SSL_CERT_FILE`), pipe sang `ffmpeg` ẩn kèm **`-bsf:a aac_adtstoasc`** để xuất fMP4 (`ftyp + moov + moof`) mượt, dọn thread/process sạch khi client dừng hoặc tua.
+  - `backend/server.py`: trong `/api/stream/{video_id}`, nếu HLS lỗi hoặc trả `0` bytes thì tự động fallback sang **`ytm_service.find_playable_alternates`** thay vì trả `HTTP 502` ngay.
+  - `tests/test_stream_and_radio.py`: thêm test `_hidden_subprocess_kwargs_and_m3u8_parser`.
+- **Kiểm chứng thực tế**:
+  - Python unit tests: **43/43 OK** ở cả `FAST_ANYTHING_DISABLE=0` (`3.096s`) và `=1` (`2.833s`).
+  - Live `iter_hls_audio()` trên `1OZDaRhHHyM` (`Merry Christmas Mr. Lawrence`):
+    - `HLS_93_LIVE_OK`: `bytes=262144`, `ftyp=True`, `moov=True`, `moof=True` (`4.75s`), **0 cửa sổ Terminal**.
+    - `HLS_91_LIVE_OK`: `bytes=262144`, `ftyp=True`, `moov=True`, `moof=True` (`4.42s`), **0 cửa sổ Terminal**.
+  - Đã đồng bộ `backend/audio_engine.py` & `backend/server.py` sang `E:\Spotube\backend\` (giữ nguyên `data/`, `.venv/`, `E:\Spotube_released`).
+
 ### Phát hành chính thức **Sora PC v1.11.0** & **Sora Mobile v0.8.0 (`versionCode = 10`)** (`2026-12-19 16:21 (+07:00)`)
 
 - **Sora PC `v1.11.0`**:

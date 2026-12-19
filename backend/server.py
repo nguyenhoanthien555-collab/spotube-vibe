@@ -863,8 +863,11 @@ def api_stream(
     except Exception as exc:
         last_exc = exc
 
-    if si is None and title.strip():
+    def _try_alternates(exclude_id: str, exc_so_far: Exception | None):
+        if not title.strip():
+            return None, None, exc_so_far
         bad_ids = audio_engine.get_bad_stream_ids()
+        bad_ids.add(exclude_id)
         for alt in ytm_service.find_playable_alternates(
             video_id, title=title, artist=artist, duration=duration, exclude_ids=bad_ids, limit=3
         ):
@@ -874,38 +877,75 @@ def api_stream(
             try:
                 alt_si = audio_engine.resolve_stream(alt_id, force_refresh=False, audio_format=audio_format)
                 alt_si.fallback_id = alt_id
-                si = alt_si
-                fallback_id = alt_id
-                break
+                return alt_si, alt_id, None
             except Exception as alt_exc:
-                last_exc = alt_exc
+                exc_so_far = alt_exc
                 continue
+        return None, None, exc_so_far
+
+    if si is None:
+        si, fallback_id, last_exc = _try_alternates(video_id, last_exc)
 
     if si is None:
         raise HTTPException(status_code=502, detail=str(last_exc or "Không phát được luồng âm thanh"))
 
     if si.is_hls:
-        out_headers_hls = {
-            "X-Sora-Cache": "MISS",
-            "X-Sora-Client": si.client_used,
-            "X-Sora-Proto": "hls",
-            "X-Sora-Bitrate": str(int(si.abr)),
-        }
-        if fallback_id:
-            out_headers_hls["X-Sora-Fallback-Id"] = fallback_id
+        hls_failed: Exception | None = None
         try:
             hls_iter = audio_engine.iter_hls_audio(si)
             first_hls = next(hls_iter, None)
-            if not first_hls:
-                raise HTTPException(status_code=502, detail="Nguồn HLS không trả dữ liệu âm thanh")
+            if first_hls:
+                out_headers_hls = {
+                    "X-Sora-Cache": "MISS",
+                    "X-Sora-Client": si.client_used,
+                    "X-Sora-Proto": "hls",
+                    "X-Sora-Bitrate": str(int(si.abr)),
+                }
+                if fallback_id:
+                    out_headers_hls["X-Sora-Fallback-Id"] = fallback_id
 
-            def _hls_body():
-                yield first_hls
-                yield from hls_iter
+                def _hls_body():
+                    yield first_hls
+                    yield from hls_iter
 
-            return StreamingResponse(_hls_body(), status_code=200, media_type="audio/mp4", headers=out_headers_hls)
-        except OSError as exc:
-            raise HTTPException(status_code=502, detail=str(exc))
+                return StreamingResponse(_hls_body(), status_code=200, media_type="audio/mp4", headers=out_headers_hls)
+            hls_failed = OSError("Nguồn HLS không trả dữ liệu âm thanh")
+        except (OSError, requests.RequestException) as exc:
+            hls_failed = exc
+
+        if not fallback_id:
+            alt_si, alt_id, alt_exc = _try_alternates(video_id, hls_failed)
+            if alt_si is not None and not alt_si.is_hls:
+                si = alt_si
+                fallback_id = alt_id
+            elif alt_si is not None and alt_si.is_hls:
+                try:
+                    alt_iter = audio_engine.iter_hls_audio(alt_si)
+                    alt_first = next(alt_iter, None)
+                    if alt_first:
+                        def _alt_hls_body():
+                            yield alt_first
+                            yield from alt_iter
+
+                        return StreamingResponse(
+                            _alt_hls_body(),
+                            status_code=200,
+                            media_type="audio/mp4",
+                            headers={
+                                "X-Sora-Cache": "MISS",
+                                "X-Sora-Client": alt_si.client_used,
+                                "X-Sora-Proto": "hls",
+                                "X-Sora-Bitrate": str(int(alt_si.abr)),
+                                "X-Sora-Fallback-Id": alt_id or "",
+                            },
+                        )
+                except (OSError, requests.RequestException) as exc2:
+                    alt_exc = exc2
+                raise HTTPException(status_code=502, detail=str(alt_exc or hls_failed))
+            else:
+                raise HTTPException(status_code=502, detail=str(alt_exc or hls_failed))
+        else:
+            raise HTTPException(status_code=502, detail=str(hls_failed))
 
     effective_id = fallback_id or video_id
     head = None if refresh else audio_engine.get_head_chunk(effective_id, audio_format=audio_format)

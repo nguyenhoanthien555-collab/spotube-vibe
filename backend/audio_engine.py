@@ -16,7 +16,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
-from urllib.parse import quote
+from urllib.parse import quote, urljoin
 
 import certifi
 import requests
@@ -77,6 +77,48 @@ def detect_ffmpeg() -> str | None:
         _FFMPEG_BIN_CACHE = shutil.which("ffmpeg")
         _FFMPEG_CHECKED = True
     return _FFMPEG_BIN_CACHE
+
+
+def _hidden_subprocess_kwargs() -> dict[str, Any]:
+    """Ensure child console executables (e.g. ffmpeg.exe) never flash a terminal window on Windows."""
+    if os.name != "nt":
+        return {}
+    kwargs: dict[str, Any] = {
+        "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+    }
+    startupinfo_cls = getattr(subprocess, "STARTUPINFO", None)
+    if startupinfo_cls is not None:
+        si = startupinfo_cls()
+        si.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 1)
+        si.wShowWindow = 0  # SW_HIDE
+        kwargs["startupinfo"] = si
+    return kwargs
+
+
+def _parse_m3u8_media_segments(base_url: str, playlist_text: str) -> tuple[list[str], str | None]:
+    """Parse an M3U8 playlist into (segment_urls, nested_variant_url)."""
+    lines = [ln.strip() for ln in (playlist_text or "").splitlines() if ln.strip()]
+    if any(ln.startswith("#EXT-X-STREAM-INF") for ln in lines):
+        # Master playlist: pick the first/lowest-bandwidth variant URL
+        best_bw = float("inf")
+        best_url: str | None = None
+        for idx, ln in enumerate(lines):
+            if not ln.startswith("#EXT-X-STREAM-INF"):
+                continue
+            bw_m = re.search(r"BANDWIDTH=(\d+)", ln)
+            bw = int(bw_m.group(1)) if bw_m else 9_999_999
+            for j in range(idx + 1, len(lines)):
+                cand = lines[j]
+                if cand.startswith("#"):
+                    continue
+                if bw < best_bw:
+                    best_bw = bw
+                    best_url = urljoin(base_url, cand)
+                break
+        if best_url:
+            return [], best_url
+    segs = [urljoin(base_url, ln) for ln in lines if not ln.startswith("#")]
+    return segs, None
 
 
 def _parse_cookie_header_pairs(cookie_header: str) -> list[tuple[str, str]]:
@@ -393,31 +435,100 @@ class AudioEngine:
             is_hls=is_hls,
         )
 
+    def _fetch_hls_segments(self, url: str, headers: dict[str, str], _depth: int = 0) -> list[str]:
+        if _depth > 2:
+            return []
+        resp = self._http.get(url, headers=headers, timeout=(6, 10))
+        try:
+            if resp.status_code not in (200, 206):
+                raise OSError(f"HLS playlist HTTP {resp.status_code}")
+            text = resp.text
+        finally:
+            resp.close()
+        segs, nested = _parse_m3u8_media_segments(url, text)
+        if nested and not segs:
+            return self._fetch_hls_segments(nested, headers, _depth + 1)
+        return segs
+
     def iter_hls_audio(self, si: StreamInfo) -> Iterator[bytes]:
-        """Remux HLS audio stream to fragmented MP4 using ffmpeg (-c:a copy, ~0% CPU)."""
+        """Fetch HLS MPEG-TS segments via verified Python HTTP (certifi/SSL_CERT_FILE)
+        and remux ADTS AAC losslessly to fMP4 using a hidden ffmpeg subprocess (zero terminal popup).
+        """
         ffmpeg = detect_ffmpeg()
         if not ffmpeg:
             raise OSError("Nguồn HLS yêu cầu ffmpeg nhưng chưa có sẵn trên hệ thống")
-        hdr_lines = "".join(f"{k}: {v}\r\n" for k, v in si.http_headers.items() if k.lower() != "range")
+        hdrs = {k: v for k, v in si.http_headers.items() if k.lower() != "range"}
+        segments = self._fetch_hls_segments(si.url, hdrs)
+        if not segments:
+            raise OSError("Không đọc được danh sách đoạn âm thanh HLS")
+
         cmd = [
             ffmpeg,
             "-hide_banner",
             "-loglevel",
             "error",
-            "-headers",
-            hdr_lines,
             "-i",
-            si.url,
+            "pipe:0",
             "-vn",
             "-c:a",
             "copy",
+            "-bsf:a",
+            "aac_adtstoasc",
             "-movflags",
             "frag_keyframe+empty_moov+default_base_moof",
             "-f",
             "mp4",
             "pipe:1",
         ]
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            **_hidden_subprocess_kwargs(),
+        )
+        stop_event = threading.Event()
+
+        def _feed_segments() -> None:
+            try:
+                assert proc.stdin is not None
+                for seg_url in segments:
+                    if stop_event.is_set() or proc.poll() is not None:
+                        break
+                    data = b""
+                    for attempt in range(2):
+                        if stop_event.is_set():
+                            break
+                        try:
+                            r = self._http.get(seg_url, headers=hdrs, stream=True, timeout=(6, 12))
+                            try:
+                                if r.status_code in (200, 206):
+                                    for chunk in r.iter_content(chunk_size=65536):
+                                        if stop_event.is_set():
+                                            return
+                                        if chunk:
+                                            proc.stdin.write(chunk)
+                                            data = b"ok"
+                                    proc.stdin.flush()
+                                    break
+                            finally:
+                                r.close()
+                        except (requests.RequestException, OSError):
+                            if attempt == 1:
+                                return
+                    if not data:
+                        break
+            except (BrokenPipeError, OSError, ValueError):
+                pass
+            finally:
+                if proc.stdin is not None:
+                    try:
+                        proc.stdin.close()
+                    except OSError:
+                        pass
+
+        feeder = threading.Thread(target=_feed_segments, daemon=True, name="hls-feed")
+        feeder.start()
         try:
             assert proc.stdout is not None
             while True:
@@ -426,12 +537,14 @@ class AudioEngine:
                     break
                 yield chunk
         finally:
+            stop_event.set()
             if proc.poll() is None:
                 proc.terminate()
                 try:
                     proc.wait(timeout=2)
                 except subprocess.TimeoutExpired:
                     proc.kill()
+            feeder.join(timeout=1.0)
 
     def _get_lock(self, video_id: str) -> threading.Lock:
         with self._locks_guard:

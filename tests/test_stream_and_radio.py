@@ -6,8 +6,10 @@ from unittest.mock import patch
 from backend.audio_engine import (
     AudioEngine,
     StreamInfo,
+    _hidden_subprocess_kwargs,
     _is_bot_or_auth_error,
     _parse_cookie_header_pairs,
+    _parse_m3u8_media_segments,
 )
 from backend.ytm_service import (
     YTMService,
@@ -109,6 +111,31 @@ class StreamAndRadioTests(unittest.TestCase):
         with patch.object(ytm, "search", return_value=mock_results):
             alts = ytm.find_playable_alternates("Llw9Q6akRo4", "Lạc Trôi (Official MV)", "Sơn Tùng M-TP", 235)
         self.assertEqual([t["id"] for t in alts], ["alt_good"])
+
+    def test_hidden_subprocess_kwargs_and_m3u8_parser(self):
+        import os
+
+        kw = _hidden_subprocess_kwargs()
+        if os.name == "nt":
+            self.assertEqual(kw.get("creationflags"), 0x08000000)
+            self.assertIsNotNone(kw.get("startupinfo"))
+            self.assertEqual(kw["startupinfo"].wShowWindow, 0)
+
+        master = (
+            "#EXTM3U\n"
+            "#EXT-X-STREAM-INF:BANDWIDTH=256000\n"
+            "high/index.m3u8\n"
+            "#EXT-X-STREAM-INF:BANDWIDTH=96000\n"
+            "low/index.m3u8\n"
+        )
+        segs, nested = _parse_m3u8_media_segments("https://example.com/root/master.m3u8", master)
+        self.assertEqual(segs, [])
+        self.assertEqual(nested, "https://example.com/root/low/index.m3u8")
+
+        media = "#EXTM3U\n#EXTINF:6.0,\nseg0.ts\n#EXTINF:6.0,\nhttps://cdn.example.com/seg1.ts\n"
+        segs2, nested2 = _parse_m3u8_media_segments("https://example.com/root/low/index.m3u8", media)
+        self.assertIsNone(nested2)
+        self.assertEqual(segs2, ["https://example.com/root/low/seg0.ts", "https://cdn.example.com/seg1.ts"])
 
 
 if __name__ == "__main__":
