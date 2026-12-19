@@ -34,6 +34,8 @@
   - **PC Playwright live (`channel="chrome"`)**: `PC_QUEUE_REROLL_COUNT=19`, `console_errors=0`, `page_errors=0`; đã tự soi ảnh [pc_1440_queue_smart_radio.png](file:///C:/Users/Hoan%20Thien/.gemini/antigravity-cli/brain/53742d11-ab29-4d78-ac09-a3d0a2dc8613/verify_final/pc_1440_queue_smart_radio.png) sau khi sửa tiêu đề 2 hàng (100% single-line, lời Việt chuẩn, 18 gợi ý sạch không rác).
   - **Android `x86_64` APK build `v0.8.0` (`versionCode = 10`)**: **0 Rust errors, 0 Rust warnings**, aligned & signed thành công tại `E:\sora_cargo_target\debug\apk\sora-mobile.apk` (tái dùng bản Skia Android x86_64 có sẵn).
 
+  - **Bổ sung hotfix từ test thực tế `RADWIMPS - Your Name`**: đưa `android_music` lên ngay sau `default`, bổ sung `m3u8_native` (`91/92/93`) vào `candidates` làm fallback HLS thật khi `https` adaptive trả `403`, kiểm tra `direct_audio[:6]`, và retry khi đứt kết nối `ConnectionResetError(10054)` trong `iter_range_windows`. Kết quả đo live 4/4 bài (`Itomori high school`, `First view of tokyo`, `Cafe at last`, `Unusual changes of two`): **4/4 OK (`5.20s–10.51s`, `ftypdash` thật)**; đồng bộ mã nguồn PC `v1.11.0` sang `E:\Spotube` (giữ nguyên `data/`, `.venv/`, `E:\Spotube_released`).
+
 ### Đợt nâng cấp toàn diện PC & Mobile: Velvet Editorial, Avatar tùy chỉnh, Back in-app, Voice Mic, Jam Radio/Clear, Kick đa thiết bị & `fast-anything` (`2026-12-19 12:29 (+07:00)`)
 
 - **Phiên bản (GIỮ NGUYÊN theo `AGENTS.md` / `RELEASE_RULES.md`, chưa nâng version / chưa push `E:\Spotube_released`)**: Sora PC `v1.10.0`, Sora Mobile `v0.7.0` (`versionCode = 9`). Mọi thay đổi được đẩy lên nhánh dev `nguyenhoanthien555-collab/Spotube` chờ anh kiểm tra & duyệt phát hành.

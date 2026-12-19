@@ -42,11 +42,11 @@ PLAYER_CLIENTS: list[list[str] | None] = [
 
 # Authenticated fallback clients (used with temp Netscape cookiefile + JS runtime)
 AUTH_PLAYER_CLIENTS: list[list[str] | None] = [
-    None,  # default web + EJS returns 251/140/250/249/18 passing 1MB PO-Token wall!
-    ["web_safari"],
+    None,  # default web + EJS returns 251/140/250/249/18 + 91/92/93 HLS!
+    ["android_music"],  # frequently returns 206 when web returns 403
+    ["web_safari"],  # reliable m3u8_native HLS fallback
     ["mweb"],
     ["tv"],
-    ["android_music"],
 ]
 
 BAD_STREAM_TTL = 1800.0  # 30m negative cache for unplayable video IDs
@@ -543,7 +543,7 @@ class AudioEngine:
                         key=lambda f: float(f.get("abr") or f.get("tbr") or 0),
                         reverse=True,
                     )
-                    candidates.extend(direct_audio[:3])
+                    candidates.extend(direct_audio[:6])
                     if audio_format is None:
                         muxed = [
                             f for f in fmts
@@ -552,6 +552,18 @@ class AudioEngine:
                             and "m3u8" not in str(f.get("protocol") or "").lower()
                         ]
                         candidates.extend(muxed[:1])
+                    if detect_ffmpeg():
+                        hls_fmts = sorted(
+                            (
+                                f for f in fmts
+                                if f.get("url")
+                                and f.get("acodec") not in (None, "none")
+                                and "m3u8" in str(f.get("protocol") or "").lower()
+                            ),
+                            # Prefer audio-only HLS, then smallest muxed HLS (91/92/93) for minimal bandwidth
+                            key=lambda f: (0 if f.get("vcodec") in (None, "none") else 1, float(f.get("tbr") or f.get("vbr") or 9999)),
+                        )
+                        candidates.extend(hls_fmts[:2])
                     seen_urls: set[str] = set()
                     hls_fallback: StreamInfo | None = None
                     for cand in candidates:
@@ -779,6 +791,7 @@ class AudioEngine:
                     pass
             got = 0
             first_capture = bytearray() if offset == 0 and not head else None
+            stream_broken = False
             try:
                 for chunk in resp.iter_content(chunk_size=65536):
                     if not chunk:
@@ -787,8 +800,17 @@ class AudioEngine:
                     if first_capture is not None and len(first_capture) < HEAD_CHUNK_BYTES:
                         first_capture.extend(chunk)
                     yield chunk
+            except (requests.RequestException, OSError):
+                stream_broken = True
             finally:
                 resp.close()
+            if stream_broken and got > 0:
+                offset += got
+                try:
+                    si = self.resolve_stream(si.video_id, force_refresh=True, audio_format=si.audio_format)
+                    continue
+                except Exception:
+                    break
             if first_capture and len(first_capture) >= 16384:
                 self._put_head_chunk(
                     si.video_id,
