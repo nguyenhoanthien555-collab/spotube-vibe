@@ -75,6 +75,14 @@ _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 CLOCK_REFRESH_MS = 5 * 60 * 1000
 HEARTBEAT_INTERVAL_MS = 12_000
 MEMBER_ONLINE_TTL_MS = 90_000
+SYNC_ACTIVE_TTL_MS = 35_000
+SYNC_PREPARE_TIMEOUT_MS = 7_500
+SYNC_GO_LEAD_SMALL_MS = 1_500
+SYNC_GO_LEAD_LARGE_MS = 2_000
+SYNC_MODES = ("auto", "strict", "quorum", "live")
+SYNC_PHASES = ("idle", "preparing", "playing", "paused")
+SYNC_READY_STATES = ("b", "r", "f")
+MAX_SYNC_READY_ENTRIES = 64
 
 PERMISSION_KEYS = (
     "canControlPlayback",
@@ -182,6 +190,86 @@ def default_playback(server_now_ms: int = 0) -> dict[str, Any]:
         "anchorServerMs": int(server_now_ms or _now_ms()),
         "playbackRate": 1.0,
         "lyricOffsetMs": 0,
+        "syncPhase": "idle",
+        "trackEpoch": "",
+        "prepareDeadlineMs": 0,
+        "readyMap": {},
+        "syncMode": "auto",
+        "resolvedTrackId": "",
+    }
+
+
+def resolve_effective_sync_mode(sync_mode: str, active_count: int) -> str:
+    mode = str(sync_mode or "auto").strip().lower()
+    if mode in ("strict", "quorum", "live"):
+        return mode
+    if active_count <= 6:
+        return "strict"
+    if active_count <= 15:
+        return "quorum"
+    return "live"
+
+
+def evaluate_sync_barrier(
+    playback: dict[str, Any],
+    members: list[dict[str, Any]],
+    srv_now_ms: int,
+) -> dict[str, Any]:
+    """Evaluate active member readiness for the two-phase Ready-Barrier."""
+    phase = str(playback.get("syncPhase") or ("playing" if playback.get("isPlaying") else "idle"))
+    mode = str(playback.get("syncMode") or "auto")
+    if mode not in SYNC_MODES:
+        mode = "auto"
+    raw_ready = playback.get("readyMap") if isinstance(playback.get("readyMap"), dict) else {}
+    active_members = [
+        m for m in (members or [])
+        if m.get("uid") and (srv_now_ms - int(m.get("lastSeenMs") or 0)) <= SYNC_ACTIVE_TTL_MS
+    ]
+    active_uids = [str(m["uid"]) for m in active_members]
+    active_count = len(active_uids)
+    effective_mode = resolve_effective_sync_mode(mode, active_count)
+
+    ready_count = 0
+    failed_count = 0
+    for uid in active_uids:
+        st_code = str(raw_ready.get(uid) or "b")
+        if st_code == "r":
+            ready_count += 1
+        elif st_code == "f":
+            failed_count += 1
+    eligible = max(0, active_count - failed_count)
+    deadline_ms = max(0, int(playback.get("prepareDeadlineMs") or 0))
+    remaining_ms = max(0, deadline_ms - srv_now_ms) if phase == "preparing" and deadline_ms > 0 else 0
+    timed_out = phase == "preparing" and deadline_ms > 0 and srv_now_ms >= deadline_ms
+
+    barrier_satisfied = False
+    if phase == "preparing":
+        if timed_out or active_count <= 1 or eligible == 0:
+            barrier_satisfied = True
+        elif effective_mode == "live":
+            barrier_satisfied = True
+        elif effective_mode == "quorum":
+            import math
+            needed = max(1, math.ceil(eligible * 0.8))
+            barrier_satisfied = ready_count >= needed
+        else:  # strict
+            barrier_satisfied = ready_count >= eligible
+
+    return {
+        "phase": phase,
+        "epoch": str(playback.get("trackEpoch") or ""),
+        "mode": mode,
+        "effectiveMode": effective_mode,
+        "readyCount": ready_count,
+        "failedCount": failed_count,
+        "activeCount": active_count,
+        "eligibleCount": eligible,
+        "deadlineMs": deadline_ms,
+        "remainingMs": remaining_ms,
+        "timedOut": timed_out,
+        "shouldCommitGo": barrier_satisfied,
+        "resolvedTrackId": str(playback.get("resolvedTrackId") or ""),
+        "readyMap": {uid: str(raw_ready.get(uid) or "b") for uid in active_uids[:MAX_SYNC_READY_ENTRIES]},
     }
 
 
@@ -232,6 +320,22 @@ def _ensure_state_shape(raw: Any) -> dict[str, Any]:
         offset_ms = max(-2000, min(2000, int(pb_raw.get("lyricOffsetMs") or 0)))
     except (TypeError, ValueError):
         offset_ms = 0
+    raw_phase = str(pb_raw.get("syncPhase") or "").strip().lower()
+    if raw_phase not in SYNC_PHASES:
+        raw_phase = "playing" if pb_raw.get("isPlaying") else ("paused" if sanitize_jam_track(pb_raw.get("track")) else "idle")
+    raw_mode = str(pb_raw.get("syncMode") or "auto").strip().lower()
+    if raw_mode not in SYNC_MODES:
+        raw_mode = "auto"
+    raw_ready_map = pb_raw.get("readyMap") if isinstance(pb_raw.get("readyMap"), dict) else {}
+    ready_map: dict[str, str] = {}
+    for rk, rv in raw_ready_map.items():
+        uid_k = str(rk or "").strip()[:128]
+        st_v = str(rv or "").strip().lower()
+        if uid_k and st_v in SYNC_READY_STATES:
+            ready_map[uid_k] = st_v
+        if len(ready_map) >= MAX_SYNC_READY_ENTRIES:
+            break
+    resolved_tid = str(pb_raw.get("resolvedTrackId") or "").strip()[:120]
     playback = {
         "track": sanitize_jam_track(pb_raw.get("track")),
         "isPlaying": bool(pb_raw.get("isPlaying", False)),
@@ -239,6 +343,12 @@ def _ensure_state_shape(raw: Any) -> dict[str, Any]:
         "anchorServerMs": max(0, int(pb_raw.get("anchorServerMs") or 0)),
         "playbackRate": round(rate, 3),
         "lyricOffsetMs": offset_ms,
+        "syncPhase": raw_phase,
+        "trackEpoch": str(pb_raw.get("trackEpoch") or "").strip()[:40],
+        "prepareDeadlineMs": max(0, int(pb_raw.get("prepareDeadlineMs") or 0)),
+        "readyMap": ready_map,
+        "syncMode": raw_mode,
+        "resolvedTrackId": resolved_tid,
     }
 
     roles_in = src.get("roles") if isinstance(src.get("roles"), list) else []
@@ -557,17 +667,27 @@ class ClockSync:
                 or self.needs_refresh(client_recv_ms)
                 or rtt <= self.rtt_ms + 25
             ):
+                # Keep sliding window of recent precise samples and bias toward lowest-RTT
+                # to eliminate transient Wi-Fi spike jumps.
+                hist = getattr(self, "_samples", None)
+                if hist is None:
+                    hist = []
+                    self._samples = hist
+                hist.append((int(client_recv_ms), rtt, sample_offset))
+                cutoff = int(client_recv_ms) - 60_000
+                hist[:] = [s for s in hist[-5:] if s[0] >= cutoff] or [(int(client_recv_ms), rtt, sample_offset)]
+                best = min(hist, key=lambda s: s[1])
                 if (
                     self.precise
                     and self.last_sync_ms > 0
                     and not self.needs_refresh(client_recv_ms)
-                    and abs(sample_offset - self.offset_ms) <= 150
+                    and abs(best[2] - self.offset_ms) <= 150
                 ):
-                    self.offset_ms = int(round(self.offset_ms * 0.65 + sample_offset * 0.35))
-                    self.rtt_ms = int(round(min(self.rtt_ms, rtt) * 0.5 + rtt * 0.5))
+                    self.offset_ms = int(round(self.offset_ms * 0.55 + best[2] * 0.45))
+                    self.rtt_ms = best[1]
                 else:
-                    self.offset_ms = sample_offset
-                    self.rtt_ms = rtt
+                    self.offset_ms = best[2]
+                    self.rtt_ms = best[1]
                 self.last_sync_ms = int(client_recv_ms)
                 self.precise = True
             return True
@@ -1383,6 +1503,11 @@ class SoraJamService:
         enriched_members.sort(key=lambda x: (0 if x["isHost"] else 1, x["joinedAtMs"]))
 
         room_pub = {k: v for k, v in room.items() if not k.startswith("_")}
+        sync_summary = evaluate_sync_barrier(
+            (room.get("state") or {}).get("playback") or {},
+            enriched_members,
+            srv_now,
+        )
         with self._lock:
             offset_ms = self._clock.offset_ms
             rtt_ms = self._clock.rtt_ms
@@ -1405,6 +1530,7 @@ class SoraJamService:
             "inVoice": in_voice,
             "clockOffsetMs": offset_ms,
             "rttMs": rtt_ms,
+            "syncSummary": sync_summary,
             "serverNowMs": srv_now,
             "status": self.status(),
         }
@@ -1935,6 +2061,15 @@ class SoraJamService:
                         kicked_reason="superseded",
                         notice="Tài khoản của bạn đã tham gia phòng trên thiết bị khác.",
                     )
+        pb_cur = (room.get("state") or {}).get("playback") or {}
+        if pb_cur.get("syncPhase") == "preparing":
+            srv_check = self._server_now_ms()
+            summary = evaluate_sync_barrier(pb_cur, members, srv_check)
+            if summary["shouldCommitGo"]:
+                try:
+                    return self.commit_sync_go(summary["epoch"])
+                except Exception:
+                    pass
         return self._build_snapshot(room, members, ident)
 
     # --- Playback, Queue, Roles & Reactions ---
@@ -1970,6 +2105,8 @@ class SoraJamService:
                     if clean is not None:
                         pb["track"] = clean
                 pb["isPlaying"] = True
+                pb["syncPhase"] = "playing"
+                pb["prepareDeadlineMs"] = 0
                 pb["anchorPositionMs"] = max(
                     0,
                     int(position_ms) + write_lag_ms if position_ms is not None else live_pos,
@@ -1977,32 +2114,62 @@ class SoraJamService:
                 pb["anchorServerMs"] = srv_now
             elif act == "pause":
                 pb["isPlaying"] = False
+                pb["syncPhase"] = "paused"
+                pb["prepareDeadlineMs"] = 0
                 pb["anchorPositionMs"] = max(0, int(position_ms if position_ms is not None else live_pos))
                 pb["anchorServerMs"] = srv_now
             elif act == "seek":
                 base_seek = max(0, int(position_ms or 0))
                 pb["anchorPositionMs"] = base_seek + write_lag_ms if pb.get("isPlaying") else base_seek
                 pb["anchorServerMs"] = srv_now
-            elif act == "set_track":
-                clean = sanitize_jam_track(track)
-                if clean is None:
-                    raise ValueError("Bài hát không hợp lệ (không hỗ trợ file cục bộ trong Sora Jam).")
+            elif act in ("set_track", "next"):
+                if act == "set_track":
+                    clean = sanitize_jam_track(track)
+                    if clean is None:
+                        raise ValueError("Bài hát không hợp lệ (không hỗ trợ file cục bộ trong Sora Jam).")
+                    next_playing = True if is_playing is None else bool(is_playing)
+                    base_pos = max(0, int(position_ms or 0))
+                else:
+                    queue = list(st.get("queue") or [])
+                    if not queue:
+                        raise ValueError("Hàng đợi chung đang trống.")
+                    nxt = queue.pop(0)
+                    st["queue"] = queue
+                    clean = nxt["track"]
+                    next_playing = True
+                    base_pos = 0
+
                 pb["track"] = clean
-                next_playing = True if is_playing is None else bool(is_playing)
-                base_pos = max(0, int(position_ms or 0))
-                pb["anchorPositionMs"] = base_pos + write_lag_ms if (next_playing and position_ms is not None) else base_pos
-                pb["anchorServerMs"] = srv_now
-                pb["isPlaying"] = next_playing
-            elif act == "next":
-                queue = list(st.get("queue") or [])
-                if not queue:
-                    raise ValueError("Hàng đợi chung đang trống.")
-                nxt = queue.pop(0)
-                st["queue"] = queue
-                pb["track"] = nxt["track"]
-                pb["anchorPositionMs"] = 0
-                pb["anchorServerMs"] = srv_now
-                pb["isPlaying"] = True
+                pb["anchorPositionMs"] = base_pos
+                pb["resolvedTrackId"] = ""
+                epoch = f"ep_{secrets.token_hex(4)}"
+                pb["trackEpoch"] = epoch
+                active_cnt = sum(
+                    1 for m in members
+                    if m.get("uid") and (srv_now - int(m.get("lastSeenMs") or 0)) <= SYNC_ACTIVE_TTL_MS
+                )
+                eff_mode = resolve_effective_sync_mode(str(pb.get("syncMode") or "auto"), active_cnt)
+                if next_playing and active_cnt >= 2 and eff_mode != "live":
+                    # Two-phase Ready-Barrier: hold all devices (including host) at 00:00
+                    # until members buffer or deadline expires, then launch together at t = 0!
+                    pb["isPlaying"] = False
+                    pb["syncPhase"] = "preparing"
+                    pb["prepareDeadlineMs"] = srv_now + SYNC_PREPARE_TIMEOUT_MS
+                    pb["readyMap"] = {me["uid"]: "b"}
+                    pb["anchorServerMs"] = srv_now
+                elif next_playing:
+                    lead = SYNC_GO_LEAD_SMALL_MS if active_cnt >= 2 else 0
+                    pb["isPlaying"] = True
+                    pb["syncPhase"] = "playing"
+                    pb["prepareDeadlineMs"] = 0
+                    pb["readyMap"] = {}
+                    pb["anchorServerMs"] = srv_now + lead
+                else:
+                    pb["isPlaying"] = False
+                    pb["syncPhase"] = "paused"
+                    pb["prepareDeadlineMs"] = 0
+                    pb["readyMap"] = {}
+                    pb["anchorServerMs"] = srv_now
             elif act == "set_offset":
                 if lyric_offset_ms is None:
                     raise ValueError("Thiếu lyricOffsetMs.")
@@ -2020,6 +2187,7 @@ class SoraJamService:
                         pb["track"] = clean
                 if is_playing is not None:
                     pb["isPlaying"] = bool(is_playing)
+                    pb["syncPhase"] = "playing" if is_playing else "paused"
                 if position_ms is not None:
                     base_pos = max(0, int(position_ms))
                     pb["anchorPositionMs"] = base_pos + write_lag_ms if pb.get("isPlaying") else base_pos
@@ -2028,6 +2196,76 @@ class SoraJamService:
                     pb["playbackRate"] = round(max(0.5, min(2.0, float(playback_rate))), 3)
                 if lyric_offset_ms is not None:
                     pb["lyricOffsetMs"] = max(-2000, min(2000, int(lyric_offset_ms)))
+            st["playback"] = pb
+
+        return self._mutate_room(_apply)
+
+    def report_sync_ready(self, epoch: str, status: str = "r", resolved_track_id: str = "") -> dict[str, Any]:
+        """Report local buffer readiness ('b'|'r'|'f') for the active preparing epoch.
+        Auto-commits GO with future startAtServerMs once quorum/all ready or deadline passes.
+        """
+        ep = str(epoch or "").strip()[:40]
+        st_code = str(status or "r").strip().lower()
+        if st_code not in SYNC_READY_STATES:
+            raise ValueError("Trạng thái ready không hợp lệ.")
+        clean_res_id = str(resolved_track_id or "").strip()[:120]
+
+        def _apply(room: dict[str, Any], members: list[dict[str, Any]], me: dict[str, Any], st: dict[str, Any]) -> None:
+            pb = dict(st.get("playback") or default_playback())
+            if pb.get("syncPhase") != "preparing" or (ep and pb.get("trackEpoch") != ep):
+                return
+            srv_now = self._server_now_ms()
+            rmap = dict(pb.get("readyMap") or {})
+            rmap[me["uid"]] = st_code
+            pb["readyMap"] = rmap
+            if clean_res_id and not pb.get("resolvedTrackId") and me["uid"] == room.get("hostUid"):
+                pb["resolvedTrackId"] = clean_res_id
+            summary = evaluate_sync_barrier(pb, members, srv_now)
+            if summary["shouldCommitGo"]:
+                lead = SYNC_GO_LEAD_LARGE_MS if summary["activeCount"] >= 6 else SYNC_GO_LEAD_SMALL_MS
+                pb["syncPhase"] = "playing"
+                pb["isPlaying"] = True
+                pb["prepareDeadlineMs"] = 0
+                pb["anchorServerMs"] = srv_now + lead
+            st["playback"] = pb
+
+        return self._mutate_room(_apply)
+
+    def commit_sync_go(self, epoch: str = "") -> dict[str, Any]:
+        """Force transition preparing -> playing with future startAtServerMs."""
+        ep = str(epoch or "").strip()[:40]
+
+        def _apply(room: dict[str, Any], members: list[dict[str, Any]], me: dict[str, Any], st: dict[str, Any]) -> None:
+            pb = dict(st.get("playback") or default_playback())
+            if pb.get("syncPhase") != "preparing":
+                return
+            if ep and pb.get("trackEpoch") != ep:
+                return
+            srv_now = self._server_now_ms()
+            summary = evaluate_sync_barrier(pb, members, srv_now)
+            if not summary["shouldCommitGo"] and not member_has_permission(
+                st, room["hostUid"], me["uid"], me["roleId"], "canControlPlayback"
+            ):
+                return
+            lead = SYNC_GO_LEAD_LARGE_MS if summary["activeCount"] >= 6 else SYNC_GO_LEAD_SMALL_MS
+            pb["syncPhase"] = "playing"
+            pb["isPlaying"] = True
+            pb["prepareDeadlineMs"] = 0
+            pb["anchorServerMs"] = srv_now + lead
+            st["playback"] = pb
+
+        return self._mutate_room(_apply)
+
+    def set_sync_mode(self, mode: str) -> dict[str, Any]:
+        m = str(mode or "auto").strip().lower()
+        if m not in SYNC_MODES:
+            raise ValueError("Chế độ đồng bộ không hợp lệ (auto | strict | quorum | live).")
+
+        def _apply(room: dict[str, Any], members: list[dict[str, Any]], me: dict[str, Any], st: dict[str, Any]) -> None:
+            if not member_has_permission(st, room["hostUid"], me["uid"], me["roleId"], "canControlPlayback"):
+                raise PermissionError("Role của bạn chưa có quyền đổi chế độ đồng bộ.")
+            pb = dict(st.get("playback") or default_playback())
+            pb["syncMode"] = m
             st["playback"] = pb
 
         return self._mutate_room(_apply)

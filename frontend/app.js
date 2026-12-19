@@ -1103,6 +1103,13 @@ class DualDeckEngine {
       return;
     }
 
+    if (window.__jamOnTrackLoadFailed?.(track)) {
+      this.isPlayingIntent = false;
+      this.isLoading = false;
+      updateTransportUI();
+      return;
+    }
+
     this.consecutiveErrors++;
     if (this.consecutiveErrors >= 5) {
       this.isPlayingIntent = false;

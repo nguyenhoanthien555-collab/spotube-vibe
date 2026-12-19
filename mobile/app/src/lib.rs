@@ -221,6 +221,14 @@ struct State {
     jam_lyric_offset_ms: i32,
     jam_prebuffered_id: String,
     jam_prebuffered_lyrics: HashMap<String, Lyrics>,
+    jam_reported_epoch: String,
+    jam_reported_status: String,
+    jam_hold_paused_epoch: String,
+    jam_scheduled_epoch: String,
+    jam_scheduled_start_at: Option<Instant>,
+    jam_failed_track_id: String,
+    jam_prewarm_sig: String,
+    jam_locked_ticks: u32,
     jam_suppress_broadcast_until: Option<Instant>,
     jam_last_pll_at: Option<Instant>,
     jam_audio_offset_ms: i32,
@@ -334,6 +342,11 @@ enum JamCmd {
         session_id: String,
         kind: String,
         sdp: String,
+    },
+    ReportSyncReady {
+        epoch: String,
+        status: String,
+        resolved_track_id: String,
     },
 }
 
@@ -1722,6 +1735,8 @@ fn spawn_jam_worker(data_dir: PathBuf, events: mpsc::Sender<Event>) -> mpsc::Sen
             let mut identity: Option<jam_client::JamIdentity> = None;
             let mut room_code: Option<String> = None;
             let mut is_playing = false;
+            let mut sync_preparing = false;
+            let mut sync_future_go = false;
             let mut last_heartbeat = Instant::now();
             let mut seen_reactions: HashSet<String> = HashSet::new();
             let mut first_room_snapshot = true;
@@ -1798,8 +1813,22 @@ fn spawn_jam_worker(data_dir: PathBuf, events: mpsc::Sender<Event>) -> mpsc::Sen
                 *voice_poll = None;
             };
 
+            let update_sync_flags = |room: &jam::JamRoom,
+                                     clock: &jam::ClockSync,
+                                     sync_preparing: &mut bool,
+                                     sync_future_go: &mut bool,
+                                     is_playing: &mut bool| {
+                *is_playing = room.state.playback.is_playing;
+                *sync_preparing = room.state.playback.sync_phase == "preparing";
+                let srv_now = clock.server_now_ms(jam_client::local_now_ms());
+                *sync_future_go = room.state.playback.is_playing
+                    && room.state.playback.anchor_server_ms.saturating_sub(srv_now) > 60;
+            };
+
             loop {
-                let room_wait = if is_playing {
+                let room_wait = if sync_preparing || sync_future_go {
+                    Duration::from_millis(350)
+                } else if is_playing {
                     Duration::from_millis(1000)
                 } else {
                     Duration::from_millis(2200)
@@ -2081,11 +2110,13 @@ fn spawn_jam_worker(data_dir: PathBuf, events: mpsc::Sender<Event>) -> mpsc::Sen
                                     {
                                         let item = room.state.queue.remove(pos);
                                         let now_srv = clock.server_now_ms(jam_client::local_now_ms()).max(0);
-                                        room.state.playback.track = Some(item.track);
-                                        room.state.playback.is_playing = true;
-                                        room.state.playback.anchor_position_ms = 0;
-                                        room.state.playback.anchor_server_ms = now_srv;
-                                        room.state.playback.playback_rate = 1.0;
+                                        jam_client::begin_track_prepare(
+                                            &mut room,
+                                            now_srv,
+                                            &ident.uid,
+                                            item.track,
+                                            true,
+                                        );
                                         if let Ok(rev) = jam_client::update_room_state(
                                             &cfg,
                                             &ident.id_token,
@@ -2095,7 +2126,13 @@ fn spawn_jam_worker(data_dir: PathBuf, events: mpsc::Sender<Event>) -> mpsc::Sen
                                             &room.state,
                                         ) {
                                             room.revision = rev;
-                                            is_playing = true;
+                                            update_sync_flags(
+                                                &room,
+                                                &clock,
+                                                &mut sync_preparing,
+                                                &mut sync_future_go,
+                                                &mut is_playing,
+                                            );
                                             emit_room(
                                                 &room,
                                                 ident,
@@ -2460,17 +2497,47 @@ fn spawn_jam_worker(data_dir: PathBuf, events: mpsc::Sender<Event>) -> mpsc::Sen
                                     let now_local = jam_client::local_now_ms();
                                     let now_srv = clock.server_now_ms(now_local).max(0);
                                     let write_lag_ms = now_local.saturating_sub(captured_local_ms).max(0) as u64;
-                                    if let Some(t) = track {
-                                        room.state.playback.track = Some(jam::JamTrack::from(&t));
-                                    }
-                                    room.state.playback.is_playing = next_playing;
-                                    room.state.playback.anchor_position_ms = if next_playing {
-                                        position_ms.saturating_add(write_lag_ms)
+                                    let prev_tid = room
+                                        .state
+                                        .playback
+                                        .track
+                                        .as_ref()
+                                        .map(|t| t.id.clone())
+                                        .unwrap_or_default();
+                                    let next_tid = track
+                                        .as_ref()
+                                        .map(|t| t.id.clone())
+                                        .unwrap_or_else(|| prev_tid.clone());
+                                    let is_track_change = track.is_some() && next_tid != prev_tid;
+                                    if is_track_change {
+                                        if let Some(t) = track {
+                                            jam_client::begin_track_prepare(
+                                                &mut room,
+                                                now_srv,
+                                                &ident.uid,
+                                                jam::JamTrack::from(&t),
+                                                next_playing,
+                                            );
+                                        }
                                     } else {
-                                        position_ms
-                                    };
-                                    room.state.playback.anchor_server_ms = now_srv;
-                                    room.state.playback.playback_rate = 1.0;
+                                        if let Some(t) = track {
+                                            room.state.playback.track = Some(jam::JamTrack::from(&t));
+                                        }
+                                        room.state.playback.is_playing = next_playing;
+                                        room.state.playback.sync_phase = if next_playing {
+                                            "playing".into()
+                                        } else {
+                                            "idle".into()
+                                        };
+                                        room.state.playback.prepare_deadline_ms = 0;
+                                        room.state.playback.anchor_position_ms = if next_playing {
+                                            position_ms.saturating_add(write_lag_ms)
+                                        } else {
+                                            position_ms
+                                        };
+                                        room.state.playback.anchor_server_ms = now_srv;
+                                        room.state.playback.playback_rate = 1.0;
+                                    }
                                     if let Ok(rev) = jam_client::update_room_state(
                                         &cfg,
                                         &ident.id_token,
@@ -2480,7 +2547,13 @@ fn spawn_jam_worker(data_dir: PathBuf, events: mpsc::Sender<Event>) -> mpsc::Sen
                                         &room.state,
                                     ) {
                                         room.revision = rev;
-                                        is_playing = next_playing;
+                                        update_sync_flags(
+                                            &room,
+                                            &clock,
+                                            &mut sync_preparing,
+                                            &mut sync_future_go,
+                                            &mut is_playing,
+                                        );
                                         emit_room(
                                             &room,
                                             ident,
@@ -2659,8 +2732,45 @@ fn spawn_jam_worker(data_dir: PathBuf, events: mpsc::Sender<Event>) -> mpsc::Sen
                                 );
                             }
                         }
+                        JamCmd::ReportSyncReady {
+                            epoch,
+                            status,
+                            resolved_track_id,
+                        } => {
+                            if let (Some(ident), Some(code)) = (identity.as_ref(), room_code.as_deref()) {
+                                let cached_slice = (!cached_members.is_empty()).then_some(cached_members.as_slice());
+                                if let Ok(room) = jam_client::report_sync_ready(
+                                    &cfg,
+                                    ident,
+                                    code,
+                                    &epoch,
+                                    &status,
+                                    &resolved_track_id,
+                                    &mut clock,
+                                    cached_slice,
+                                ) {
+                                    update_sync_flags(
+                                        &room,
+                                        &clock,
+                                        &mut sync_preparing,
+                                        &mut sync_future_go,
+                                        &mut is_playing,
+                                    );
+                                    emit_room(
+                                        &room,
+                                        ident,
+                                        &clock,
+                                        &mut seen_reactions,
+                                        &mut first_room_snapshot,
+                                        &events,
+                                    );
+                                }
+                            }
+                        }
                     }
                     if room_code.is_none() {
+                        sync_preparing = false;
+                        sync_future_go = false;
                         continue;
                     }
                 }
@@ -2743,9 +2853,38 @@ fn spawn_jam_worker(data_dir: PathBuf, events: mpsc::Sender<Event>) -> mpsc::Sen
                                         let _ = jam_client::heartbeat_member(&cfg, ident, &code, now_srv);
                                         last_heartbeat = Instant::now();
                                     }
-                                    is_playing = room.state.playback.is_playing;
+                                    let mut final_room = room;
+                                    if final_room.state.playback.sync_phase == "preparing" {
+                                        let now_srv = clock.server_now_ms(jam_client::local_now_ms()).max(0);
+                                        let summary = jam::evaluate_sync_barrier(
+                                            &final_room.state.playback,
+                                            &final_room.members,
+                                            now_srv,
+                                            &final_room.host_uid,
+                                        );
+                                        if summary.should_commit_go {
+                                            let cached_slice = (!cached_members.is_empty()).then_some(cached_members.as_slice());
+                                            if let Ok(go_room) = jam_client::commit_sync_go(
+                                                &cfg,
+                                                ident,
+                                                &code,
+                                                &final_room.state.playback.track_epoch,
+                                                &mut clock,
+                                                cached_slice,
+                                            ) {
+                                                final_room = go_room;
+                                            }
+                                        }
+                                    }
+                                    update_sync_flags(
+                                        &final_room,
+                                        &clock,
+                                        &mut sync_preparing,
+                                        &mut sync_future_go,
+                                        &mut is_playing,
+                                    );
                                     emit_room(
-                                        &room,
+                                        &final_room,
                                         ident,
                                         &clock,
                                         &mut seen_reactions,
@@ -2826,10 +2965,118 @@ fn spawn_jam_worker(data_dir: PathBuf, events: mpsc::Sender<Event>) -> mpsc::Sen
     tx
 }
 
+fn report_jam_ready(state: &mut State, epoch: &str, status: &str, resolved_track_id: &str) {
+    if epoch.is_empty() {
+        return;
+    }
+    if state.jam_reported_epoch == epoch && state.jam_reported_status == status {
+        return;
+    }
+    state.jam_reported_epoch = epoch.to_owned();
+    state.jam_reported_status = status.to_owned();
+    if let Some(tx) = &state.jam_tx {
+        let _ = tx.send(JamCmd::ReportSyncReady {
+            epoch: epoch.to_owned(),
+            status: status.to_owned(),
+            resolved_track_id: resolved_track_id.to_owned(),
+        });
+    }
+}
+
+fn reset_jam_sync_transient(state: &mut State) {
+    state.jam_reported_epoch.clear();
+    state.jam_reported_status.clear();
+    state.jam_hold_paused_epoch.clear();
+    state.jam_scheduled_epoch.clear();
+    state.jam_scheduled_start_at = None;
+    state.jam_failed_track_id.clear();
+    state.jam_prewarm_sig.clear();
+    state.jam_locked_ticks = 0;
+}
+
+fn prewarm_jam_top_queue(
+    state: &mut State,
+    downloads: &Downloads,
+    events: &mpsc::Sender<Event>,
+) {
+    let Some(room) = &state.jam_room else {
+        return;
+    };
+    if state.settings.offline || room.state.queue.is_empty() {
+        return;
+    }
+    let sig: String = room
+        .state
+        .queue
+        .iter()
+        .take(2)
+        .map(|it| it.track.id.as_str())
+        .collect::<Vec<_>>()
+        .join(",");
+    if sig.is_empty() || sig == state.jam_prewarm_sig {
+        return;
+    }
+    state.jam_prewarm_sig = sig;
+    for (idx, item) in room.state.queue.iter().take(2).enumerate() {
+        let next_id = item.track.id.clone();
+        if next_id.is_empty()
+            || downloads.audio_path(&next_id).is_some()
+            || !stream_resolver::valid_video_id(&next_id)
+        {
+            continue;
+        }
+        let next_track = Track::from(&item.track);
+        if idx == 0 {
+            state.jam_prebuffered_id = next_id.clone();
+            let ev_stream = events.clone();
+            let next_id_ev = next_id.clone();
+            stream_proxy::prefetch_next_track(next_id.clone(), move |proxy_url| {
+                let _ = ev_stream.send(Event::NextStreamReady(next_id_ev, proxy_url, None));
+            });
+        } else {
+            let next_id_bg = next_id.clone();
+            let title = next_track.title.clone();
+            let artist = next_track.artist.clone();
+            let duration = next_track.duration;
+            let _ = std::thread::Builder::new()
+                .name("sora-jam-prewarm-q1".into())
+                .spawn(move || {
+                    let _ = stream_resolver::resolve_with_fallback(
+                        &next_id_bg,
+                        &title,
+                        &artist,
+                        duration,
+                        false,
+                        None,
+                    );
+                });
+        }
+        if !state.jam_prebuffered_lyrics.contains_key(&next_id) {
+            let ev_lyr = events.clone();
+            let _ = std::thread::Builder::new()
+                .name("sora-jam-next-lyrics".into())
+                .spawn(move || {
+                    if let Ok(lyr) = lyrics::lookup(None, &next_track)
+                        && !lyr.is_empty()
+                    {
+                        let _ = ev_lyr.send(Event::JamNextLyricsReady(next_id, lyr));
+                    }
+                });
+        }
+    }
+}
+
 fn run_jam_drift_pll(ui: &SoraWindow, state: &mut State, controls: &mpsc::Sender<Command>) {
     let Some(pb) = state.jam_room.as_ref().map(|r| r.state.playback.clone()) else {
         return;
     };
+    if pb.sync_phase == "preparing" || state.jam_scheduled_start_at.is_some() {
+        return;
+    }
+    let srv_now = jam_client::local_now_ms().saturating_add(state.jam_clock_offset_ms);
+    if pb.is_playing && pb.anchor_server_ms.saturating_sub(srv_now) > 60 {
+        return;
+    }
     let Some(jam_track) = &pb.track else {
         return;
     };
@@ -2953,10 +3200,98 @@ fn apply_jam_room_sync(
         return;
     }
 
+    prewarm_jam_top_queue(state, downloads, events);
+
+    let srv_now = jam_client::local_now_ms().saturating_add(state.jam_clock_offset_ms);
     let raw_target_ms =
         jam::compute_target_ms(&pb, jam_client::local_now_ms(), state.jam_clock_offset_ms);
     let target_ms = (raw_target_ms as i64 + i64::from(state.jam_audio_offset_ms)).max(0) as u64;
     let track_changed = state.jam_applied_track_id != jam_track.id;
+
+    // Phase 1: Ready-Barrier (everyone preloads muted & paused, then reports "r" or "f").
+    if pb.sync_phase == "preparing" {
+        state.jam_scheduled_start_at = None;
+        state.jam_scheduled_epoch.clear();
+        let summary = jam::evaluate_sync_barrier(
+            pb,
+            &room.members,
+            srv_now,
+            &room.host_uid,
+        );
+        let secs = ((summary.deadline_remaining_ms as f64) / 1000.0).ceil().max(0.0) as u64;
+        let lbl = format!("Chờ sẵn sàng {}/{} ({secs}s)", summary.ready_count, summary.active_count);
+        ui.set_jam_sync_label(lbl.into());
+        if track_changed {
+            suppress_jam_broadcast(state, 5000);
+            let mut track = Track::from(jam_track);
+            if let Some(cached_lyrics) = state.jam_prebuffered_lyrics.remove(&track.id) {
+                track.lyrics = Some(cached_lyrics);
+            }
+            state.jam_applied_track_id = track.id.clone();
+            state.jam_applied_is_playing = false;
+            state.jam_failed_track_id.clear();
+            state.jam_hold_paused_epoch = pb.track_epoch.clone();
+            state.jam_last_drift_seek_at = None;
+            state.jam_last_speed_factor = 1.0;
+            state.queue.replace(vec![track], 0);
+            let _ = controls.send(Command::SetVolume(0.0));
+            let ep = pb.track_epoch.clone();
+            report_jam_ready(state, &ep, "b", "");
+            play_from(ui, state, downloads, controls, events, 0, false, false);
+            request_lyrics(ui, state, events);
+        } else if state.jam_failed_track_id == jam_track.id {
+            let ep = pb.track_epoch.clone();
+            report_jam_ready(state, &ep, "f", "");
+            ui.set_jam_sync_label("Lỗi tải bài • Bấm Thử lại".into());
+        } else if state.loaded && !state.opening && state.jam_hold_paused_epoch.is_empty() {
+            if state.playing_active {
+                let _ = controls.send(Command::Pause);
+            }
+            let ep = pb.track_epoch.clone();
+            report_jam_ready(state, &ep, "r", "");
+        }
+        return;
+    }
+
+    // Phase 2A: Future scheduled GO timestamp (all clients start together at t=0).
+    let future_lead_ms = pb.anchor_server_ms.saturating_sub(srv_now);
+    if pb.is_playing && future_lead_ms > 60 {
+        let sched_changed = state.jam_scheduled_epoch != pb.track_epoch
+            || state.jam_scheduled_start_at.is_none();
+        if track_changed {
+            suppress_jam_broadcast(state, 4000);
+            let mut track = Track::from(jam_track);
+            if let Some(cached_lyrics) = state.jam_prebuffered_lyrics.remove(&track.id) {
+                track.lyrics = Some(cached_lyrics);
+            }
+            state.jam_applied_track_id = track.id.clone();
+            state.jam_applied_is_playing = false;
+            state.jam_hold_paused_epoch.clear();
+            state.jam_last_speed_factor = 1.0;
+            state.queue.replace(vec![track], 0);
+            let _ = controls.send(Command::SetVolume(0.0));
+            play_from(ui, state, downloads, controls, events, 0, false, false);
+            request_lyrics(ui, state, events);
+        }
+        if sched_changed {
+            state.jam_scheduled_epoch = pb.track_epoch.clone();
+            state.jam_scheduled_start_at =
+                Some(Instant::now() + Duration::from_millis(future_lead_ms as u64));
+            if state.loaded && !state.opening && state.playing_active {
+                let _ = controls.send(Command::Pause);
+            }
+        }
+        let lbl = format!("Phát sau {:.1}s…", (future_lead_ms as f64) / 1000.0);
+        ui.set_jam_sync_label(lbl.into());
+        return;
+    }
+
+    // Clear any stale hold-pause once the room is already playing.
+    if !state.jam_hold_paused_epoch.is_empty() && pb.is_playing {
+        state.jam_hold_paused_epoch.clear();
+        let vol = f32::from(state.settings.volume) / 100.0;
+        let _ = controls.send(Command::SetVolume(vol));
+    }
 
     if track_changed {
         suppress_jam_broadcast(state, 3500);
@@ -4380,7 +4715,11 @@ fn play_from(
         }
     }
 
-    let vol = f32::from(state.settings.volume) / 100.0;
+    let vol = if !state.jam_hold_paused_epoch.is_empty() || state.jam_scheduled_start_at.is_some() {
+        0.0
+    } else {
+        f32::from(state.settings.volume) / 100.0
+    };
     let spd = f32::from(state.settings.speed) / 100.0;
     let dsp = state.dsp_config();
 
@@ -7721,7 +8060,13 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 {
                     match result {
                         Ok(resolved) => {
-                            let vol = f32::from(state.settings.volume) / 100.0;
+                            let vol = if !state.jam_hold_paused_epoch.is_empty()
+                                || state.jam_scheduled_start_at.is_some()
+                            {
+                                0.0
+                            } else {
+                                f32::from(state.settings.volume) / 100.0
+                            };
                             let spd = f32::from(state.settings.speed) / 100.0;
                             let dsp = state.dsp_config();
                             let media = if bypass_proxy {
@@ -7764,6 +8109,18 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                             player::stop_service();
                             ui.set_engine_state(0);
                             ui.set_playing(false);
+                            if let Some(room) = &state.jam_room
+                                && room.state.playback.sync_phase == "preparing"
+                                && room.state.playback.track.as_ref().is_some_and(|t| t.id == id)
+                            {
+                                let epoch = room.state.playback.track_epoch.clone();
+                                state.jam_failed_track_id = id.clone();
+                                state.jam_hold_paused_epoch.clear();
+                                let vol = f32::from(state.settings.volume) / 100.0;
+                                let _ = controls.send(Command::SetVolume(vol));
+                                report_jam_ready(&mut state, &epoch, "f", "");
+                                ui.set_jam_sync_label("Lỗi tải bài • Bấm Thử lại".into());
+                            }
                             ui.set_status(format!("Không phát được ({id}): {error}").into());
                         }
                     }
@@ -8381,6 +8738,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     state.jam_applied_is_playing = false;
                     state.jam_lyric_offset_ms = 0;
                     state.jam_prebuffered_id.clear();
+                    reset_jam_sync_transient(&mut state);
                     state.jam_last_speed_factor = 1.0;
                     state.jam_suppress_broadcast_until = None;
                     state.jam_last_pll_at = None;
@@ -8402,6 +8760,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     state.jam_applied_is_playing = false;
                     state.jam_lyric_offset_ms = 0;
                     state.jam_prebuffered_id.clear();
+                    reset_jam_sync_transient(&mut state);
                     state.jam_last_speed_factor = 1.0;
                     state.jam_suppress_broadcast_until = None;
                     state.jam_last_pll_at = None;
@@ -8931,6 +9290,25 @@ fn drain_playback_state(
     events: &mpsc::Sender<Event>,
 ) {
     drain_voice_engine(ui, state, controls);
+    // Fire scheduled Jam GO timestamp with high precision (monotonic Instant).
+    if let Some(go_at) = state.jam_scheduled_start_at
+        && Instant::now() >= go_at
+    {
+        state.jam_scheduled_start_at = None;
+        state.jam_hold_paused_epoch.clear();
+        let vol = f32::from(state.settings.volume) / 100.0;
+        suppress_jam_broadcast(state, 2000);
+        let _ = controls.send(Command::SetVolume(vol));
+        if state.loaded {
+            state.last_elapsed_ms = 0;
+            state.pending_seek_ms = 0;
+            let _ = controls.send(Command::Seek(0));
+            if !state.playing_active {
+                let _ = controls.send(Command::Toggle);
+            }
+            state.jam_applied_is_playing = true;
+        }
+    }
     let reports = playback.borrow_mut().drain();
     for (generation, status) in reports {
         if generation != state.playback_generation
@@ -8944,6 +9322,50 @@ fn drain_playback_state(
                 ui.set_engine_state(1);
             }
             Ok(Update::Playing(playing)) => {
+                if !state.jam_hold_paused_epoch.is_empty() && playing {
+                    let hold_epoch = state.jam_hold_paused_epoch.clone();
+                    let still_preparing = state
+                        .jam_room
+                        .as_ref()
+                        .is_some_and(|r| {
+                            r.state.playback.sync_phase == "preparing"
+                                && r.state.playback.track_epoch == hold_epoch
+                        });
+                    state.opening = false;
+                    state.opening_since = None;
+                    state.jam_hold_paused_epoch.clear();
+                    if still_preparing {
+                        let vol = f32::from(state.settings.volume) / 100.0;
+                        let _ = controls.send(Command::Pause);
+                        let _ = controls.send(Command::Seek(0));
+                        let _ = controls.send(Command::SetVolume(vol));
+                        state.playing_active = false;
+                        state.jam_applied_is_playing = false;
+                        ui.set_playing(false);
+                        ui.set_engine_state(1);
+                        report_jam_ready(state, &hold_epoch, "r", "");
+                        continue;
+                    } else if state.jam_scheduled_start_at.is_some() {
+                        let _ = controls.send(Command::Pause);
+                        let _ = controls.send(Command::Seek(0));
+                        state.playing_active = false;
+                        state.jam_applied_is_playing = false;
+                        ui.set_playing(false);
+                        continue;
+                    } else {
+                        let vol = f32::from(state.settings.volume) / 100.0;
+                        let _ = controls.send(Command::SetVolume(vol));
+                    }
+                } else if state.jam_scheduled_start_at.is_some() && playing {
+                    state.opening = false;
+                    state.opening_since = None;
+                    let _ = controls.send(Command::Pause);
+                    let _ = controls.send(Command::Seek(0));
+                    state.playing_active = false;
+                    state.jam_applied_is_playing = false;
+                    ui.set_playing(false);
+                    continue;
+                }
                 let just_opened = state.opening && playing;
                 state.opening = false;
                 state.opening_since = None;
@@ -8967,6 +9389,38 @@ fn drain_playback_state(
                 }
             }
             Ok(Update::Position { elapsed, duration, playing }) => {
+                if !state.jam_hold_paused_epoch.is_empty() && playing {
+                    let hold_epoch = state.jam_hold_paused_epoch.clone();
+                    let still_preparing = state.jam_room.as_ref().is_some_and(|r| {
+                        r.state.playback.sync_phase == "preparing"
+                            && r.state.playback.track_epoch == hold_epoch
+                    });
+                    state.opening = false;
+                    state.opening_since = None;
+                    state.jam_hold_paused_epoch.clear();
+                    if still_preparing {
+                        let vol = f32::from(state.settings.volume) / 100.0;
+                        let _ = controls.send(Command::Pause);
+                        let _ = controls.send(Command::Seek(0));
+                        let _ = controls.send(Command::SetVolume(vol));
+                        state.playing_active = false;
+                        state.jam_applied_is_playing = false;
+                        ui.set_playing(false);
+                        ui.set_engine_state(1);
+                        report_jam_ready(state, &hold_epoch, "r", "");
+                        continue;
+                    } else if state.jam_scheduled_start_at.is_some() {
+                        let _ = controls.send(Command::Pause);
+                        let _ = controls.send(Command::Seek(0));
+                        state.playing_active = false;
+                        state.jam_applied_is_playing = false;
+                        ui.set_playing(false);
+                        continue;
+                    } else {
+                        let vol = f32::from(state.settings.volume) / 100.0;
+                        let _ = controls.send(Command::SetVolume(vol));
+                    }
+                }
                 let just_opened = state.opening && playing;
                 if state.opening {
                     state.opening = false;
@@ -9120,6 +9574,20 @@ fn drain_playback_state(
                 player::stop_service();
                 ui.set_playing(false);
                 ui.set_engine_state(0);
+                if let Some(room) = &state.jam_room
+                    && room.state.playback.sync_phase == "preparing"
+                    && let Some(cur) = state.queue.current()
+                    && room.state.playback.track.as_ref().is_some_and(|t| t.id == cur.id)
+                {
+                    let epoch = room.state.playback.track_epoch.clone();
+                    let tid = cur.id.clone();
+                    state.jam_failed_track_id = tid;
+                    state.jam_hold_paused_epoch.clear();
+                    let vol = f32::from(state.settings.volume) / 100.0;
+                    let _ = controls.send(Command::SetVolume(vol));
+                    report_jam_ready(state, &epoch, "f", "");
+                    ui.set_jam_sync_label("Lỗi tải bài • Bấm Thử lại".into());
+                }
                 let friendly = if error.contains("-1004") || error.contains("Loi doc luong") {
                     "Mất kết nối luồng phát (-1004). Kiểm tra mạng rồi bấm Phát để thử lại.".to_owned()
                 } else {

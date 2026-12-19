@@ -1637,6 +1637,17 @@
     lastSyncSig: "",
     lastVoiceSig: "",
     lastChatSig: "",
+    syncSummary: null,
+    reportedEpoch: "",
+    reportedStatus: "",
+    goTimer: null,
+    scheduledEpoch: "",
+    scheduledStartSrvMs: 0,
+    prepareGuardTimer: null,
+    failedTrackId: "",
+    prewarmQueueSig: "",
+    lockedTicks: 0,
+    fadeTimer: null,
   };
 
   function jamCan(perm) {
@@ -1673,6 +1684,26 @@
     jamState.lastSyncSig = "";
     jamState.lastVoiceSig = "";
     jamState.lastChatSig = "";
+    jamState.syncSummary = null;
+    jamState.reportedEpoch = "";
+    jamState.reportedStatus = "";
+    jamState.scheduledEpoch = "";
+    jamState.scheduledStartSrvMs = 0;
+    jamState.failedTrackId = "";
+    jamState.prewarmQueueSig = "";
+    jamState.lockedTicks = 0;
+    if (jamState.goTimer) {
+      clearTimeout(jamState.goTimer);
+      jamState.goTimer = null;
+    }
+    if (jamState.prepareGuardTimer) {
+      clearTimeout(jamState.prepareGuardTimer);
+      jamState.prepareGuardTimer = null;
+    }
+    if (jamState.fadeTimer) {
+      clearInterval(jamState.fadeTimer);
+      jamState.fadeTimer = null;
+    }
   }
 
   function updateJamIndicators() {
@@ -1797,6 +1828,9 @@
     }
     if (Number.isFinite(Number(data.clockOffsetMs))) jamState.clockOffsetMs = Number(data.clockOffsetMs);
     if (Number.isFinite(Number(data.rttMs))) jamState.rttMs = Number(data.rttMs);
+    if (data.syncSummary && typeof data.syncSummary === "object") {
+      jamState.syncSummary = data.syncSummary;
+    }
 
     // Handle floating reactions (skip historical items when first joining)
     const rxs = jamState.room?.state?.reactions || [];
@@ -1888,12 +1922,29 @@
       updateJamSyncBadgeDom();
       return;
     }
+    const syncPhase = String(pb?.syncPhase || (pb?.isPlaying ? "playing" : "paused"));
+    const srvNow = Date.now() + Number(jamState.clockOffsetMs || 0);
+    const futureLeadMs = pb?.isPlaying && Number(pb?.anchorServerMs || 0) > srvNow + 40
+      ? Number(pb.anchorServerMs) - srvNow
+      : 0;
+
+    if (syncPhase === "preparing") {
+      jamState.lastDriftAction = "preparing";
+      updateJamSyncBadgeDom();
+      return;
+    }
+    if (futureLeadMs > 0) {
+      jamState.lastDriftAction = "scheduled";
+      updateJamSyncBadgeDom();
+      return;
+    }
     if (player.isLoading || deck.readyState < 2 || !isFinite(deck.duration) || deck.duration <= 0) {
       jamState.lastDriftAction = pb.isPlaying ? "loading" : "none";
       updateJamSyncBadgeDom();
       return;
     }
     jamState.loadingTrackId = "";
+    jamState.failedTrackId = "";
     const baseRate = Math.max(0.5, Math.min(2.0, Number(pb.playbackRate || 1.0)));
     const shouldPlay = !!pb.isPlaying;
     setDeckPreservesPitch(deck);
@@ -1903,6 +1954,11 @@
     const corr = computeJamDriftAction(targetMs, actualMs);
     jamState.lastDriftMs = corr.driftMs;
     jamState.lastDriftAction = corr.action;
+    if (shouldPlay && Math.abs(corr.driftMs) <= 40) {
+      jamState.lockedTicks = Math.min(20, (jamState.lockedTicks || 0) + 1);
+    } else {
+      jamState.lockedTicks = 0;
+    }
 
     if (shouldPlay) {
       if (corr.action === "seek" && corr.seekMs != null && Date.now() - jamState.lastDriftSeekAt >= 2500) {
@@ -1945,6 +2001,118 @@
     }
   }
 
+  function clearJamGoTimer() {
+    if (jamState.goTimer) {
+      clearTimeout(jamState.goTimer);
+      jamState.goTimer = null;
+    }
+  }
+
+  function clearJamPrepareGuard() {
+    if (jamState.prepareGuardTimer) {
+      clearTimeout(jamState.prepareGuardTimer);
+      jamState.prepareGuardTimer = null;
+    }
+  }
+
+  function fadeDeckIn(deck, targetVol) {
+    if (!deck) return;
+    if (jamState.fadeTimer) {
+      clearInterval(jamState.fadeTimer);
+      jamState.fadeTimer = null;
+    }
+    const endVol = Math.max(0, Math.min(1, Number(targetVol ?? appState.volume ?? 0.85)));
+    if (appState.muted || endVol <= 0.01) {
+      player.applyVolume();
+      return;
+    }
+    try {
+      deck.volume = 0;
+    } catch {}
+    let step = 0;
+    const totalSteps = 8;
+    jamState.fadeTimer = setInterval(() => {
+      step++;
+      const frac = Math.min(1, step / totalSteps);
+      try {
+        deck.volume = Math.max(0, Math.min(1, endVol * frac));
+      } catch {}
+      if (step >= totalSteps) {
+        clearInterval(jamState.fadeTimer);
+        jamState.fadeTimer = null;
+        player.applyVolume();
+      }
+    }, 30);
+  }
+
+  function reportJamReady(epoch, status = "r") {
+    if (!jamState.inRoom || !epoch) return;
+    if (jamState.reportedEpoch === epoch && jamState.reportedStatus === status) return;
+    jamState.reportedEpoch = epoch;
+    jamState.reportedStatus = status;
+    api("/api/jam/sync/ready", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ epoch, status }),
+    })
+      .then((snap) => {
+        if (snap && jamState.inRoom) applyJamSnapshot(snap);
+      })
+      .catch(() => {
+        if (jamState.reportedEpoch === epoch && jamState.reportedStatus === status) {
+          jamState.reportedStatus = "";
+        }
+      });
+  }
+
+  window.__jamOnTrackLoadFailed = (track) => {
+    if (!jamState.inRoom || !jamState.room) return false;
+    const pb = jamState.room.state?.playback || {};
+    const curJamTrack = pb.track;
+    if (!curJamTrack || !track || curJamTrack.id !== track.id) return false;
+    clearJamPrepareGuard();
+    jamState.loadingTrackId = "";
+    jamState.failedTrackId = track.id;
+    jamState.lastDriftAction = "failed";
+    if (pb.syncPhase === "preparing" && pb.trackEpoch) {
+      reportJamReady(pb.trackEpoch, "f");
+    }
+    updateJamSyncBadgeDom();
+    if (appState.view === "jam") renderJamView();
+    return true;
+  };
+
+  function prewarmJamTopQueue(upcomingTracks) {
+    const top = (upcomingTracks || []).slice(0, 3).filter((t) => t && t.id && t.source !== "local");
+    if (!top.length) return;
+    const sig = top.map((t) => t.id).join(",");
+    if (jamState.prewarmQueueSig === sig) return;
+    jamState.prewarmQueueSig = sig;
+    fetch("/api/prefetch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids: top.map((t) => t.id) }),
+    })
+      .then((r) => r.json())
+      .then((data) => {
+        Object.assign(appState.prefetchStatuses, data.statuses || {});
+        if (top[0]) player.preloadStandbyIfReady(top[0]);
+      })
+      .catch(() => {});
+    fetch("/api/lyrics/prefetch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        tracks: top.slice(0, 2).map((t) => ({
+          id: t.id || "",
+          title: t.title || "",
+          artist: t.artist || "",
+          duration: Number(t.duration || 0),
+        })),
+      }),
+    }).catch(() => {});
+  }
+
   function syncJamAudioAndLyrics() {
     if (!jamState.inRoom || !jamState.room) return;
     const st = jamState.room.state || {};
@@ -1953,6 +2121,10 @@
     if (appState.lyricsData && Math.abs((appState.lyricsData.offset || 0) - jamOffsetSec) >= 0.05) {
       appState.lyricsData.offset = jamOffsetSec;
     }
+
+    // Continuously pre-warm top 3 tracks in shared queue so track switches are near-instant!
+    const upcomingTracks = (st.queue || []).map((q) => q.track).filter(Boolean);
+    prewarmJamTopQueue(upcomingTracks);
 
     const track = pb.track;
     if (!track || !track.id) return;
@@ -1970,8 +2142,13 @@
       }
     }
 
+    const syncPhase = String(pb.syncPhase || (pb.isPlaying ? "playing" : "paused"));
+    const epoch = String(pb.trackEpoch || "");
+    const srvNow = Date.now() + Number(jamState.clockOffsetMs || 0);
+    const anchorSrv = Number(pb.anchorServerMs || 0);
+    const startDelayMs = pb.isPlaying && anchorSrv > srvNow + 35 ? anchorSrv - srvNow : 0;
+
     // Keep Sora PC queue aligned with Jam track + upcoming shared queue
-    const upcomingTracks = (st.queue || []).map((q) => q.track).filter(Boolean);
     jamState.applyingRemote = true;
     try {
       const deck = player.active;
@@ -1979,6 +2156,121 @@
       const shouldPlay = !!pb.isPlaying;
       const trackChanged = !curTrack || curTrack.id !== track.id;
       const deckUnloaded = !deck.src || !!deck.error || deck.readyState === 0;
+
+      // === PHASE 1: TWO-PHASE READY-BARRIER (hold everyone at 00:00 until ready or deadline) ===
+      if (syncPhase === "preparing") {
+        clearJamGoTimer();
+        jamState.scheduledEpoch = "";
+        jamState.scheduledStartSrvMs = 0;
+        if (trackChanged || deckUnloaded) {
+          appState.queue = [track, ...upcomingTracks];
+          appState.currentIndex = 0;
+          jamState.lastSyncedTrackId = track.id;
+          jamState.loadingTrackId = track.id;
+          jamState.failedTrackId = "";
+          jamState.prebufferedTrackId = "";
+          suppressJamBroadcast(4000);
+          player.loadAndPlay(0, { autoplay: false });
+          const loadToken = player.playToken;
+          const targetDeck = player.active;
+          const onReady = () => {
+            if (!jamState.inRoom || player.playToken !== loadToken || appState.queue[appState.currentIndex]?.id !== track.id) return;
+            clearJamPrepareGuard();
+            jamState.loadingTrackId = "";
+            const seekSec = Math.max(0, Number(pb.anchorPositionMs || 0) / 1000);
+            try {
+              if (isFinite(targetDeck.duration) && targetDeck.duration > 0) {
+                targetDeck.currentTime = Math.min(targetDeck.duration - 0.1, seekSec);
+              }
+            } catch {}
+            reportJamReady(epoch, "r");
+          };
+          const onErr = () => {
+            if (player.playToken !== loadToken) return;
+            clearJamPrepareGuard();
+            jamState.loadingTrackId = "";
+            jamState.failedTrackId = track.id;
+            reportJamReady(epoch, "f");
+          };
+          clearJamPrepareGuard();
+          jamState.prepareGuardTimer = setTimeout(() => {
+            if (player.playToken === loadToken && targetDeck.readyState < 2 && jamState.inRoom) {
+              jamState.failedTrackId = track.id;
+              reportJamReady(epoch, "f");
+            }
+          }, 7000);
+          if (targetDeck.readyState >= 2) {
+            onReady();
+          } else {
+            targetDeck.addEventListener("canplay", onReady, { once: true });
+            targetDeck.addEventListener("error", onErr, { once: true });
+          }
+        } else if (deck.readyState >= 2) {
+          if (!deck.paused) {
+            suppressJamBroadcast(1200);
+            player.isPlayingIntent = false;
+            deck.pause();
+          }
+          clearJamPrepareGuard();
+          jamState.loadingTrackId = "";
+          reportJamReady(epoch, "r");
+        }
+        jamState.lastDriftAction = "preparing";
+        updateJamSyncBadgeDom();
+        updateTransportUI();
+        return;
+      }
+
+      // === PHASE 2A: SCHEDULED FUTURE GO (all devices open sound at exact same t = 0!) ===
+      if (shouldPlay && startDelayMs > 0) {
+        if (trackChanged || deckUnloaded) {
+          appState.queue = [track, ...upcomingTracks];
+          appState.currentIndex = 0;
+          jamState.lastSyncedTrackId = track.id;
+          jamState.loadingTrackId = track.id;
+          suppressJamBroadcast(3500);
+          player.loadAndPlay(0, { autoplay: false });
+        }
+        if (!deck.paused) {
+          suppressJamBroadcast(1200);
+          player.isPlayingIntent = false;
+          deck.pause();
+        }
+        const needSchedule = jamState.scheduledEpoch !== epoch || Math.abs(jamState.scheduledStartSrvMs - anchorSrv) > 80;
+        if (needSchedule) {
+          clearJamGoTimer();
+          jamState.scheduledEpoch = epoch;
+          jamState.scheduledStartSrvMs = anchorSrv;
+          const fireMs = Math.max(0, anchorSrv - (Date.now() + Number(jamState.clockOffsetMs || 0)));
+          const fireToken = player.playToken;
+          jamState.goTimer = setTimeout(() => {
+            jamState.goTimer = null;
+            if (!jamState.inRoom || player.playToken !== fireToken) return;
+            const livePb = jamState.room?.state?.playback || pb;
+            if (!livePb.isPlaying) return;
+            const d = player.active;
+            const startSec = Math.max(0, Number(livePb.anchorPositionMs || 0) / 1000);
+            suppressJamBroadcast(2000);
+            try {
+              if (isFinite(d.duration) && d.duration > 0) {
+                d.currentTime = Math.min(d.duration - 0.1, startSec);
+              }
+            } catch {}
+            player.isPlayingIntent = true;
+            player.applyVolume();
+            d.play().catch(() => {});
+            jamState.lastDriftMs = 0;
+            jamState.lastDriftAction = "none";
+            jamState.lastDriftSeekAt = Date.now();
+            updateJamSyncBadgeDom();
+            updateTransportUI();
+          }, fireMs);
+        }
+        jamState.lastDriftAction = "scheduled";
+        updateJamSyncBadgeDom();
+        updateTransportUI();
+        return;
+      }
 
       if (player.isLoading && jamState.loadingTrackId === track.id && !trackChanged) {
         if (!shouldPlay && !deck.paused) {
@@ -1993,13 +2285,16 @@
       }
 
       if (trackChanged || (shouldPlay && deckUnloaded)) {
+        clearJamGoTimer();
         appState.queue = [track, ...upcomingTracks];
         appState.currentIndex = 0;
         jamState.lastSyncedTrackId = track.id;
         jamState.loadingTrackId = track.id;
+        jamState.failedTrackId = "";
         jamState.prebufferedTrackId = "";
         suppressJamBroadcast(3500);
-        player.loadAndPlay(0, { autoplay: shouldPlay });
+        // Late-joiner / catch-up: load paused, seek to predicted target, then fade-in cleanly!
+        player.loadAndPlay(0, { autoplay: false });
         const loadToken = player.playToken;
         const targetDeck = player.active;
         const doJoinSeek = () => {
@@ -2012,12 +2307,23 @@
             try {
               targetDeck.currentTime = Math.max(
                 0,
-                Math.min(targetDeck.duration - 0.1, (liveTarget + (livePb.isPlaying ? 60 : 0)) / 1000)
+                Math.min(targetDeck.duration - 0.1, (liveTarget + (livePb.isPlaying ? 80 : 0)) / 1000)
               );
               jamState.lastDriftSeekAt = Date.now();
               jamState.lastDriftMs = 0;
               jamState.lastDriftAction = "none";
             } catch {}
+          }
+          if (livePb.isPlaying) {
+            player.isPlayingIntent = true;
+            try {
+              targetDeck.volume = 0;
+            } catch {}
+            targetDeck.play().then(() => fadeDeckIn(targetDeck, appState.volume)).catch(() => {
+              player.applyVolume();
+            });
+          } else {
+            player.applyVolume();
           }
           runJamDriftLock();
         };
@@ -2051,6 +2357,7 @@
       if (shouldPlay && deck.paused) {
         suppressJamBroadcast(2000);
         player.isPlayingIntent = true;
+        player.applyVolume();
         deck.play().catch(() => {});
       } else if (!shouldPlay && !deck.paused) {
         suppressJamBroadcast(2000);
@@ -2184,8 +2491,14 @@
         }
       }
       if (jamState.inRoom) {
-        const isPlay = !!jamState.room?.state?.playback?.isPlaying;
-        const interval = isPlay ? 1000 : 2200;
+        const pb = jamState.room?.state?.playback || {};
+        const isPreparing = pb.syncPhase === "preparing";
+        const isPlay = !!pb.isPlaying;
+        const srvNow = Date.now() + Number(jamState.clockOffsetMs || 0);
+        const waitingGo = isPlay && Number(pb.anchorServerMs || 0) > srvNow + 40;
+        let interval = 2200;
+        if (isPreparing || waitingGo) interval = 350;
+        else if (isPlay) interval = jamState.lockedTicks >= 3 ? 1600 : 1000;
         jamState.pollTimer = setTimeout(loop, interval);
       }
     };
@@ -2235,6 +2548,21 @@
     const absD = Math.abs(jamState.lastDriftMs || 0);
     const rtt = Number(jamState.rttMs || 0);
     const pb = jamState.room?.state?.playback;
+    const sum = jamState.syncSummary || {};
+    if (jamState.failedTrackId && pb?.track?.id === jamState.failedTrackId) {
+      return { cls: "lag", text: "Lỗi tải bài • Bấm Thử lại" };
+    }
+    if (pb?.syncPhase === "preparing") {
+      const rCnt = Number(sum.readyCount || 0);
+      const aCnt = Math.max(1, Number(sum.activeCount || jamState.members.filter((m) => m.online).length || 1));
+      const rem = sum.remainingMs ? ` (${Math.ceil(Number(sum.remainingMs) / 1000)}s)` : "";
+      return { cls: "warn", text: `Chờ sẵn sàng ${rCnt}/${aCnt}${rem}` };
+    }
+    const srvNow = Date.now() + Number(jamState.clockOffsetMs || 0);
+    if (pb?.isPlaying && Number(pb.anchorServerMs || 0) > srvNow + 40) {
+      const s = ((Number(pb.anchorServerMs) - srvNow) / 1000).toFixed(1);
+      return { cls: "ok", text: `Phát sau ${s}s…` };
+    }
     const isBuf =
       jamState.lastDriftAction === "loading" ||
       (!!pb?.isPlaying && (player.isLoading || !player.active?.src || player.active?.readyState < 2));
@@ -2678,9 +3006,20 @@
                   ${(tr?.thumbnail || ytFallbackThumb(tr)) ? `<img src="${esc(tr.thumbnail || ytFallbackThumb(tr))}" alt="" onerror="if('${esc(ytFallbackThumb(tr))}' && this.src!=='${esc(ytFallbackThumb(tr))}') this.src='${esc(ytFallbackThumb(tr))}'; else this.style.visibility='hidden'" />` : `<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.4"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>`}
                 </div>
                 <div class="jam-deck-meta">
-                  <div class="jam-deck-kicker">${pb.isPlaying ? "Đang phát đồng bộ" : "Đang tạm dừng"}</div>
+                  <div class="jam-deck-kicker">${
+                    pb.syncPhase === "preparing"
+                      ? `Đang chờ mọi người sẵn sàng (${Number(jamState.syncSummary?.readyCount || 0)}/${Math.max(1, Number(jamState.syncSummary?.activeCount || 1))})`
+                      : pb.isPlaying
+                      ? "Đang phát đồng bộ"
+                      : "Đang tạm dừng"
+                  }</div>
                   <div class="jam-deck-title">${esc(tr ? tr.title : "Chưa có bài hát nào")}</div>
                   <div class="jam-deck-artist">${esc(tr ? tr.artist : "Thêm bài hát vào hàng đợi bên dưới để bắt đầu")}</div>
+                  ${
+                    jamState.failedTrackId && tr?.id === jamState.failedTrackId
+                      ? `<button class="chip-btn jam-retry-btn" id="btn-jam-retry-track">Không tải được bài này · Thử lại</button>`
+                      : ""
+                  }
                 </div>
                 <div class="jam-deck-controls">
                   <button class="play-btn jam-play-btn" id="btn-jam-toggle-play" ${!canCtrl || !tr ? "disabled" : ""} title="${canCtrl ? "Phát / Tạm dừng đồng bộ" : "Bạn chưa có quyền điều khiển"}">
@@ -2719,6 +3058,14 @@
                     <span class="jam-step-val" id="jam-aoff-val">${jamState.audioOffsetMs >= 0 ? "+" : ""}${jamState.audioOffsetMs}ms</span>
                     <button class="jam-step-btn" id="btn-jam-aoff-plus">+</button>
                   </div>
+                  ${canCtrl ? `
+                    <select class="jam-sync-mode-select" id="jam-sync-mode-sel" title="Chế độ chờ sẵn sàng trước khi phát">
+                      <option value="auto" ${(pb.syncMode || "auto") === "auto" ? "selected" : ""}>Đồng bộ: Tự động</option>
+                      <option value="strict" ${pb.syncMode === "strict" ? "selected" : ""}>Chờ đủ 100%</option>
+                      <option value="quorum" ${pb.syncMode === "quorum" ? "selected" : ""}>Quorum 80%</option>
+                      <option value="live" ${pb.syncMode === "live" ? "selected" : ""}>Phát ngay (Live)</option>
+                    </select>
+                  ` : ""}
                 </div>
                 <div class="jam-rx-bar">
                   ${JAM_REACTIONS.map((em) => `<button class="jam-rx-btn" data-jrx="${em}" title="Thả cảm xúc ${em}">${em}</button>`).join("")}
@@ -2819,7 +3166,15 @@
                             <span class="jam-plat-tag">${m.platform === "mobile" ? "Mobile" : "PC"}</span>
                           </div>
                         </div>
-                        <span class="jam-online-dot ${m.online ? "on" : ""}" title="${m.online ? "Đang trực tuyến" : "Tạm vắng"}"></span>
+                        ${(() => {
+                          if (pb.syncPhase === "preparing" && m.online) {
+                            const rSt = (pb.readyMap || {})[m.uid] || "b";
+                            const lbl = rSt === "r" ? "Sẵn sàng" : rSt === "f" ? "Lỗi tải" : "Đang tải…";
+                            const cls = rSt === "r" ? "ready" : rSt === "f" ? "fail" : "loading";
+                            return `<span class="jam-ready-chip ${cls}" title="${lbl}">${lbl}</span>`;
+                          }
+                          return `<span class="jam-online-dot ${m.online ? "on" : ""}" title="${m.online ? "Đang trực tuyến" : "Tạm vắng"}"></span>`;
+                        })()}
                       </div>`;
                   }).join("")}
                 </div>
@@ -2910,6 +3265,32 @@
     };
     $("#btn-jam-aoff-minus")?.addEventListener("click", () => stepAudioOffset(-25));
     $("#btn-jam-aoff-plus")?.addEventListener("click", () => stepAudioOffset(25));
+
+    $("#jam-sync-mode-sel")?.addEventListener("change", async (e) => {
+      const mode = e.target.value;
+      try {
+        const data = await api("/api/jam/sync/mode", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mode }),
+        });
+        applyJamSnapshot(data);
+        toast("Đã cập nhật chế độ đồng bộ phòng Jam");
+      } catch {
+        toast("Không đổi được chế độ đồng bộ");
+      }
+    });
+
+    $("#btn-jam-retry-track")?.addEventListener("click", () => {
+      const curTr = jamState.room?.state?.playback?.track;
+      if (!curTr) return;
+      jamState.failedTrackId = "";
+      jamState.reportedStatus = "";
+      jamState.loadingTrackId = curTr.id;
+      suppressJamBroadcast(3500);
+      player.loadAndPlay(0, { autoplay: !!jamState.room?.state?.playback?.isPlaying, refresh: true });
+      renderJamView();
+    });
 
     stage.querySelectorAll(".jam-rx-btn[data-jrx]").forEach((b) => {
       b.addEventListener("click", () => sendJamReaction(b.dataset.jrx));

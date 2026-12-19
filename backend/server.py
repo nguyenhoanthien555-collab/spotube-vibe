@@ -1401,6 +1401,16 @@ class JamVoiceStateBody(BaseModel):
     speaking: bool | None = None
 
 
+class JamSyncReadyBody(BaseModel):
+    epoch: str = ""
+    status: str = "r"
+    resolvedTrackId: str = ""
+
+
+class JamSyncModeBody(BaseModel):
+    mode: str = "auto"
+
+
 class JamVoiceSignalBody(BaseModel):
     toUid: str
     sessionId: str
@@ -1469,6 +1479,22 @@ def api_jam_playback(body: JamPlaybackBody) -> dict[str, Any]:
             playback_rate=body.playbackRate,
             lyric_offset_ms=body.lyricOffsetMs,
         )
+    except Exception as exc:
+        raise _jam_error(exc) from None
+
+
+@app.post("/api/jam/sync/ready")
+def api_jam_sync_ready(body: JamSyncReadyBody) -> dict[str, Any]:
+    try:
+        return sora_jam.report_sync_ready(body.epoch, body.status, body.resolvedTrackId)
+    except Exception as exc:
+        raise _jam_error(exc) from None
+
+
+@app.post("/api/jam/sync/mode")
+def api_jam_sync_mode(body: JamSyncModeBody) -> dict[str, Any]:
+    try:
+        return sora_jam.set_sync_mode(body.mode)
     except Exception as exc:
         raise _jam_error(exc) from None
 

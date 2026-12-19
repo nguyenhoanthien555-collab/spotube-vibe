@@ -1,5 +1,24 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Sora Jam Phase A — Ready-Barrier, Pre-warm Top-3 & Đồng Bộ Quy Mô Lớn (`2026-12-19 18:34 (+07:00)`)
+
+- **Mục tiêu**: Giải quyết triệt để tình trạng chủ phòng phát nhạc trước trong khi thành viên đang tải rồi bị giật/seek đuổi theo, đảm bảo khả năng mở rộng mượt từ `2 → 5 → 20 → 50+` thành viên mà **không** cần sửa hay redeploy `firestore.rules` (tương thích ngược 100% với JSON phòng cũ).
+- **Kiến trúc Ready-Barrier hai pha (`auto` scaling)**:
+  - `≤ 6` thành viên (`strict`): chờ đủ `100%` thiết bị online tải xong (trừ máy báo `"f"` lỗi tải, tối đa `7.5s` deadline).
+  - `7–15` thành viên (`quorum`): chờ `≥ 80%` thiết bị đủ điều kiện sẵn sàng.
+  - `> 15` thành viên (`live`): phát ngay kèm mốc tương lai `anchorServerMs = srvNow + 1500..2000ms` và fade-in `240ms` cho người vào muộn.
+- **Thay đổi chính**:
+  - **PC Backend ([backend/sora_jam.py](backend/sora_jam.py), [backend/server.py](backend/server.py))**: thêm `syncPhase`, `trackEpoch` (`ep_xxxxxxxx`), `prepareDeadlineMs`, `readyMap` (`"b"|"r"|"f"`), `syncMode`, `resolvedTrackId`; `resolve_effective_sync_mode()` & `evaluate_sync_barrier()`; cửa sổ trượt **min-RTT 5 mẫu** (60s) trong `ClockSync`; auto-commit GO khi barrier đạt hoặc hết hạn; thêm endpoint `POST /api/jam/sync/ready` và `POST /api/jam/sync/mode`.
+  - **PC Frontend ([frontend/app.js](frontend/app.js), [frontend/features.js](frontend/features.js), [frontend/styles.css](frontend/styles.css))**: chặn tự động skip cục bộ khi bài lỗi trong Jam (`__jamOnTrackLoadFailed`), thêm Pre-warm Top-3 hàng đợi + Standby Deck, Phase 1 tải tạm dừng & báo `"r"/"f"`, Phase 2A hẹn giờ `setTimeout` đúng `anchorServerMs`, fade-in `240ms` cho late-joiner, polling thích ứng (`350ms` preparing / `1000ms` adjusting / `1600ms` locked), selector `#jam-sync-mode-sel` (SVG chevron chuẩn Obsidian), chip trạng thái `.jam-ready-chip` (`Sẵn sàng` / `Đang tải…` / `Lỗi tải`) và nút `#btn-jam-retry-track`.
+  - **Mobile ([mobile/src/jam.rs](mobile/src/jam.rs), [mobile/app/src/jam_client.rs](mobile/app/src/jam_client.rs), [mobile/app/src/lib.rs](mobile/app/src/lib.rs))**: đồng bộ byte-exact wire contract `trackEpoch: String` (`"ep_xxxxxxxx"`), `syncPhase` (gồm `"paused"`), `evaluate_sync_barrier()` (`eligible = active - failed`), `ClockSync` min-RTT 5 mẫu không cấp phát heap (giữ nguyên `Copy`), `begin_track_prepare()` / `report_sync_ready()` / `commit_sync_go()`, mute-load tạm dừng suốt pha `preparing` để tránh lọt tiếng trước giờ G, hẹn giờ `Instant` đơn điệu cho mốc tương lai `anchor_server_ms`, báo `"f"` ngay khi lỗi stream/ExoPlayer, pre-warm Top-2 hàng đợi.
+- **Kiểm chứng thực tế**:
+  - JS syntax: `node --check frontend/app.js` & `frontend/features.js` → `JS_SYNTAX_OK`.
+  - Python unit tests ([tests/test_sora_jam_and_mood.py](tests/test_sora_jam_and_mood.py) + audio/playback/stream/cloud/mobile_google): **38/38 OK** ở cả `FAST_ANYTHING_DISABLE=0` và `=1`.
+  - Rust core unit tests (`cargo test --manifest-path mobile/Cargo.toml --offline`): **49/49 OK** (`31` unit + `4` downloads + `5` lyrics_parity + `9` queue_parity).
+  - Android `x86_64` debug APK (`cargo apk2 build`): biên dịch, align & sign sạch (**0 Rust errors, 0 Rust warnings**).
+  - Playwright Chrome kiểm định Jam Stage thực tế (`pc_jam_sync_preparing.png`, `pc_jam_sync_retry.png`): `ok: true`, `0` console/page errors, hiển thị đầy đủ `ĐANG CHỜ MỌI NGƯỜI SẴN SÀNG (1/3)`, selector `Đồng bộ: Tự động`, 3 chip `Sẵn sàng` / `Đang tải…` / `Lỗi tải`, nút `Không tải được bài này · Thử lại`.
+  - Đã đồng bộ 5 file PC cập nhật sang `E:\Spotube\` (`E_SPOTUBE_SYNC_OK`); giữ nguyên `data/`, `.venv/`, `E:\Spotube_released` (chưa nâng version chờ anh duyệt phát hành `v1.11.1` / `v0.8.1`).
+
 ### Hotfix: Chặn bật cửa sổ Terminal khi fallback HLS & sửa lỗi phát nhạc HLS/AAC (`2026-12-19 18:01 (+07:00)`)
 
 - **Nguyên nhân gốc đã bắt trực tiếp trên `Merry Christmas Mr. Lawrence` (`1OZDaRhHHyM`)**:

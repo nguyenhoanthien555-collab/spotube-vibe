@@ -47,12 +47,14 @@ from backend.sora_jam import (
     delete_role_in_state,
     encode_member_fields,
     encode_room_fields,
+    evaluate_sync_barrier,
     format_guest_name,
     generate_room_code,
     is_valid_room_code,
     member_has_permission,
     normalize_room_code,
     parse_iso_timestamp_ms,
+    resolve_effective_sync_mode,
     update_role_in_state,
     validate_role_color,
 )
@@ -901,6 +903,131 @@ class SoraJamAndMoodTests(unittest.TestCase):
             self.assertLessEqual(len(encoded["stateJson"]["stringValue"]), 220_000)
             self.assertEqual(len(decoded["state"]["queue"]), 40)
             self.assertLess(len(decoded["state"]["memberAvatars"]), 18)
+
+    def test_sync_barrier_modes_failed_timeout_and_clock_window(self) -> None:
+        self.assertEqual(resolve_effective_sync_mode("auto", 2), "strict")
+        self.assertEqual(resolve_effective_sync_mode("auto", 6), "strict")
+        self.assertEqual(resolve_effective_sync_mode("auto", 7), "quorum")
+        self.assertEqual(resolve_effective_sync_mode("auto", 15), "quorum")
+        self.assertEqual(resolve_effective_sync_mode("auto", 16), "live")
+        self.assertEqual(resolve_effective_sync_mode("live", 2), "live")
+        self.assertEqual(resolve_effective_sync_mode("strict", 20), "strict")
+
+        now_ms = 2_000_000
+        members2 = [
+            {"uid": "u0", "lastSeenMs": now_ms},
+            {"uid": "u1", "lastSeenMs": now_ms},
+        ]
+        pb = {
+            "syncPhase": "preparing",
+            "trackEpoch": 1,
+            "prepareDeadlineMs": now_ms + 7_500,
+            "readyMap": {"u0": "r"},
+            "syncMode": "auto",
+        }
+        s1 = evaluate_sync_barrier(pb, members2, now_ms)
+        self.assertEqual(s1["effectiveMode"], "strict")
+        self.assertEqual(s1["readyCount"], 1)
+        self.assertEqual(s1["eligibleCount"], 2)
+        self.assertFalse(s1["shouldCommitGo"])
+
+        # Failed member never blocks room (excluded from eligibleCount)
+        pb["readyMap"]["u1"] = "f"
+        s2 = evaluate_sync_barrier(pb, members2, now_ms)
+        self.assertEqual(s2["failedCount"], 1)
+        self.assertEqual(s2["eligibleCount"], 1)
+        self.assertTrue(s2["shouldCommitGo"])
+
+        # Timeout auto-GO even while still buffering
+        pb["readyMap"]["u1"] = "b"
+        s3 = evaluate_sync_barrier(pb, members2, now_ms + 7_600)
+        self.assertTrue(s3["shouldCommitGo"])
+
+        # Quorum 80% for 10 eligible members = 8 ready
+        members10 = [{"uid": f"u{i}", "lastSeenMs": now_ms} for i in range(10)]
+        pb["readyMap"] = {f"u{i}": "r" for i in range(7)}
+        self.assertFalse(evaluate_sync_barrier(pb, members10, now_ms)["shouldCommitGo"])
+        pb["readyMap"]["u7"] = "r"
+        sq = evaluate_sync_barrier(pb, members10, now_ms)
+        self.assertEqual(sq["effectiveMode"], "quorum")
+        self.assertEqual(sq["readyCount"], 8)
+        self.assertEqual(sq["eligibleCount"], 10)
+        self.assertTrue(sq["shouldCommitGo"])
+
+        # ClockSync min-RTT sliding window rejects noisy spike
+        cs = ClockSync()
+        self.assertTrue(cs.update_from_server_ms(10_000, 10_040, 11_020, precise=True))  # rtt=40, off=1000
+        self.assertEqual(cs.rtt_ms, 40)
+        self.assertEqual(cs.offset_ms, 1000)
+        self.assertTrue(cs.update_from_server_ms(12_000, 12_400, 13_300, precise=True))  # rtt=400 spike
+        self.assertEqual(cs.rtt_ms, 40)
+        self.assertEqual(cs.offset_ms, 1000)
+
+        # Legacy playback JSON missing barrier fields decodes cleanly
+        legacy_fields = encode_room_fields(
+            room_code="XYZ234",
+            name="Legacy",
+            host_uid="u0",
+            revision=1,
+            created_at_ms=1000,
+            updated_at_ms=1000,
+            state={
+                "playback": {
+                    "track": None,
+                    "isPlaying": False,
+                    "anchorPositionMs": 0,
+                    "anchorServerMs": 0,
+                    "playbackRate": 1.0,
+                    "lyricOffsetMs": 0,
+                }
+            },
+        )
+        decoded = decode_room_doc({"fields": legacy_fields})
+        self.assertEqual(decoded["state"]["playback"]["syncPhase"], "idle")
+        self.assertEqual(decoded["state"]["playback"]["syncMode"], "auto")
+        self.assertEqual(decoded["state"]["playback"]["readyMap"], {})
+
+        # End-to-end 2-client barrier lifecycle
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            world = _FakeFirebaseWorld()
+            host = SoraJamService(tmp_path / "host")
+            host._http = world  # type: ignore[assignment]
+            guest = SoraJamService(tmp_path / "guest")
+            guest._http = world  # type: ignore[assignment]
+
+            created = host.create_room("Sync Room")
+            code = created["room"]["roomCode"]
+            guest.join_room(code)
+
+            prep = host.control_playback("set_track", track=_sample_track("sync1111111", "Barrier Track", "Artist"), is_playing=True)
+            pb_prep = prep["room"]["state"]["playback"]
+            self.assertEqual(pb_prep["syncPhase"], "preparing")
+            self.assertFalse(pb_prep["isPlaying"])
+            epoch = pb_prep["trackEpoch"]
+            self.assertTrue(str(epoch).startswith("ep_"))
+            self.assertEqual(prep["syncSummary"]["activeCount"], 2)
+
+            # Host reports ready -> still waiting for guest
+            after_host = host.report_sync_ready(epoch, "r")
+            self.assertEqual(after_host["room"]["state"]["playback"]["syncPhase"], "preparing")
+            self.assertFalse(after_host["room"]["state"]["playback"]["isPlaying"])
+
+            # Guest reports ready -> auto-commits GO with future anchorServerMs!
+            after_guest = guest.report_sync_ready(epoch, "r")
+            pb_go = after_guest["room"]["state"]["playback"]
+            self.assertEqual(pb_go["syncPhase"], "playing")
+            self.assertTrue(pb_go["isPlaying"])
+            self.assertEqual(pb_go["anchorPositionMs"], 0)
+            self.assertGreater(pb_go["anchorServerMs"], after_guest["serverNowMs"])
+
+            # Switch syncMode to live -> starts directly without preparing phase
+            host.set_sync_mode("live")
+            live_snap = host.control_playback("set_track", track=_sample_track("live2222222", "Live Track", "Artist"), is_playing=True)
+            pb_live = live_snap["room"]["state"]["playback"]
+            self.assertEqual(pb_live["syncPhase"], "playing")
+            self.assertTrue(pb_live["isPlaying"])
+            self.assertGreater(pb_live["anchorServerMs"], live_snap["serverNowMs"])
 
 
 if __name__ == "__main__":

@@ -48,10 +48,27 @@ pub const DRIFT_NUDGE_MIN: f64 = 0.015;
 pub const DRIFT_NUDGE_MAX: f64 = 0.06;
 pub const CLOCK_RESYNC_INTERVAL_MS: i64 = 5 * 60 * 1000;
 
+pub const SYNC_ACTIVE_TTL_MS: i64 = 35_000;
+pub const SYNC_PREPARE_TIMEOUT_MS: i64 = 7_500;
+pub const SYNC_GO_LEAD_SMALL_MS: i64 = 1_500;
+pub const SYNC_GO_LEAD_LARGE_MS: i64 = 2_000;
+pub const MAX_SYNC_READY_ENTRIES: usize = 64;
+pub const SYNC_MODES: &[&str] = &["auto", "strict", "quorum", "live"];
+pub const SYNC_PHASES: &[&str] = &["idle", "preparing", "playing", "paused"];
+pub const SYNC_READY_STATES: &[&str] = &["b", "r", "f"];
+
 static ENTROPY_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 fn default_playback_rate() -> f64 {
     1.0
+}
+
+fn default_sync_phase() -> String {
+    "idle".into()
+}
+
+fn default_sync_mode() -> String {
+    "auto".into()
 }
 
 fn default_platform() -> String {
@@ -228,6 +245,10 @@ pub fn make_voice_session_id(uid: &str) -> String {
     generate_item_id("vs", uid)
 }
 
+pub fn make_track_epoch() -> String {
+    generate_item_id("ep", "sora-jam-epoch")
+}
+
 pub fn format_chat_hhmm(sent_at_ms: i64) -> String {
     if sent_at_ms <= 0 {
         return String::new();
@@ -287,6 +308,14 @@ pub struct JamPlayback {
     #[serde(default = "default_playback_rate")]
     pub playback_rate: f64,
     pub lyric_offset_ms: i32,
+    #[serde(default = "default_sync_phase")]
+    pub sync_phase: String,
+    pub track_epoch: String,
+    pub prepare_deadline_ms: i64,
+    pub ready_map: std::collections::BTreeMap<String, String>,
+    #[serde(default = "default_sync_mode")]
+    pub sync_mode: String,
+    pub resolved_track_id: String,
 }
 
 impl Default for JamPlayback {
@@ -298,7 +327,138 @@ impl Default for JamPlayback {
             anchor_server_ms: 0,
             playback_rate: 1.0,
             lyric_offset_ms: 0,
+            sync_phase: default_sync_phase(),
+            track_epoch: String::new(),
+            prepare_deadline_ms: 0,
+            ready_map: std::collections::BTreeMap::new(),
+            sync_mode: default_sync_mode(),
+            resolved_track_id: String::new(),
         }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SyncBarrierSummary {
+    pub effective_mode: &'static str,
+    pub active_count: usize,
+    pub ready_count: usize,
+    pub failed_count: usize,
+    pub pending_count: usize,
+    pub required_count: usize,
+    pub should_commit_go: bool,
+    pub lead_ms: i64,
+    pub deadline_remaining_ms: i64,
+}
+
+pub fn normalize_sync_mode(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "strict" => "strict",
+        "quorum" => "quorum",
+        "live" => "live",
+        _ => "auto",
+    }
+}
+
+pub fn resolve_effective_sync_mode(sync_mode: &str, active_count: usize) -> &'static str {
+    match normalize_sync_mode(sync_mode) {
+        "strict" => "strict",
+        "quorum" => "quorum",
+        "live" => "live",
+        _ => {
+            if active_count <= 6 {
+                "strict"
+            } else if active_count <= 15 {
+                "quorum"
+            } else {
+                "live"
+            }
+        }
+    }
+}
+
+pub fn active_member_uids(
+    members: &[JamMember],
+    now_server_ms: i64,
+    host_uid: &str,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for m in members {
+        if m.uid.is_empty() {
+            continue;
+        }
+        let fresh = m.last_seen_ms <= 0
+            || now_server_ms <= 0
+            || now_server_ms.saturating_sub(m.last_seen_ms) <= SYNC_ACTIVE_TTL_MS
+            || m.uid == host_uid;
+        if fresh && !out.iter().any(|u: &String| u == &m.uid) {
+            out.push(m.uid.clone());
+        }
+    }
+    if out.is_empty() && !host_uid.is_empty() {
+        out.push(host_uid.to_owned());
+    }
+    out
+}
+
+pub fn evaluate_sync_barrier(
+    playback: &JamPlayback,
+    members: &[JamMember],
+    now_server_ms: i64,
+    host_uid: &str,
+) -> SyncBarrierSummary {
+    let active = active_member_uids(members, now_server_ms, host_uid);
+    let active_count = active.len().max(1);
+    let effective_mode = resolve_effective_sync_mode(&playback.sync_mode, active_count);
+    let mut ready_count = 0usize;
+    let mut failed_count = 0usize;
+    for uid in &active {
+        match playback.ready_map.get(uid).map(String::as_str) {
+            Some("r") => ready_count += 1,
+            Some("f") => failed_count += 1,
+            _ => {}
+        }
+    }
+    let eligible = active_count.saturating_sub(failed_count);
+    let responded = ready_count + failed_count;
+    let pending_count = active_count.saturating_sub(responded);
+    let required_count = match effective_mode {
+        "strict" => eligible,
+        "quorum" => ((eligible as f64) * 0.8).ceil() as usize,
+        _ => 1,
+    }
+    .max(if eligible == 0 { 0 } else { 1 });
+    let deadline_remaining_ms = if playback.prepare_deadline_ms > 0 && now_server_ms > 0 {
+        playback.prepare_deadline_ms.saturating_sub(now_server_ms).max(0)
+    } else {
+        0
+    };
+    let timed_out = playback.sync_phase == "preparing"
+        && playback.prepare_deadline_ms > 0
+        && now_server_ms >= playback.prepare_deadline_ms;
+    let should_commit_go = if playback.sync_phase != "preparing" {
+        false
+    } else if timed_out || active_count <= 1 || eligible == 0 || effective_mode == "live" {
+        true
+    } else if effective_mode == "quorum" {
+        ready_count >= required_count
+    } else {
+        ready_count >= eligible
+    };
+    let lead_ms = if active_count <= 6 {
+        SYNC_GO_LEAD_SMALL_MS
+    } else {
+        SYNC_GO_LEAD_LARGE_MS
+    };
+    SyncBarrierSummary {
+        effective_mode,
+        active_count,
+        ready_count,
+        failed_count,
+        pending_count,
+        required_count,
+        should_commit_go,
+        lead_ms,
+        deadline_remaining_ms,
     }
 }
 
@@ -686,6 +846,20 @@ impl JamState {
         }
         self.trim_member_sessions();
         self.trim_member_avatars();
+        self.playback.sync_mode = normalize_sync_mode(&self.playback.sync_mode).to_owned();
+        if !SYNC_PHASES.contains(&self.playback.sync_phase.as_str()) {
+            self.playback.sync_phase = "idle".to_owned();
+        }
+        self.playback.ready_map.retain(|k, v| {
+            !k.trim().is_empty() && SYNC_READY_STATES.contains(&v.as_str())
+        });
+        while self.playback.ready_map.len() > MAX_SYNC_READY_ENTRIES {
+            if let Some(first_key) = self.playback.ready_map.keys().next().cloned() {
+                self.playback.ready_map.remove(&first_key);
+            } else {
+                break;
+            }
+        }
     }
 
     pub fn remove_queue_item(&mut self, queue_id: &str) -> bool {
@@ -941,6 +1115,16 @@ pub struct ClockSync {
     pub rtt_ms: u64,
     pub last_sync_ms: i64,
     pub precise: bool,
+    #[serde(skip)]
+    samples_ms: [i64; 5],
+    #[serde(skip)]
+    samples_rtt: [u64; 5],
+    #[serde(skip)]
+    samples_off: [i64; 5],
+    #[serde(skip)]
+    sample_len: u8,
+    #[serde(skip)]
+    sample_idx: u8,
 }
 
 impl ClockSync {
@@ -958,26 +1142,37 @@ impl ClockSync {
         let midpoint = client_send_ms.saturating_add((rtt / 2) as i64);
         let sample_offset = server_ms.saturating_sub(midpoint);
         if precise {
+            let idx = (self.sample_idx as usize) % 5;
+            self.samples_ms[idx] = client_recv_ms;
+            self.samples_rtt[idx] = rtt;
+            self.samples_off[idx] = sample_offset;
+            self.sample_idx = ((idx + 1) % 5) as u8;
+            if self.sample_len < 5 {
+                self.sample_len += 1;
+            }
+            let cutoff = client_recv_ms.saturating_sub(60_000);
+            let mut best_rtt = u64::MAX;
+            let mut best_off = sample_offset;
+            for i in 0..usize::from(self.sample_len) {
+                if self.samples_ms[i] >= cutoff && self.samples_rtt[i] < best_rtt {
+                    best_rtt = self.samples_rtt[i];
+                    best_off = self.samples_off[i];
+                }
+            }
             if !self.precise
                 || self.last_sync_ms <= 0
                 || self.needs_resync(client_recv_ms)
-                || rtt <= self.rtt_ms.saturating_add(25)
+                || (best_off - self.offset_ms).abs() > 150
             {
-                if self.precise
-                    && self.last_sync_ms > 0
-                    && !self.needs_resync(client_recv_ms)
-                    && (sample_offset - self.offset_ms).abs() <= 150
-                {
-                    let blended = (self.offset_ms as f64) * 0.65 + (sample_offset as f64) * 0.35;
-                    self.offset_ms = blended.round() as i64;
-                    self.rtt_ms = ((self.rtt_ms.min(rtt) + rtt) / 2).max(0);
-                } else {
-                    self.offset_ms = sample_offset;
-                    self.rtt_ms = rtt;
-                }
-                self.last_sync_ms = client_recv_ms;
-                self.precise = true;
+                self.offset_ms = best_off;
+                self.rtt_ms = if best_rtt == u64::MAX { rtt } else { best_rtt };
+            } else {
+                let blended = (self.offset_ms as f64) * 0.65 + (best_off as f64) * 0.35;
+                self.offset_ms = blended.round() as i64;
+                self.rtt_ms = if best_rtt == u64::MAX { rtt } else { best_rtt };
             }
+            self.last_sync_ms = client_recv_ms;
+            self.precise = true;
             return true;
         }
         self.offset_ms = sample_offset;
@@ -1255,6 +1450,7 @@ mod tests {
             anchor_server_ms: 100_000,
             playback_rate: 1.0,
             lyric_offset_ms: 0,
+            ..Default::default()
         };
         assert_eq!(compute_target_ms(&pb, 104_500, 500), 15_000);
         let paused = JamPlayback {
@@ -1304,6 +1500,7 @@ mod tests {
             anchor_server_ms: 1_700_000_000_000,
             playback_rate: 1.0,
             lyric_offset_ms: -250,
+            ..Default::default()
         };
         let encoded = state.to_state_json().unwrap();
         let val: serde_json::Value = serde_json::from_str(&encoded).unwrap();
@@ -1403,5 +1600,90 @@ mod tests {
 
         assert_eq!(state.clear_queue(), 2);
         assert!(state.queue.is_empty());
+    }
+
+    #[test]
+    fn sync_barrier_modes_quorum_failed_and_timeout() {
+        assert_eq!(resolve_effective_sync_mode("auto", 2), "strict");
+        assert_eq!(resolve_effective_sync_mode("auto", 6), "strict");
+        assert_eq!(resolve_effective_sync_mode("auto", 7), "quorum");
+        assert_eq!(resolve_effective_sync_mode("auto", 15), "quorum");
+        assert_eq!(resolve_effective_sync_mode("auto", 16), "live");
+        assert_eq!(resolve_effective_sync_mode("live", 2), "live");
+        assert_eq!(resolve_effective_sync_mode("strict", 20), "strict");
+
+        let make_members = |n: usize, now: i64| -> Vec<JamMember> {
+            (0..n)
+                .map(|i| JamMember {
+                    uid: format!("u{i}"),
+                    display_name: format!("User {i}"),
+                    role_id: if i == 0 { "host".into() } else { "member".into() },
+                    joined_at_ms: 1,
+                    last_seen_ms: now,
+                    platform: "mobile".into(),
+                })
+                .collect()
+        };
+
+        let now = 1_000_000i64;
+        let members2 = make_members(2, now);
+        let mut pb = JamPlayback {
+            sync_phase: "preparing".into(),
+            track_epoch: "ep_test01".into(),
+            prepare_deadline_ms: now + 7_500,
+            sync_mode: "auto".into(),
+            ..Default::default()
+        };
+        pb.ready_map.insert("u0".into(), "r".into());
+        let s1 = evaluate_sync_barrier(&pb, &members2, now, "u0");
+        assert_eq!(s1.effective_mode, "strict");
+        assert_eq!(s1.ready_count, 1);
+        assert_eq!(s1.pending_count, 1);
+        assert!(!s1.should_commit_go);
+
+        // Failed member must not stall room.
+        pb.ready_map.insert("u1".into(), "f".into());
+        let s2 = evaluate_sync_barrier(&pb, &members2, now, "u0");
+        assert_eq!(s2.failed_count, 1);
+        assert_eq!(s2.pending_count, 0);
+        assert!(s2.should_commit_go);
+
+        // Timeout forces GO even if still buffering.
+        pb.ready_map.insert("u1".into(), "b".into());
+        let s3 = evaluate_sync_barrier(&pb, &members2, now + 7_600, "u0");
+        assert!(s3.should_commit_go);
+
+        // Quorum 80% for 10 members = 8 ready/failed.
+        let members10 = make_members(10, now);
+        pb.ready_map.clear();
+        for i in 0..7 {
+            pb.ready_map.insert(format!("u{i}"), "r".into());
+        }
+        assert!(!evaluate_sync_barrier(&pb, &members10, now, "u0").should_commit_go);
+        pb.ready_map.insert("u7".into(), "r".into());
+        let sq = evaluate_sync_barrier(&pb, &members10, now, "u0");
+        assert_eq!(sq.effective_mode, "quorum");
+        assert_eq!(sq.required_count, 8);
+        assert!(sq.should_commit_go);
+    }
+
+    #[test]
+    fn clock_sync_min_rtt_window_and_legacy_playback_json() {
+        let mut sync = ClockSync::default();
+        assert!(sync.update_from_server_ms(1_000, 1_040, 2_020, true)); // rtt=40, off=1000
+        assert_eq!(sync.rtt_ms, 40);
+        assert_eq!(sync.offset_ms, 1000);
+        // Noisy high-RTT spike should NOT overwrite cleaner 40ms RTT sample.
+        assert!(sync.update_from_server_ms(2_000, 2_400, 3_300, true)); // rtt=400, off=1100
+        assert_eq!(sync.rtt_ms, 40);
+        assert_eq!(sync.offset_ms, 1000);
+
+        // Legacy JSON missing new sync fields decodes cleanly with defaults.
+        let legacy = r#"{"playback":{"track":null,"isPlaying":true,"anchorPositionMs":500,"anchorServerMs":1000,"playbackRate":1.0,"lyricOffsetMs":0}}"#;
+        let state = JamState::from_state_json(legacy).unwrap();
+        assert_eq!(state.playback.sync_phase, "idle");
+        assert_eq!(state.playback.sync_mode, "auto");
+        assert_eq!(state.playback.track_epoch, "");
+        assert!(state.playback.ready_map.is_empty());
     }
 }

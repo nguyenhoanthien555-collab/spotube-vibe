@@ -1200,6 +1200,148 @@ pub fn send_reaction(
     Ok(room)
 }
 
+pub fn begin_track_prepare(
+    room: &mut JamRoom,
+    now_srv: i64,
+    self_uid: &str,
+    track: sora_mobile_core::jam::JamTrack,
+    next_playing: bool,
+) {
+    let active = sora_mobile_core::jam::active_member_uids(&room.members, now_srv, &room.host_uid);
+    let active_cnt = active.len().max(1);
+    let eff_mode = sora_mobile_core::jam::resolve_effective_sync_mode(&room.state.playback.sync_mode, active_cnt);
+    let next_epoch = sora_mobile_core::jam::make_track_epoch();
+    room.state.playback.track = Some(track);
+    room.state.playback.track_epoch = next_epoch;
+    room.state.playback.anchor_position_ms = 0;
+    room.state.playback.playback_rate = 1.0;
+    room.state.playback.resolved_track_id.clear();
+    if next_playing && active_cnt >= 2 && eff_mode != "live" {
+        room.state.playback.sync_phase = "preparing".into();
+        room.state.playback.is_playing = false;
+        room.state.playback.anchor_server_ms = now_srv;
+        room.state.playback.prepare_deadline_ms = now_srv.saturating_add(sora_mobile_core::jam::SYNC_PREPARE_TIMEOUT_MS);
+        room.state.playback.ready_map.clear();
+        if !self_uid.trim().is_empty() {
+            room.state.playback.ready_map.insert(self_uid.to_owned(), "b".into());
+        }
+    } else if next_playing {
+        let lead_ms = if active_cnt >= 2 {
+            sora_mobile_core::jam::SYNC_GO_LEAD_SMALL_MS
+        } else {
+            0
+        };
+        room.state.playback.sync_phase = "playing".into();
+        room.state.playback.is_playing = true;
+        room.state.playback.anchor_server_ms = now_srv.saturating_add(lead_ms);
+        room.state.playback.prepare_deadline_ms = 0;
+        room.state.playback.ready_map.clear();
+    } else {
+        room.state.playback.sync_phase = "idle".into();
+        room.state.playback.is_playing = false;
+        room.state.playback.anchor_server_ms = now_srv;
+        room.state.playback.prepare_deadline_ms = 0;
+        room.state.playback.ready_map.clear();
+    }
+}
+
+pub fn report_sync_ready(
+    cfg: &JamConfig,
+    identity: &JamIdentity,
+    raw_room_code: &str,
+    epoch: &str,
+    status: &str,
+    resolved_track_id: &str,
+    clock: &mut ClockSync,
+    cached_members: Option<&[JamMember]>,
+) -> Result<JamRoom, String> {
+    let clean_status = match status.trim() {
+        "r" => "r",
+        "f" => "f",
+        _ => "b",
+    };
+    let mut room = fetch_room_state_fast(cfg, &identity.id_token, raw_room_code, clock, cached_members)?;
+    if room.state.playback.sync_phase != "preparing" || (!epoch.is_empty() && room.state.playback.track_epoch != epoch) {
+        return Ok(room);
+    }
+    let now_srv = clock.server_now_ms(local_now_ms()).max(0);
+    let prev = room.state.playback.ready_map.get(&identity.uid).map(String::as_str);
+    let mut changed = prev != Some(clean_status);
+    room.state.playback.ready_map.insert(identity.uid.clone(), clean_status.to_owned());
+    let clean_res = resolved_track_id.trim();
+    if !clean_res.is_empty() && room.state.playback.resolved_track_id.is_empty() {
+        room.state.playback.resolved_track_id = clean_res.to_owned();
+        changed = true;
+    }
+    let summary = sora_mobile_core::jam::evaluate_sync_barrier(
+        &room.state.playback,
+        &room.members,
+        now_srv,
+        &room.host_uid,
+    );
+    if summary.should_commit_go {
+        room.state.playback.sync_phase = "playing".into();
+        room.state.playback.is_playing = true;
+        room.state.playback.anchor_position_ms = 0;
+        room.state.playback.anchor_server_ms = now_srv.saturating_add(summary.lead_ms);
+        room.state.playback.playback_rate = 1.0;
+        room.state.playback.prepare_deadline_ms = 0;
+        changed = true;
+    }
+    if changed {
+        room.revision = update_room_state(
+            cfg,
+            &identity.id_token,
+            &room.room_code,
+            room.revision,
+            now_srv,
+            &room.state,
+        )?;
+        room.updated_at_ms = now_srv;
+    }
+    Ok(room)
+}
+
+pub fn commit_sync_go(
+    cfg: &JamConfig,
+    identity: &JamIdentity,
+    raw_room_code: &str,
+    epoch: &str,
+    clock: &mut ClockSync,
+    cached_members: Option<&[JamMember]>,
+) -> Result<JamRoom, String> {
+    let mut room = fetch_room_state_fast(cfg, &identity.id_token, raw_room_code, clock, cached_members)?;
+    if room.state.playback.sync_phase != "preparing" || (!epoch.is_empty() && room.state.playback.track_epoch != epoch) {
+        return Ok(room);
+    }
+    let now_srv = clock.server_now_ms(local_now_ms()).max(0);
+    let summary = sora_mobile_core::jam::evaluate_sync_barrier(
+        &room.state.playback,
+        &room.members,
+        now_srv,
+        &room.host_uid,
+    );
+    if !summary.should_commit_go {
+        return Ok(room);
+    }
+    room.state.playback.sync_phase = "playing".into();
+    room.state.playback.is_playing = true;
+    room.state.playback.anchor_position_ms = 0;
+    room.state.playback.anchor_server_ms = now_srv.saturating_add(summary.lead_ms);
+    room.state.playback.playback_rate = 1.0;
+    room.state.playback.prepare_deadline_ms = 0;
+    room.revision = update_room_state(
+        cfg,
+        &identity.id_token,
+        &room.room_code,
+        room.revision,
+        now_srv,
+        &room.state,
+    )?;
+    room.updated_at_ms = now_srv;
+    Ok(room)
+}
+
 use sora_mobile_core::jam::{
     JamChatMessage, JamVoicePeer, JamVoiceSignal, MAX_CHAT_MESSAGES, MAX_CHAT_TEXT_CHARS,
     MAX_SDP_CHARS, VOICE_PEER_TTL_MS, make_chat_message_id, normalize_hex_color,
