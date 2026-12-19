@@ -1,7 +1,7 @@
 {
-  "version": "1.11.0",
+  "version": "1.11.1",
   "repo": "nguyenhoanthien555-collab/spotube-vibe",
   "releaseRepo": "nguyenhoanthien555-collab/Spotube_released",
   "branch": "main",
-  "changelog": "Sửa triệt để lỗi không load được bài hát (tự động fallback cookies xác thực + JS runtime giải chữ ký EJS, probe vượt tường 1MB PO-Token, fallback HLS/bản audio tương đương & PC Bridge trên Mobile) và nâng cấp Queue/Radio thông minh (nút Gợi ý lại theo bài đang phát, chống trôi seed, lọc rác karaoke/nonstop/1h/speed up, khử trùng tên bài, phạt skip sớm, sửa Mobile ExtendRadio không còn lấy bừa từ Home). Kèm giao diện Velvet Editorial mới, avatar tùy chỉnh, chặn thoát app khi vuốt/bấm Back, quyền Micro, Jam + Radio/Xóa sạch & kick phiên thiết bị cũ."
+  "changelog": "Đồng bộ Sora Jam Ready-Barrier hai pha (chờ sẵn sàng theo auto/strict/quorum/live, tránh chủ phòng phát trước còn thành viên bị tua đuổi, pre-warm Top-3 hàng đợi, ClockSync min-RTT 5 mẫu, chip trạng thái Sẵn sàng/Đang tải/Lỗi tải & nút Thử lại không làm treo phòng) và sửa triệt để lỗi bật cửa sổ Terminal đen khi fallback HLS/AAC (CREATE_NO_WINDOW + tải segment qua TLS chuẩn + -bsf:a aac_adtstoasc + fallback bản audio tương đương)."
 }

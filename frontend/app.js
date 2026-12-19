@@ -171,7 +171,7 @@ const appState = {
   animeFolderFilter: "all",
   animeSearchQuery: "",
   animeVisibleCount: 24,
-  appVersion: "1.11.0",
+  appVersion: "1.11.1",
   updateInfo: null,
   updatingNow: false,
   lastUpdateCheckAt: 0,

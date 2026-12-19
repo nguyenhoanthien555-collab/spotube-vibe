@@ -1,5 +1,19 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Phát hành chính thức **Sora PC v1.11.1** & **Sora Mobile v0.8.1 (`versionCode = 11`)** (`2026-12-20 01:23 (+07:00)`)
+
+- **Sora PC `v1.11.1` (`?v=24`)**:
+  - Đã nâng phiên bản tại [version.json](version.json), [frontend/app.js](frontend/app.js), [frontend/index.html](frontend/index.html), [main.py](main.py); đồng bộ toàn bộ mã nguồn sang `E:\Spotube\`.
+  - Xuất [Sora_Setup.exe](file:///E:/Spotube_released/Sora_Setup.exe): `29,668,864` bytes (`28.29 MB`), SHA-256 `f3dd277431ef3a66a1b182e0c0a478eb798a9d61d99bb05296bffa4e11119d30`, kèm `version.json` & `README.md` (UTF-8 không BOM).
+  - Bao gồm trọn vẹn hotfix chặn bật cửa sổ Terminal đen khi fallback HLS/AAC (`f85a348`) + **Sora Jam Ready-Barrier hai pha** (`a66c4d1`).
+- **Sora Mobile `v0.8.1` (`versionCode = 11`)**:
+  - Đã nâng phiên bản tại [mobile/app/Cargo.toml](mobile/app/Cargo.toml), [mobile/app/android/AndroidManifest.xml](mobile/app/android/AndroidManifest.xml), [mobile/app/ios/project.yml](mobile/app/ios/project.yml).
+  - Build ARM64 release (`aarch64-linux-android --release`, `NDK 30.0.16248370`, **0 Rust errors, 0 Rust warnings**), strip & nén tối ưu.
+  - Xuất [Sora-Android-ARM64.apk](file:///E:/Spotube_released/Sora-Android-ARM64.apk): `13,939,332` bytes (`13.29 MB`), SHA-256 `49a370bfad89d9ebcf90092c61612b51654dcd95552759e640a09c0473ec4f43`.
+  - `apksigner verify --print-certs`: SHA-1 `1aad3c31ea6fc6a924fa8992ce69f88fca1a3610` (khớp tuyệt đối `v0.7.0`/`v0.8.0`, cài đè giữ nguyên tài khoản).
+  - `aapt2 dump badging`: `package='app.soravibe.mobile'`, `versionCode='11'`, `versionName='0.8.1'`, `arm64-v8a`, `SoraMainActivity`.
+  - Cập nhật [mobile_version.json](file:///E:/Spotube_released/mobile_version.json) (UTF-8 không BOM).
+
 ### Sora Jam Phase A — Ready-Barrier, Pre-warm Top-3 & Đồng Bộ Quy Mô Lớn (`2026-12-19 18:34 (+07:00)`)
 
 - **Mục tiêu**: Giải quyết triệt để tình trạng chủ phòng phát nhạc trước trong khi thành viên đang tải rồi bị giật/seek đuổi theo, đảm bảo khả năng mở rộng mượt từ `2 → 5 → 20 → 50+` thành viên mà **không** cần sửa hay redeploy `firestore.rules` (tương thích ngược 100% với JSON phòng cũ).
