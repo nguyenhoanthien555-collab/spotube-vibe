@@ -81,7 +81,13 @@ function streamUrlFor(track, refresh = false) {
     const p = track.path || String(track.id).replace(/^local::/, "");
     return `/api/local-stream?path=${encodeURIComponent(p)}`;
   }
-  return `/api/stream/${encodeURIComponent(track.id)}${refresh ? "?refresh=1" : ""}`;
+  const params = new URLSearchParams();
+  if (refresh) params.set("refresh", "1");
+  if (track.title) params.set("title", String(track.title).slice(0, 140));
+  if (track.artist) params.set("artist", String(track.artist).slice(0, 120));
+  if (Number(track.duration) > 0) params.set("duration", String(Math.round(Number(track.duration))));
+  const qs = params.toString();
+  return `/api/stream/${encodeURIComponent(track.id)}${qs ? `?${qs}` : ""}`;
 }
 
 /* ==========================================================================
@@ -148,6 +154,7 @@ const appState = {
   searchResults: [],
   homeSections: null,
   loadingRadio: false,
+  radioSeedTrack: null,
   theme: "obsidian",
   themeCustom: {
     blur: 6,
@@ -164,7 +171,7 @@ const appState = {
   animeFolderFilter: "all",
   animeSearchQuery: "",
   animeVisibleCount: 24,
-  appVersion: "1.10.0",
+  appVersion: "1.11.0",
   updateInfo: null,
   updatingNow: false,
   lastUpdateCheckAt: 0,
@@ -1097,7 +1104,7 @@ class DualDeckEngine {
     }
 
     this.consecutiveErrors++;
-    if (this.consecutiveErrors >= 3) {
+    if (this.consecutiveErrors >= 5) {
       this.isPlayingIntent = false;
       this.isLoading = false;
       this.active.pause();
@@ -1215,20 +1222,54 @@ setInterval(() => {
 /* ==========================================================================
    ENDLESS PLAYBACK (AUTO-RADIO)
    ========================================================================== */
-async function ensureEndlessRadio(forceNotify = false) {
+async function ensureEndlessRadio(forceNotify = false, { replaceUpcoming = false } = {}) {
   if (appState.loadingRadio) return 0;
-  const seed = appState.queue[appState.queue.length - 1] || appState.queue[appState.currentIndex];
-  if (!seed || seed.source === "local") return 0;
+  const current = appState.queue[appState.currentIndex];
+  const candidateSeed = replaceUpcoming
+    ? current
+    : (current && current.source !== "local" && !String(current.id).startsWith("local::")
+        ? current
+        : appState.radioSeedTrack);
+  const seed = candidateSeed && candidateSeed.source !== "local" && !String(candidateSeed.id).startsWith("local::")
+    ? candidateSeed
+    : null;
+  if (!seed) return 0;
   appState.loadingRadio = true;
   try {
-    const data = await api(`/api/radio/${encodeURIComponent(seed.id)}?limit=15`);
-    const existing = new Set(appState.queue.map((t) => t.id));
-    const fresh = (data.tracks || []).filter((t) => t.id && !existing.has(t.id));
+    const keepSlice = replaceUpcoming ? appState.queue.slice(0, appState.currentIndex + 1) : appState.queue;
+    const excludeIds = keepSlice
+      .slice(-60)
+      .map((t) => t?.id)
+      .filter((id) => id && !String(id).startsWith("local::"));
+    const q = new URLSearchParams({
+      mode: "hybrid",
+      limit: "18",
+      title: seed.title || "",
+      artist: seed.artist || "",
+      duration: String(Math.round(Number(seed.duration) || 0)),
+    });
+    if (excludeIds.length) q.set("exclude_ids", excludeIds.join(","));
+    const data = await api(`/api/radio/${encodeURIComponent(seed.id)}?${q.toString()}`);
+    const existing = new Set(keepSlice.map((t) => t.id));
+    const fresh = (data.tracks || []).filter((t) => t && t.id && !existing.has(t.id));
+    if (replaceUpcoming) {
+      appState.radioSeedTrack = { ...seed };
+      if (fresh.length > 0) {
+        appState.queue = [...keepSlice, ...fresh];
+        scheduleSaveState();
+        renderQueueIfOpen();
+        if (forceNotify) toast(`Đã gợi ý lại ${fresh.length} bài phù hợp theo "${seed.title}"`);
+        player.triggerUpcomingPrefetch();
+      } else if (forceNotify) {
+        toast("Chưa tìm được gợi ý mới phù hợp hơn");
+      }
+      return fresh.length;
+    }
     if (fresh.length > 0) {
       appState.queue.push(...fresh);
       scheduleSaveState();
       renderQueueIfOpen();
-      if (forceNotify) toast(`Đã thêm ${fresh.length} bài Radio vào hàng đợi`);
+      if (forceNotify) toast(`Đã thêm ${fresh.length} bài gợi ý phù hợp vào hàng đợi`);
       player.triggerUpcomingPrefetch();
     }
     return fresh.length;
@@ -1575,6 +1616,10 @@ window.addEventListener("focus", async () => {
 function playTracksList(tracks, startIndex = 0) {
   if (!tracks || !tracks.length) return;
   appState.queue = tracks.map((t) => ({ ...t }));
+  const seed = appState.queue[startIndex];
+  if (seed && seed.source !== "local" && !String(seed.id).startsWith("local::")) {
+    appState.radioSeedTrack = { ...seed };
+  }
   player.consecutiveErrors = 0;
   player.standbyTrackId = null;
   player.loadAndPlay(startIndex, { autoplay: true });
@@ -1584,6 +1629,9 @@ function playTracksList(tracks, startIndex = 0) {
 async function playSearchTrackHybrid(track) {
   if (!track) return;
   appState.queue = [{ ...track }];
+  if (track.source !== "local" && !String(track.id).startsWith("local::")) {
+    appState.radioSeedTrack = { ...track };
+  }
   player.consecutiveErrors = 0;
   player.standbyTrackId = null;
   player.loadAndPlay(0, { autoplay: true });
@@ -1597,6 +1645,7 @@ async function playSearchTrackHybrid(track) {
       limit: "18",
       title: track.title || "",
       artist: track.artist || "",
+      duration: String(Math.round(Number(track.duration) || 0)),
     });
     const data = await api(`/api/radio/${encodeURIComponent(track.id)}?${q.toString()}`);
     if (player.playToken !== myToken) return;
@@ -3888,6 +3937,7 @@ function bindEvents() {
     $("#queue-drawer").classList.remove("open");
     $("#btn-queue").classList.remove("active", false);
   });
+  $("#btn-reroll-radio")?.addEventListener("click", () => ensureEndlessRadio(true, { replaceUpcoming: true }));
   $("#btn-load-radio").addEventListener("click", () => ensureEndlessRadio(true));
 
   // Scrubber seeking (click + drag)

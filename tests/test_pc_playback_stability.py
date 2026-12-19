@@ -191,7 +191,10 @@ class PCPlaybackStabilityTests(unittest.TestCase):
                         "http_headers": {},
                     }
 
-            with patch.object(engine, "_get_ydl", return_value=_FakeYdl()):
+            with (
+                patch.object(engine, "_get_ydl", return_value=_FakeYdl()),
+                patch.object(engine, "_probe_stream_url", return_value=True),
+            ):
                 si = engine.resolve_stream("abcDEF12345", force_refresh=True)
                 self.assertEqual(si.content_length, 0)
 

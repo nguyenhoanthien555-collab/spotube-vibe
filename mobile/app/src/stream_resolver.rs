@@ -13,6 +13,7 @@ use std::{
 use url::Url;
 
 const STREAM_TTL: Duration = Duration::from_secs(7200);
+const BAD_STREAM_TTL: Duration = Duration::from_secs(1800);
 const VISITOR_TTL: Duration = Duration::from_secs(1800);
 const GVS_WALL_PROBE_OFFSET: u64 = 1_048_576;
 static LAST_GOOD_CLIENT: AtomicUsize = AtomicUsize::new(0);
@@ -93,23 +94,62 @@ const CLIENTS: &[InnerTubeClient] = &[
         embed_url: None,
     },
     InnerTubeClient {
-        name: "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
-        version: "2.0",
+        name: "MWEB",
+        version: "2.20250115.01.00",
+        user_agent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1",
+        sdk_version: None,
+        device_make: Some("Apple"),
+        device_model: Some("iPhone"),
+        os_name: Some("iOS"),
+        os_version: Some("18.2"),
+        client_screen: None,
+        embed_url: None,
+    },
+    InnerTubeClient {
+        name: "TVHTML5",
+        version: "7.20250115.10.00",
         user_agent: "Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/94.0.4606.81 TV Safari/537.36",
         sdk_version: None,
         device_make: None,
         device_model: None,
         os_name: None,
         os_version: None,
-        client_screen: Some("EMBED"),
-        embed_url: Some("https://www.youtube.com/"),
+        client_screen: None,
+        embed_url: None,
     },
 ];
 
 static CACHE: LazyLock<Mutex<HashMap<String, (Instant, ResolvedStream)>>> =
     LazyLock::new(Mutex::default);
+static BAD_CACHE: LazyLock<Mutex<HashMap<String, Instant>>> =
+    LazyLock::new(Mutex::default);
 static VISITOR_DATA: LazyLock<Mutex<HashMap<&'static str, (Instant, String)>>> =
     LazyLock::new(Mutex::default);
+
+pub fn mark_bad(video_id: &str) {
+    if let Ok(mut guard) = BAD_CACHE.lock() {
+        if guard.len() > 256 {
+            let now = Instant::now();
+            guard.retain(|_, ts| now.duration_since(*ts) < BAD_STREAM_TTL);
+        }
+        guard.insert(video_id.to_owned(), Instant::now());
+    }
+}
+
+pub fn clear_bad(video_id: &str) {
+    if let Ok(mut guard) = BAD_CACHE.lock() {
+        guard.remove(video_id);
+    }
+}
+
+pub fn bad_video_ids() -> std::collections::HashSet<String> {
+    let Ok(mut guard) = BAD_CACHE.lock() else {
+        return std::collections::HashSet::new();
+    };
+    let now = Instant::now();
+    guard.retain(|_, ts| now.duration_since(*ts) < BAD_STREAM_TTL);
+    guard.keys().cloned().collect()
+}
 
 fn agent() -> &'static ureq::Agent {
     static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
@@ -260,6 +300,7 @@ pub fn resolve(video_id: &str, force_refresh: bool) -> Result<ResolvedStream, St
             Ok(candidates) => {
                 for mut stream in candidates {
                     if probe_stream_readable(&mut stream) {
+                        clear_bad(video_id);
                         cache_resolved(video_id, idx, &stream);
                         return Ok(stream);
                     }
@@ -271,7 +312,66 @@ pub fn resolve(video_id: &str, force_refresh: bool) -> Result<ResolvedStream, St
             }
         }
     }
+    mark_bad(video_id);
     Err(last_error)
+}
+
+/// Multi-tier Mobile resolver:
+/// 1) InnerTube clients (anon + authenticated headers on MUSIC/MWEB when signed in)
+/// 2) Alternate official audio upload matching title/artist/duration
+/// 3) Paired PC Bridge `/api/stream/{id}` fallback (unlocks tracks via PC yt-dlp + cookies + node)
+pub fn resolve_with_fallback(
+    video_id: &str,
+    title: &str,
+    artist: &str,
+    duration: u32,
+    force_refresh: bool,
+    desktop_stream_url: Option<Url>,
+) -> Result<ResolvedStream, String> {
+    let first_err = match resolve(video_id, force_refresh) {
+        Ok(stream) => return Ok(stream),
+        Err(err) => err,
+    };
+
+    if !title.trim().is_empty() {
+        let bad = bad_video_ids();
+        let alternates = crate::youtube::find_playable_alternates(
+            video_id, title, artist, duration, &bad, 3,
+        );
+        for alt in alternates {
+            if let Ok(stream) = resolve(&alt.id, false) {
+                return Ok(stream);
+            }
+        }
+    }
+
+    if let Some(mut pc_url) = desktop_stream_url {
+        {
+            let mut qp = pc_url.query_pairs_mut();
+            if force_refresh {
+                qp.append_pair("refresh", "1");
+            }
+            if !title.trim().is_empty() {
+                qp.append_pair("title", title.trim());
+            }
+            if !artist.trim().is_empty() {
+                qp.append_pair("artist", artist.trim());
+            }
+            if duration > 0 {
+                qp.append_pair("duration", &duration.to_string());
+            }
+        }
+        return Ok(ResolvedStream {
+            url: pc_url,
+            format: AudioFormat::M4a,
+            mime: "audio/mp4".into(),
+            user_agent: Some("SoraMobile/0.8".into()),
+            duration_ms: duration.saturating_mul(1000),
+            content_length: None,
+        });
+    }
+
+    Err(first_err)
 }
 
 pub fn resolve_matching_length(video_id: &str, expected_len: u64) -> Result<ResolvedStream, String> {
@@ -419,6 +519,15 @@ fn resolve_with_client(
     if let Some(vd) = &visitor_data {
         req = req.header("X-Goog-Visitor-Id", vd);
     }
+    if matches!(client.name, "ANDROID_MUSIC" | "MWEB" | "TVHTML5")
+        && let Some((cookie, auth)) = crate::ytm_auth::auth_headers()
+    {
+        req = req
+            .header("Cookie", &cookie)
+            .header("Authorization", &auth)
+            .header("X-Goog-AuthUser", "0")
+            .header("X-Origin", origin);
+    }
     let data: Value = req
         .send_json(&body)
         .map_err(|error| format!("Lỗi mạng {}: {error}", client.name))?
@@ -437,6 +546,8 @@ fn client_name_header(name: &str) -> &'static str {
         "ANDROID_VR" => "28",
         "IOS" => "5",
         "ANDROID_MUSIC" => "21",
+        "MWEB" => "2",
+        "TVHTML5" => "7",
         "TVHTML5_SIMPLY_EMBEDDED_PLAYER" => "85",
         _ => "1",
     }

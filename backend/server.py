@@ -651,6 +651,26 @@ def api_artist(channel_id: str) -> dict[str, Any]:
         raise _ytm_http_error(exc) from None
 
 
+def _early_skipped_track_ids(limit: int = 600) -> set[str]:
+    try:
+        events = stats_service.list_events(limit=limit)
+    except Exception:
+        return set()
+    completed_ids: set[str] = set()
+    skipped_ids: set[str] = set()
+    for ev in events:
+        tid = str(ev.get("id") or "").strip()
+        if not tid:
+            continue
+        sec = float(ev.get("sec") or 0.0)
+        dur = int(ev.get("duration") or 0)
+        if ev.get("completed") or (dur > 0 and sec >= dur * 0.8) or sec >= 60.0:
+            completed_ids.add(tid)
+        elif 0.0 < sec < 25.0:
+            skipped_ids.add(tid)
+    return skipped_ids - completed_ids
+
+
 @app.get("/api/radio/{video_id}")
 def api_radio(
     video_id: str,
@@ -658,11 +678,38 @@ def api_radio(
     mode: str = Query("radio"),
     title: str = Query(""),
     artist: str = Query(""),
+    duration: int = Query(0),
+    exclude_ids: str = Query(""),
 ) -> dict[str, Any]:
     try:
+        excl = {s.strip() for s in (exclude_ids or "").split(",") if s.strip()}
+        bad_ids = audio_engine.get_bad_stream_ids()
+        skipped_ids = _early_skipped_track_ids()
         if mode == "hybrid":
-            return {"tracks": ytm_service.get_hybrid_radio(video_id, title=title, artist=artist, limit=limit)}
-        return {"tracks": ytm_service.get_radio_tracks(video_id, limit=limit)}
+            return {
+                "tracks": ytm_service.get_hybrid_radio(
+                    video_id,
+                    title=title,
+                    artist=artist,
+                    limit=limit,
+                    duration=duration,
+                    exclude_ids=excl,
+                    early_skipped_ids=skipped_ids,
+                    bad_ids=bad_ids,
+                )
+            }
+        return {
+            "tracks": ytm_service.get_radio_tracks(
+                video_id,
+                limit=limit,
+                title=title,
+                artist=artist,
+                duration=duration,
+                exclude_ids=excl,
+                early_skipped_ids=skipped_ids,
+                bad_ids=bad_ids,
+            )
+        }
     except Exception as exc:
         return {"tracks": [], "error": str(exc)}
 
@@ -792,8 +839,11 @@ def api_stream(
     request: Request,
     refresh: int = Query(0),
     audio_format: Literal["m4a"] | None = Query(None, alias="format"),
+    title: str = Query(""),
+    artist: str = Query(""),
+    duration: int = Query(0),
 ):
-    """Serve cached audio instantly (0-5ms), RAM head-chunk (<10ms), or fast unthrottled Range windows."""
+    """Serve cached audio instantly (0-5ms), RAM head-chunk (<10ms), Range windows, HLS remux, or alternate audio."""
     if not refresh:
         cached = audio_engine.get_cached_file(video_id, audio_format=audio_format)
         if cached is not None:
@@ -805,12 +855,60 @@ def api_stream(
                 headers={"X-Sora-Cache": "HIT"},
             )
 
+    si = None
+    fallback_id: str | None = None
+    last_exc: Exception | None = None
     try:
         si = audio_engine.resolve_stream(video_id, force_refresh=bool(refresh), audio_format=audio_format)
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=str(exc))
+        last_exc = exc
 
-    head = None if refresh else audio_engine.get_head_chunk(video_id, audio_format=audio_format)
+    if si is None and title.strip():
+        bad_ids = audio_engine.get_bad_stream_ids()
+        for alt in ytm_service.find_playable_alternates(
+            video_id, title=title, artist=artist, duration=duration, exclude_ids=bad_ids, limit=3
+        ):
+            alt_id = str(alt.get("id") or "").strip()
+            if not alt_id:
+                continue
+            try:
+                alt_si = audio_engine.resolve_stream(alt_id, force_refresh=False, audio_format=audio_format)
+                alt_si.fallback_id = alt_id
+                si = alt_si
+                fallback_id = alt_id
+                break
+            except Exception as alt_exc:
+                last_exc = alt_exc
+                continue
+
+    if si is None:
+        raise HTTPException(status_code=502, detail=str(last_exc or "Không phát được luồng âm thanh"))
+
+    if si.is_hls:
+        out_headers_hls = {
+            "X-Sora-Cache": "MISS",
+            "X-Sora-Client": si.client_used,
+            "X-Sora-Proto": "hls",
+            "X-Sora-Bitrate": str(int(si.abr)),
+        }
+        if fallback_id:
+            out_headers_hls["X-Sora-Fallback-Id"] = fallback_id
+        try:
+            hls_iter = audio_engine.iter_hls_audio(si)
+            first_hls = next(hls_iter, None)
+            if not first_hls:
+                raise HTTPException(status_code=502, detail="Nguồn HLS không trả dữ liệu âm thanh")
+
+            def _hls_body():
+                yield first_hls
+                yield from hls_iter
+
+            return StreamingResponse(_hls_body(), status_code=200, media_type="audio/mp4", headers=out_headers_hls)
+        except OSError as exc:
+            raise HTTPException(status_code=502, detail=str(exc))
+
+    effective_id = fallback_id or video_id
+    head = None if refresh else audio_engine.get_head_chunk(effective_id, audio_format=audio_format)
     total_len = (head[1] if head and head[1] > 0 else si.content_length)
     range_header = request.headers.get("range")
     start = 0
@@ -871,6 +969,8 @@ def api_stream(
         "X-Sora-Client": si.client_used,
         "X-Sora-Bitrate": str(int(si.abr)),
     }
+    if fallback_id:
+        out_headers["X-Sora-Fallback-Id"] = fallback_id
     status_code = 206 if is_partial else 200
     if total_len > 0 and end is not None and end >= start:
         out_headers["Content-Length"] = str(end - start + 1)

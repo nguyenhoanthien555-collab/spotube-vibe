@@ -623,6 +623,199 @@ pub fn interleave_mood_queue(
     out
 }
 
+const RADIO_MIN_DURATION_SEC: u32 = 75;
+const RADIO_MAX_DURATION_SEC: u32 = 600;
+
+const RADIO_JUNK_TERMS: &[&str] = &[
+    "karaoke",
+    "instrumental",
+    "nonstop",
+    "lien khuc",
+    "tuyen tap",
+    "1 hour",
+    "2 hour",
+    "10 hour",
+    "1 gio",
+    "2 gio",
+    "podcast",
+    "reaction",
+    "interview",
+    "phong van",
+    "teaser",
+    "trailer",
+    "behind the scenes",
+    "making of",
+    "audiobook",
+    "full album",
+    "beat chuan",
+    "beat goc",
+    "beat hat",
+    "shorts",
+];
+
+const RADIO_ALT_STYLE_TERMS: &[&str] = &[
+    "speed up",
+    "sped up",
+    "slowed",
+    "reverb",
+    "nightcore",
+    "8d audio",
+    "bass boosted",
+    "chipmunk",
+];
+
+fn fold_ascii(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars().flat_map(|c| c.to_lowercase()) {
+        let mapped = match ch {
+            'à' | 'á' | 'ả' | 'ã' | 'ạ' | 'ă' | 'ằ' | 'ắ' | 'ẳ' | 'ẵ' | 'ặ' | 'â' | 'ầ' | 'ấ' | 'ẩ' | 'ẫ' | 'ậ' => 'a',
+            'đ' => 'd',
+            'è' | 'é' | 'ẻ' | 'ẽ' | 'ẹ' | 'ê' | 'ề' | 'ế' | 'ể' | 'ễ' | 'ệ' => 'e',
+            'ì' | 'í' | 'ỉ' | 'ĩ' | 'ị' => 'i',
+            'ò' | 'ó' | 'ỏ' | 'õ' | 'ọ' | 'ô' | 'ồ' | 'ố' | 'ổ' | 'ỗ' | 'ộ' | 'ơ' | 'ờ' | 'ớ' | 'ở' | 'ỡ' | 'ợ' => 'o',
+            'ù' | 'ú' | 'ủ' | 'ũ' | 'ụ' | 'ư' | 'ừ' | 'ứ' | 'ử' | 'ữ' | 'ự' => 'u',
+            'ỳ' | 'ý' | 'ỷ' | 'ỹ' | 'ỵ' => 'y',
+            other => other,
+        };
+        out.push(mapped);
+    }
+    out
+}
+
+pub fn normalize_radio_title_key(title: &str) -> String {
+    let base = title.split(['|', '｜']).next().unwrap_or(title);
+    let mut out = String::with_capacity(base.len());
+    let mut depth = 0u32;
+    for ch in base.chars() {
+        match ch {
+            '(' | '[' | '【' => {
+                depth = depth.saturating_add(1);
+                out.push(' ');
+            }
+            ')' | ']' | '】' => {
+                depth = depth.saturating_sub(1);
+                out.push(' ');
+            }
+            _ if depth == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+    let folded = fold_ascii(&out);
+    folded
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|tok| {
+            !tok.is_empty()
+                && !matches!(
+                    *tok,
+                    "official" | "mv" | "music" | "video" | "lyrics" | "lyric" | "audio" | "hd" | "4k" | "hq" | "vietsub" | "engsub"
+                )
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub fn is_junk_radio_track(track: &Track, seed_title: &str, seed_duration: u32) -> bool {
+    let trimmed = track.title.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let ft = fold_ascii(trimmed);
+    let fs = fold_ascii(seed_title);
+    if RADIO_JUNK_TERMS.iter().any(|t| ft.contains(t) && !fs.contains(t)) {
+        return true;
+    }
+    if RADIO_ALT_STYLE_TERMS.iter().any(|t| ft.contains(t) && !fs.contains(t)) {
+        return true;
+    }
+    if track.duration > 0 {
+        if track.duration < RADIO_MIN_DURATION_SEC {
+            return true;
+        }
+        let max_dur = if seed_duration > 540 {
+            RADIO_MAX_DURATION_SEC.max(seed_duration.saturating_mul(14) / 10)
+        } else {
+            RADIO_MAX_DURATION_SEC
+        };
+        if track.duration > max_dur {
+            return true;
+        }
+    }
+    false
+}
+
+/// Filters junk/extreme-duration tracks, removes duplicate normalized titles,
+/// caps tracks per artist, avoids known-bad IDs, and deprioritizes early-skipped tracks.
+pub fn filter_and_rank_radio(
+    candidates: Vec<Track>,
+    seed_id: &str,
+    seed_title: &str,
+    seed_artist: &str,
+    seed_duration: u32,
+    excluded_ids: &HashSet<String>,
+    early_skipped_ids: &HashSet<String>,
+    bad_ids: &HashSet<String>,
+    max_per_artist: usize,
+    limit: usize,
+) -> Vec<Track> {
+    let seed_key = normalize_radio_title_key(seed_title);
+    let seed_art_key = primary_artist_key(seed_artist);
+    let mut seen_ids: HashSet<String> = excluded_ids.clone();
+    seen_ids.insert(seed_id.to_owned());
+    for bid in bad_ids {
+        seen_ids.insert(bid.clone());
+    }
+    let mut seen_titles: HashSet<String> = HashSet::new();
+    if !seed_key.is_empty() {
+        seen_titles.insert(seed_key.clone());
+    }
+    let mut artist_counts: HashMap<String, usize> = HashMap::new();
+    let mut preferred: Vec<Track> = Vec::new();
+    let mut deprioritized: Vec<Track> = Vec::new();
+
+    for tr in candidates {
+        let tid = tr.id.trim();
+        if tid.is_empty() || seen_ids.contains(tid) {
+            continue;
+        }
+        if is_junk_radio_track(&tr, seed_title, seed_duration) {
+            continue;
+        }
+        let tk = normalize_radio_title_key(&tr.title);
+        if !tk.is_empty() && seen_titles.contains(&tk) {
+            continue;
+        }
+        let ak = primary_artist_key(&tr.artist);
+        let cap = if !seed_art_key.is_empty() && ak == seed_art_key {
+            max_per_artist.max(3)
+        } else {
+            max_per_artist
+        };
+        if !ak.is_empty() && ak != "unknown" && cap > 0 {
+            let cnt = artist_counts.get(&ak).copied().unwrap_or(0);
+            if cnt >= cap {
+                continue;
+            }
+            artist_counts.insert(ak, cnt + 1);
+        }
+        seen_ids.insert(tid.to_owned());
+        if !tk.is_empty() {
+            seen_titles.insert(tk);
+        }
+        if early_skipped_ids.contains(tid) {
+            deprioritized.push(tr);
+        } else {
+            preferred.push(tr);
+        }
+    }
+
+    preferred.truncate(limit);
+    if preferred.len() < limit {
+        let need = limit - preferred.len();
+        preferred.extend(deprioritized.into_iter().take(need));
+    }
+    preferred
+}
+
 pub fn select_jam_radio_tracks(
     seed_track: Option<&Track>,
     taste: &TasteProfile,
@@ -671,6 +864,15 @@ pub fn select_jam_radio_tracks(
         .collect();
 
     let mut pool: HashMap<String, (Track, u8, usize)> = HashMap::new();
+    let seed_title_ref = seed_track.map(|t| t.title.as_str()).unwrap_or("");
+    let seed_dur_ref = seed_track.map(|t| t.duration).unwrap_or(0);
+    let mut seen_title_keys: HashSet<String> = HashSet::new();
+    if !seed_title_ref.is_empty() {
+        let sk = normalize_radio_title_key(seed_title_ref);
+        if !sk.is_empty() {
+            seen_title_keys.insert(sk);
+        }
+    }
     let mut insert_group = |items: &[Track], src_kind: u8| {
         for (idx, tr) in items.iter().enumerate() {
             let tid = tr.id.trim();
@@ -678,7 +880,12 @@ pub fn select_jam_radio_tracks(
                 || tid.starts_with("local::")
                 || tr.source == "local"
                 || excluded.contains(tid)
+                || is_junk_radio_track(tr, seed_title_ref, seed_dur_ref)
             {
+                continue;
+            }
+            let tk = normalize_radio_title_key(&tr.title);
+            if !tk.is_empty() && !pool.contains_key(tid) && !seen_title_keys.insert(tk) {
                 continue;
             }
             pool.entry(tid.to_owned())
@@ -777,6 +984,40 @@ mod tests {
             path: None,
             lyrics: None,
         }
+    }
+
+    #[test]
+    fn filters_junk_radio_tracks_dedups_titles_and_deprioritizes_skips() {
+        let seed = make_track("seed", "Lạc Trôi", "Sơn Tùng M-TP");
+        let mut cands = vec![
+            make_track("dup", "Lạc Trôi (Official MV)", "Sơn Tùng M-TP"),
+            make_track("karaoke", "Em Của Ngày Hôm Qua Karaoke", "Various"),
+            make_track("speed", "Bài Hát (Speed Up)", "Artist X"),
+            make_track("short", "Teaser Clip", "Artist Y"),
+            make_track("bad", "Broken Stream", "Artist B"),
+            make_track("skip", "Skipped Early", "Artist S"),
+            make_track("a1", "Từng Quen", "Wren Evans"),
+            make_track("a1_dup", "Từng Quen (Lyrics Video)", "Wren Evans"),
+            make_track("a2", "Cứ Chill Thôi", "Chillies"),
+        ];
+        cands[3].duration = 25;
+        let excl = HashSet::new();
+        let skipped = HashSet::from(["skip".to_owned()]);
+        let bad = HashSet::from(["bad".to_owned()]);
+        let out = filter_and_rank_radio(
+            cands,
+            &seed.id,
+            &seed.title,
+            &seed.artist,
+            seed.duration,
+            &excl,
+            &skipped,
+            &bad,
+            2,
+            5,
+        );
+        let ids: Vec<&str> = out.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, vec!["a1", "a2", "skip"]);
     }
 
     #[test]

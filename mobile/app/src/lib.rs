@@ -562,6 +562,11 @@ impl State {
             Next::Stop => None,
             Next::ExtendRadio => {
                 let current = self.queue.current()?;
+                // For online YouTube tracks, avoid dumping unrelated Home feed songs into the queue;
+                // real filtered radio tracks are prefetched via `request_search_radio`.
+                if !self.settings.offline && stream_resolver::valid_video_id(&current.id) {
+                    return None;
+                }
                 let track = self
                     .home()
                     .iter()
@@ -3329,23 +3334,56 @@ fn request_search_radio(state: &mut State, sender: &mpsc::Sender<Event>) {
     let Some(seed) = state.queue.current().cloned() else {
         return;
     };
-    if !stream_resolver::valid_video_id(&seed.id) {
+    if state.settings.offline || !stream_resolver::valid_video_id(&seed.id) {
         return;
     }
     let source = state.desktop.clone();
     let generation = state.playback_generation;
     state.search_radio_generation = Some(generation);
+    let excluded_ids: HashSet<String> = state
+        .queue
+        .tracks()
+        .iter()
+        .map(|t| t.id.clone())
+        .collect();
+    let history = History::read(&state.data_dir.join("listening.json")).unwrap_or_default();
+    let mut completed_ids: HashSet<String> = HashSet::new();
+    let mut early_skipped_ids: HashSet<String> = HashSet::new();
+    for sess in history.sessions() {
+        let dur_ms = u64::from(sess.track.duration).saturating_mul(1000);
+        if sess.milliseconds >= 60_000 || (dur_ms > 0 && sess.milliseconds >= dur_ms * 8 / 10) {
+            completed_ids.insert(sess.track.id.clone());
+        } else if sess.milliseconds > 0 && sess.milliseconds < 25_000 {
+            early_skipped_ids.insert(sess.track.id.clone());
+        }
+    }
+    for cid in &completed_ids {
+        early_skipped_ids.remove(cid);
+    }
+    let bad_ids = stream_resolver::bad_video_ids();
     let sender = sender.clone();
     std::thread::spawn(move || {
-        let tracks = if let Some(source) = source {
+        let raw_tracks = if let Some(source) = source {
             source
                 .search_radio(&seed)
                 .ok()
                 .filter(|t| !t.is_empty())
-                .unwrap_or_else(|| youtube::radio_next(&seed.id, 18).unwrap_or_default())
+                .unwrap_or_else(|| youtube::radio_next(&seed.id, 30).unwrap_or_default())
         } else {
-            youtube::radio_next(&seed.id, 18).unwrap_or_default()
+            youtube::radio_next(&seed.id, 30).unwrap_or_default()
         };
+        let tracks = sora_mobile_core::mood_flow::filter_and_rank_radio(
+            raw_tracks,
+            &seed.id,
+            &seed.title,
+            &seed.artist,
+            seed.duration,
+            &excluded_ids,
+            &early_skipped_ids,
+            &bad_ids,
+            2,
+            18,
+        );
         let _ = sender.send(Event::SearchRadio(generation, tracks));
     });
 }
@@ -4456,9 +4494,23 @@ fn play_from(
                     state.opening = true;
                     let generation = state.playback_generation;
                     let id = track.id.clone();
+                    let title = track.title.clone();
+                    let artist = track.artist.clone();
+                    let duration = track.duration;
+                    let desktop_stream_url = state
+                        .desktop
+                        .as_ref()
+                        .and_then(|d| d.stream_url(&id));
                     let events = events.clone();
                     std::thread::spawn(move || {
-                        let res = stream_resolver::resolve(&id, force_refresh);
+                        let res = stream_resolver::resolve_with_fallback(
+                            &id,
+                            &title,
+                            &artist,
+                            duration,
+                            force_refresh,
+                            desktop_stream_url,
+                        );
                         let _ = events.send(Event::StreamResolved(generation, id, bypass_proxy, res));
                     });
                 }
@@ -4485,6 +4537,14 @@ fn play_from(
         }
     }
     prewarm_next_track(state, downloads, events);
+    if state.queue.endless_playback()
+        && !state.settings.offline
+        && state.search_radio_generation.is_none()
+        && let Some(cur_idx) = state.queue.current_index()
+        && state.queue.tracks().len().saturating_sub(cur_idx + 1) <= 2
+    {
+        request_search_radio(state, events);
+    }
 }
 
 fn transfer(downloads: &Downloads, song: Song) -> Result<(), Box<dyn std::error::Error>> {
@@ -7023,6 +7083,11 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             if let Some(index) = state.next_track(&downloads, true) {
                 state.queue.select(index);
                 play(&ui.unwrap(), &mut state, &downloads, &controls, &events);
+            } else if state.queue.endless_playback()
+                && !state.settings.offline
+                && state.search_radio_generation.is_none()
+            {
+                request_search_radio(&mut state, &events);
             }
         });
     }

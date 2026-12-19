@@ -1,5 +1,39 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### **Sora PC v1.11.0** & **Sora Mobile v0.8.0 (`versionCode = 10`)** — Mở khóa load bài hát & nâng cấp Queue/Radio thông minh (`2026-12-19 13:23 (+07:00)`)
+
+- **Nâng phiên bản (theo duyệt của anh: `"cứ nâng phiên bản đi em"`)**:
+  - PC: [version.json](version.json) `"1.11.0"`, [frontend/app.js](frontend/app.js) `appVersion: "1.11.0"`, cache-bust `?v=23` ([frontend/index.html](frontend/index.html), [main.py](main.py)).
+  - Mobile: [mobile/app/Cargo.toml](mobile/app/Cargo.toml) `version = "0.8.0"`, [mobile/app/android/AndroidManifest.xml](mobile/app/android/AndroidManifest.xml) `android:versionCode="10"`, `android:versionName="0.8.0"`.
+  - Lưu ý: đã nâng version trên nhánh dev `nguyenhoanthien555-collab/Spotube`; **chưa** chạy `build_release_exe.py` / ARM64 release push sang `E:\Spotube_released` (giữ nguyên repo phát hành, chưa đụng `firestore.rules`, `data/`, `backend/mobile_bridge.py`, `tests/test_mobile_bridge.py`, `marketintel.db*`).
+- **Sửa triệt để lỗi không load được bài hát**:
+  - **Chẩn đoán live nguyên nhân gốc**:
+    - PC `yt-dlp 2026.11.23`: 9/9 client ẩn danh dính `Sign in to confirm you're not a bot` trên *Lạc Trôi* (`Llw9Q6akRo4`) và *Die With A Smile* (`kPa7bsKwL-c`); cookies đơn lẻ thiếu JS runtime bị `Requested format is not available`; `cookies` + `js_runtimes: {"node": {}}` + `remote_components: ["ejs:github"]` + `player_client: None` mở khóa đủ `249/250/140/251/18` đều vượt tường `1 MB` PO-Token với **HTTP `206`**.
+    - Mobile InnerTube: 5/5 client cũ thất bại trên bài bị bot-check (`TVHTML5_SIMPLY_EMBEDDED_PLAYER` chết, `ANDROID_MUSIC` thiếu auth header).
+  - **PC (`backend/audio_engine.py`, `backend/server.py`, `frontend/app.js`)**:
+    - Tự phát hiện JS runtime (`deno`/`node`/`bun`) + `remote_components: ["ejs:github"]`, fallback **temp Netscape cookiefile** (`0600`, xóa ngay trong `finally`, chỉ chạy khi client ẩn danh lỗi bot-check/auth, dính sticky `15 phút` để bài kế phát nhanh `~5s`).
+    - Probe xác nhận **byte `1 MB` PO-Token** trước khi trả `StreamInfo`; giữ nguyên `int(info.get("filesize") or 0)` (không dùng `filesize_approx`); hỗ trợ **HLS `m3u8_native` remux `-c:a copy`** qua `ffmpeg` nếu có sẵn (không bắt buộc cài mới); thêm **negative cache `30 phút`** (`_bad_streams`).
+    - Fallback sang **bản audio `ytm` tương đương** (`find_playable_alternates`: khớp title + artist + `|Δduration| <= 12s`, header `X-Sora-Fallback-Id`) khi MV gốc chết hoàn toàn.
+    - Nâng ngưỡng dừng `consecutiveErrors` từ `3` → `5`.
+  - **Mobile (`mobile/app/src/stream_resolver.rs`, `youtube.rs`, `lib.rs`)**:
+    - Thay `TVHTML5_SIMPLY_EMBEDDED_PLAYER` bằng `MWEB` & `TVHTML5`; gửi auth headers (`Cookie` + `SAPISIDHASH`) ở fallback tier khi đã đăng nhập; thêm `BAD_CACHE` (`30m`).
+    - Thêm `resolve_with_fallback`: **InnerTube (anon → auth)** → **bản audio tương đương (`find_playable_alternates`)** → **PC Bridge `/api/stream/{id}`** khi kết nối Sora PC.
+- **Nâng cấp chất lượng gợi ý Queue / Radio**:
+  - **PC (`backend/ytm_service.py`, `backend/server.py`, `frontend/app.js`, `frontend/index.html`, `frontend/styles.css`)**:
+    - Gọi `get_watch_playlist(..., radio=True)`; lọc rác (`karaoke`, `instrumental`, `nonstop`, `liên khúc`, `1 hour`/`1 giờ`, `podcast`, `reaction`, `teaser`, `trailer`, `shorts`, `speed up`/`slowed`/`nightcore` trừ khi seed có cùng style), lọc thời lượng `75s–600s`.
+    - Khử trùng theo **tên bài chuẩn hóa**, giới hạn `<= 2` bài/nghệ sĩ khác, bỏ qua search nghệ sĩ chung chung, loại `bad_ids`, hạ ưu tiên bài **skip sớm (`< 25s`)** từ `stats_service`.
+    - Sửa lỗi drift cascade trong `ensureEndlessRadio` (dùng **bài đang phát / `radioSeedTrack`**, KHÔNG dùng bài cuối hàng đợi) và luôn gọi `mode=hybrid`.
+    - Thêm nút **`Gợi ý lại`** trong `Up Next Queue` (tách tiêu đề 2 hàng gọn gàng, 3 nút `nowrap`: `Gợi ý lại` · `+ Radio` · `Xóa sạch`).
+  - **Mobile (`mobile/src/mood_flow.rs`, `mobile/app/src/lib.rs`)**:
+    - Thêm `fold_ascii`, `normalize_radio_title_key`, `is_junk_radio_track`, `filter_and_rank_radio` (+ áp dụng vào `select_jam_radio_tracks` trong Jam `+ Radio`).
+    - Sửa `Next::ExtendRadio` thôi lấy bài ngẫu nhiên từ `self.home()` cho các bài online YouTube — tự gọi `request_search_radio` nền khi còn `<= 2` bài phía trước, có lọc rác + dedup + `early_skipped_ids` + `bad_ids`.
+- **Kiểm chứng thực tế**:
+  - **Python unittest**: `42/42 OK` cả chế độ `FAST_ANYTHING_DISABLE=0` lẫn `FAST_ANYTHING_DISABLE=1` (`tests/test_stream_and_radio.py` mới: 6 test).
+  - **Rust core (`mobile/Cargo.toml --offline`)**: `47/47 passed` (29 unit + 4 downloads + 5 lyrics_parity + 9 queue_parity).
+  - **Live 6-track PC stream matrix (`AudioEngine.resolve_stream`, probe 1 MB PO-Token)**: **6/6 PASS** (`Lạc Trôi` `auth:default m4a 129k`, `Die With A Smile` `auth:android_music m4a 129k`, `Never Gonna Give You Up` `android mp4 128k`, `Idol` `auth:default webm 124k`, `Nơi Này Có Anh` `auth:default mp4 128k 5.18s`, `Until I Found You` `auth:default webm 67k 4.91s`).
+  - **PC Playwright live (`channel="chrome"`)**: `PC_QUEUE_REROLL_COUNT=19`, `console_errors=0`, `page_errors=0`; đã tự soi ảnh [pc_1440_queue_smart_radio.png](file:///C:/Users/Hoan%20Thien/.gemini/antigravity-cli/brain/53742d11-ab29-4d78-ac09-a3d0a2dc8613/verify_final/pc_1440_queue_smart_radio.png) sau khi sửa tiêu đề 2 hàng (100% single-line, lời Việt chuẩn, 18 gợi ý sạch không rác).
+  - **Android `x86_64` APK build `v0.8.0` (`versionCode = 10`)**: **0 Rust errors, 0 Rust warnings**, aligned & signed thành công tại `E:\sora_cargo_target\debug\apk\sora-mobile.apk` (tái dùng bản Skia Android x86_64 có sẵn).
+
 ### Đợt nâng cấp toàn diện PC & Mobile: Velvet Editorial, Avatar tùy chỉnh, Back in-app, Voice Mic, Jam Radio/Clear, Kick đa thiết bị & `fast-anything` (`2026-12-19 12:29 (+07:00)`)
 
 - **Phiên bản (GIỮ NGUYÊN theo `AGENTS.md` / `RELEASE_RULES.md`, chưa nâng version / chưa push `E:\Spotube_released`)**: Sora PC `v1.10.0`, Sora Mobile `v0.7.0` (`versionCode = 9`). Mọi thay đổi được đẩy lên nhánh dev `nguyenhoanthien555-collab/Spotube` chờ anh kiểm tra & duyệt phát hành.

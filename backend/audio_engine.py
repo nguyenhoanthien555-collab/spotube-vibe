@@ -2,9 +2,13 @@
 from __future__ import annotations
 
 import concurrent.futures
+import contextlib
 import json
 import os
 import re
+import shutil
+import subprocess
+import tempfile
 import threading
 import time
 import uuid
@@ -26,13 +30,118 @@ _CA_FILE = os.environ.get("SSL_CERT_FILE")
 if _CA_FILE and os.path.exists(_CA_FILE):
     certifi.where = lambda: _CA_FILE
 
-# Ordered fastest -> most compatible clients
-PLAYER_CLIENTS = [
-    ["mediaconnect"],
+# Ordered fastest -> most compatible anonymous clients
+PLAYER_CLIENTS: list[list[str] | None] = [
     ["android_music"],
+    ["mediaconnect"],
+    ["android_vr"],
+    ["ios"],
     ["android"],
     None,  # yt-dlp default fallback
 ]
+
+# Authenticated fallback clients (used with temp Netscape cookiefile + JS runtime)
+AUTH_PLAYER_CLIENTS: list[list[str] | None] = [
+    None,  # default web + EJS returns 251/140/250/249/18 passing 1MB PO-Token wall!
+    ["web_safari"],
+    ["mweb"],
+    ["tv"],
+    ["android_music"],
+]
+
+BAD_STREAM_TTL = 1800.0  # 30m negative cache for unplayable video IDs
+PREFER_AUTH_TTL = 900.0  # 15m sticky switch when anonymous IP hits bot-check
+GVS_WALL_PROBE_OFFSET = 1_048_576
+_JS_RUNTIMES_CACHE: dict[str, dict[str, Any]] | None = None
+_FFMPEG_BIN_CACHE: str | None = None
+_FFMPEG_CHECKED = False
+
+
+def detect_js_runtimes() -> dict[str, dict[str, Any]]:
+    """Detect available JS runtimes for yt-dlp EJS signature/n-challenge solving."""
+    global _JS_RUNTIMES_CACHE
+    if _JS_RUNTIMES_CACHE is not None:
+        return dict(_JS_RUNTIMES_CACHE)
+    found: dict[str, dict[str, Any]] = {}
+    for name in ("deno", "node", "bun"):
+        if shutil.which(name):
+            found[name] = {}
+            break
+    _JS_RUNTIMES_CACHE = found
+    return dict(found)
+
+
+def detect_ffmpeg() -> str | None:
+    global _FFMPEG_BIN_CACHE, _FFMPEG_CHECKED
+    if not _FFMPEG_CHECKED:
+        _FFMPEG_BIN_CACHE = shutil.which("ffmpeg")
+        _FFMPEG_CHECKED = True
+    return _FFMPEG_BIN_CACHE
+
+
+def _parse_cookie_header_pairs(cookie_header: str) -> list[tuple[str, str]]:
+    pairs: list[tuple[str, str]] = []
+    for part in str(cookie_header or "").split(";"):
+        part = part.strip()
+        if "=" not in part:
+            continue
+        k, v = part.split("=", 1)
+        k, v = k.strip(), v.strip()
+        if k and v and "\t" not in k and "\n" not in k and "\n" not in v:
+            pairs.append((k, v))
+    return pairs
+
+
+@contextlib.contextmanager
+def _temp_cookiefile() -> Iterator[Path | None]:
+    """Create a short-lived Netscape cookiefile from ytmusic_session.json; always unlink in finally."""
+    try:
+        from .spotube_sync import extract_ytmusic_cookies
+        raw = extract_ytmusic_cookies()
+    except Exception:
+        raw = ""
+    pairs = _parse_cookie_header_pairs(raw)
+    if not pairs:
+        yield None
+        return
+    cpath: Path | None = None
+    try:
+        fd, name = tempfile.mkstemp(prefix="sora_ck_", suffix=".txt")
+        cpath = Path(name)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write("# Netscape HTTP Cookie File\n")
+            for k, v in pairs:
+                fh.write(f".youtube.com\tTRUE\t/\tTRUE\t0\t{k}\t{v}\n")
+        try:
+            os.chmod(cpath, 0o600)
+        except OSError:
+            pass
+        yield cpath
+    except Exception:
+        yield None
+    finally:
+        if cpath is not None:
+            try:
+                cpath.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def _is_bot_or_auth_error(exc: Exception | str) -> bool:
+    msg = str(exc or "").lower()
+    return any(
+        needle in msg
+        for needle in (
+            "not a bot",
+            "sign in to confirm",
+            "login_required",
+            "please sign in",
+            "age-restricted",
+            "confirm your age",
+            "http error 403",
+            "http error 429",
+        )
+    )
 
 MIME_MAP = {
     "webm": "audio/webm",
@@ -75,6 +184,9 @@ class StreamInfo:
     resolved_at: float
     client_used: str
     audio_format: str | None = None
+    protocol: str = "https"
+    is_hls: bool = False
+    fallback_id: str | None = None
 
 
 HEAD_CHUNK_BYTES = 512 * 1024  # 512 KB (~30s of 135kbps audio, fetches in ~60ms)
@@ -96,6 +208,9 @@ class AudioEngine:
         self._url_cache: dict[str, StreamInfo] = {}
         self._head_cache: OrderedDict[str, tuple[bytes, int, StreamInfo]] = OrderedDict()
         self._head_lock = threading.Lock()
+        self._bad_streams_lock = threading.Lock()
+        self._bad_streams: dict[str, float] = {}
+        self._prefer_auth_until: float = 0.0
         self._locks_guard = threading.Lock()
         self._video_locks: dict[str, threading.Lock] = {}
         self._tls = threading.local()
@@ -117,6 +232,65 @@ class AudioEngine:
         self._jobs_lock = threading.RLock()
         self._dl_jobs: dict[str, dict[str, Any]] = {}
 
+    def mark_bad_stream(self, video_id: str) -> None:
+        if not video_id:
+            return
+        with self._bad_streams_lock:
+            self._bad_streams[video_id] = time.time() + BAD_STREAM_TTL
+            if len(self._bad_streams) > 512:
+                now = time.time()
+                self._bad_streams = {k: v for k, v in self._bad_streams.items() if v > now}
+
+    def clear_bad_stream(self, video_id: str) -> None:
+        with self._bad_streams_lock:
+            self._bad_streams.pop(video_id, None)
+
+    def get_bad_stream_ids(self) -> set[str]:
+        now = time.time()
+        with self._bad_streams_lock:
+            expired = [k for k, v in self._bad_streams.items() if v <= now]
+            for k in expired:
+                self._bad_streams.pop(k, None)
+            return set(self._bad_streams.keys())
+
+    def _build_ydl_opts(
+        self,
+        client: list[str] | None,
+        audio_format: str | None = None,
+        *,
+        cookiefile: Path | None = None,
+        allow_muxed_or_hls: bool = False,
+    ) -> dict[str, Any]:
+        if audio_format == "m4a":
+            fmt = "bestaudio[ext=m4a]/140/18" if allow_muxed_or_hls else "bestaudio[ext=m4a]"
+        elif allow_muxed_or_hls:
+            fmt = "bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio/18/best[ext=mp4]/best"
+        else:
+            fmt = "bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio/best"
+        opts: dict[str, Any] = {
+            "format": fmt,
+            "quiet": True,
+            "no_warnings": True,
+            "logger": _NULL_YDL_LOGGER,
+            "skip_download": True,
+            "noplaylist": True,
+            "socket_timeout": 8,
+        }
+        if client is not None:
+            yt_args: dict[str, Any] = {"player_client": client}
+            if not allow_muxed_or_hls:
+                yt_args["skip"] = ["translated_subs", "hls", "dash"]
+            else:
+                yt_args["skip"] = ["translated_subs"]
+            opts["extractor_args"] = {"youtube": yt_args}
+        if cookiefile is not None:
+            opts["cookiefile"] = str(cookiefile)
+        runtimes = detect_js_runtimes()
+        if runtimes:
+            opts["js_runtimes"] = runtimes
+            opts["remote_components"] = ["ejs:github"]
+        return opts
+
     def _get_ydl(self, client: list[str] | None, audio_format: str | None = None) -> yt_dlp.YoutubeDL:
         pool = getattr(self._tls, "ydl_pool", None)
         if pool is None:
@@ -125,25 +299,139 @@ class AudioEngine:
         key = _stream_key(",".join(client) if client else "default", audio_format)
         ydl = pool.get(key)
         if ydl is None:
-            opts: dict[str, Any] = {
-                "format": (
-                    "bestaudio[ext=m4a]" if audio_format == "m4a"
-                    else "bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio/best"
-                ),
-                "quiet": True,
-                "no_warnings": True,
-                "logger": _NULL_YDL_LOGGER,
-                "skip_download": True,
-                "noplaylist": True,
-                "socket_timeout": 8,
-            }
-            if client is not None:
-                opts["extractor_args"] = {
-                    "youtube": {"player_client": client, "skip": ["translated_subs", "hls", "dash"]}
-                }
+            opts = self._build_ydl_opts(client, audio_format, cookiefile=None, allow_muxed_or_hls=False)
             ydl = yt_dlp.YoutubeDL(opts)
             pool[key] = ydl
         return ydl
+
+    def _probe_stream_url(self, si: StreamInfo) -> bool:
+        """Verify stream URL actually delivers bytes past the 1 MB YouTube PO-Token wall."""
+        hdrs = dict(si.http_headers)
+        if si.is_hls or "m3u8" in si.protocol.lower():
+            hdrs["Range"] = "bytes=0-8191"
+            try:
+                resp = self._http.get(si.url, headers=hdrs, timeout=(4, 6))
+                ok = resp.status_code in (200, 206) and b"#EXTM3U" in resp.content[:256]
+                resp.close()
+                return ok
+            except requests.RequestException:
+                return False
+
+        def _range_ok(start_b: int, end_b: int) -> tuple[bool, int]:
+            h = dict(hdrs)
+            h["Range"] = f"bytes={start_b}-{end_b}"
+            try:
+                r = self._http.get(si.url, headers=h, timeout=(4, 6))
+                code = r.status_code
+                total = 0
+                if code == 206:
+                    cr = r.headers.get("Content-Range", "")
+                    if "/" in cr:
+                        try:
+                            total = int(cr.split("/")[-1])
+                        except ValueError:
+                            pass
+                elif code == 200 and start_b == 0:
+                    try:
+                        total = int(r.headers.get("Content-Length") or 0)
+                    except ValueError:
+                        pass
+                has_bytes = bool(r.content[:16])
+                r.close()
+                return (code == 206 or (start_b == 0 and code == 200)) and has_bytes, total
+            except requests.RequestException:
+                return False, 0
+
+        if si.content_length > GVS_WALL_PROBE_OFFSET:
+            ok, total = _range_ok(GVS_WALL_PROBE_OFFSET, min(GVS_WALL_PROBE_OFFSET + 1023, si.content_length - 1))
+            if total > 0 and si.content_length <= 0:
+                si.content_length = total
+            return ok
+
+        ok, total = _range_ok(0, 1023)
+        if not ok:
+            return False
+        if total > 0 and si.content_length <= 0:
+            si.content_length = total
+        if si.content_length > GVS_WALL_PROBE_OFFSET:
+            ok2, _ = _range_ok(GVS_WALL_PROBE_OFFSET, min(GVS_WALL_PROBE_OFFSET + 1023, si.content_length - 1))
+            return ok2
+        return True
+
+    def _info_to_stream(
+        self,
+        video_id: str,
+        info: dict[str, Any],
+        client_label: str,
+        audio_format: str | None,
+    ) -> StreamInfo | None:
+        stream_url = info.get("url")
+        if not stream_url:
+            return None
+        proto = str(info.get("protocol") or "https").lower()
+        is_hls = "m3u8" in proto
+        ext = (info.get("ext") or ("mp4" if is_hls else "webm")).lower()
+        if audio_format is not None and not is_hls and ext != audio_format:
+            return None
+        mime = "audio/mp4" if is_hls else MIME_MAP.get(ext, "audio/webm")
+        hdrs = dict(info.get("http_headers") or {})
+        if "User-Agent" not in hdrs:
+            hdrs["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
+        return StreamInfo(
+            video_id=video_id,
+            url=stream_url,
+            ext="m4a" if is_hls else ext,
+            mime=mime,
+            abr=float(info.get("abr") or 128.0),
+            duration=int(info.get("duration") or 0),
+            content_length=0 if is_hls else int(info.get("filesize") or 0),
+            http_headers=hdrs,
+            resolved_at=time.time(),
+            client_used=client_label,
+            audio_format=audio_format,
+            protocol=proto,
+            is_hls=is_hls,
+        )
+
+    def iter_hls_audio(self, si: StreamInfo) -> Iterator[bytes]:
+        """Remux HLS audio stream to fragmented MP4 using ffmpeg (-c:a copy, ~0% CPU)."""
+        ffmpeg = detect_ffmpeg()
+        if not ffmpeg:
+            raise OSError("Nguồn HLS yêu cầu ffmpeg nhưng chưa có sẵn trên hệ thống")
+        hdr_lines = "".join(f"{k}: {v}\r\n" for k, v in si.http_headers.items() if k.lower() != "range")
+        cmd = [
+            ffmpeg,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-headers",
+            hdr_lines,
+            "-i",
+            si.url,
+            "-vn",
+            "-c:a",
+            "copy",
+            "-movflags",
+            "frag_keyframe+empty_moov+default_base_moof",
+            "-f",
+            "mp4",
+            "pipe:1",
+        ]
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        try:
+            assert proc.stdout is not None
+            while True:
+                chunk = proc.stdout.read(65536)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
 
     def _get_lock(self, video_id: str) -> threading.Lock:
         with self._locks_guard:
@@ -198,10 +486,102 @@ class AudioEngine:
             while len(self._head_cache) > MAX_HEAD_CACHE_ITEMS:
                 self._head_cache.popitem(last=False)
 
+    def _try_anon_clients(
+        self, video_id: str, url_target: str, audio_format: str | None,
+    ) -> tuple[StreamInfo | None, bool, Exception | None]:
+        last_err: Exception | None = None
+        saw_bot_or_auth = False
+        for client in PLAYER_CLIENTS:
+            ydl = self._get_ydl(client, audio_format)
+            try:
+                info = ydl.extract_info(url_target, download=False)
+                label = ",".join(client) if client else "default"
+                si = self._info_to_stream(video_id, info, label, audio_format)
+                if si is None:
+                    continue
+                if si.is_hls and not detect_ffmpeg():
+                    continue
+                if self._probe_stream_url(si):
+                    return si, False, None
+                saw_bot_or_auth = True
+            except Exception as exc:
+                last_err = exc
+                if _is_bot_or_auth_error(exc):
+                    saw_bot_or_auth = True
+        return None, saw_bot_or_auth, last_err
+
+    def _try_auth_clients(
+        self, video_id: str, url_target: str, audio_format: str | None,
+    ) -> tuple[StreamInfo | None, Exception | None]:
+        last_err: Exception | None = None
+        with _temp_cookiefile() as cookiefile:
+            if cookiefile is None:
+                return None, RuntimeError("Chưa có phiên cookies YouTube Music để mở khóa bài bị chặn")
+            for client in AUTH_PLAYER_CLIENTS:
+                opts = self._build_ydl_opts(
+                    client,
+                    audio_format,
+                    cookiefile=cookiefile,
+                    allow_muxed_or_hls=True,
+                )
+                label = f"auth:{','.join(client) if client else 'default'}"
+                try:
+                    with yt_dlp.YoutubeDL(opts) as ydl:
+                        info = ydl.extract_info(url_target, download=False)
+                    # Prefer direct HTTPS audio formats passing 1MB probe before falling back to HLS
+                    fmts = info.get("formats") or []
+                    candidates: list[dict[str, Any]] = [info]
+                    direct_audio = sorted(
+                        (
+                            f for f in fmts
+                            if f.get("url")
+                            and f.get("acodec") not in (None, "none")
+                            and f.get("vcodec") in (None, "none")
+                            and "m3u8" not in str(f.get("protocol") or "").lower()
+                            and (audio_format is None or str(f.get("ext") or "").lower() == audio_format)
+                        ),
+                        key=lambda f: float(f.get("abr") or f.get("tbr") or 0),
+                        reverse=True,
+                    )
+                    candidates.extend(direct_audio[:3])
+                    if audio_format is None:
+                        muxed = [
+                            f for f in fmts
+                            if f.get("url")
+                            and str(f.get("format_id") or "") == "18"
+                            and "m3u8" not in str(f.get("protocol") or "").lower()
+                        ]
+                        candidates.extend(muxed[:1])
+                    seen_urls: set[str] = set()
+                    hls_fallback: StreamInfo | None = None
+                    for cand in candidates:
+                        cu = cand.get("url")
+                        if not cu or cu in seen_urls:
+                            continue
+                        seen_urls.add(cu)
+                        merged = dict(cand)
+                        merged.setdefault("duration", info.get("duration"))
+                        merged.setdefault("http_headers", info.get("http_headers"))
+                        si = self._info_to_stream(video_id, merged, label, audio_format)
+                        if si is None:
+                            continue
+                        if si.is_hls:
+                            if detect_ffmpeg() and hls_fallback is None:
+                                hls_fallback = si
+                            continue
+                        if self._probe_stream_url(si):
+                            return si, None
+                    if hls_fallback is not None and self._probe_stream_url(hls_fallback):
+                        return hls_fallback, None
+                except Exception as exc:
+                    last_err = exc
+                    continue
+        return None, last_err
+
     def resolve_stream(
         self, video_id: str, force_refresh: bool = False, audio_format: str | None = None,
     ) -> StreamInfo:
-        """Resolve direct audio stream URL using pooled YoutubeDL instances with thread-safe deduplication."""
+        """Resolve direct playable audio stream: Anon clients -> Auth cookies+JS runtime fallback."""
         now = time.time()
         key = _stream_key(video_id, audio_format)
         if not force_refresh:
@@ -216,41 +596,41 @@ class AudioEngine:
                 if cached and (time.time() - cached.resolved_at) < 10800:
                     return cached
 
-            last_err: Exception | None = None
             url_target = f"https://www.youtube.com/watch?v={video_id}"
-            for client in PLAYER_CLIENTS:
-                ydl = self._get_ydl(client, audio_format)
-                try:
-                    info = ydl.extract_info(url_target, download=False)
-                    stream_url = info.get("url")
-                    if not stream_url:
-                        continue
-                    ext = (info.get("ext") or "webm").lower()
-                    if audio_format is not None and ext != audio_format:
-                        continue
-                    mime = MIME_MAP.get(ext, "audio/webm")
-                    hdrs = dict(info.get("http_headers") or {})
-                    if "User-Agent" not in hdrs:
-                        hdrs["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
-                    si = StreamInfo(
-                        video_id=video_id,
-                        url=stream_url,
-                        ext=ext,
-                        mime=mime,
-                        abr=float(info.get("abr") or 128.0),
-                        duration=int(info.get("duration") or 0),
-                        content_length=int(info.get("filesize") or 0),
-                        http_headers=hdrs,
-                        resolved_at=time.time(),
-                        client_used=",".join(client) if client else "default",
-                        audio_format=audio_format,
-                    )
+            prefer_auth = time.time() < self._prefer_auth_until
+            last_err: Exception | None = None
+
+            if prefer_auth:
+                si, auth_err = self._try_auth_clients(video_id, url_target, audio_format)
+                if si is not None:
+                    self.clear_bad_stream(video_id)
                     self._url_cache[key] = si
                     return si
-                except Exception as exc:
-                    last_err = exc
-                    continue
+                last_err = auth_err
+                si, _, anon_err = self._try_anon_clients(video_id, url_target, audio_format)
+                if si is not None:
+                    self._prefer_auth_until = 0.0
+                    self.clear_bad_stream(video_id)
+                    self._url_cache[key] = si
+                    return si
+                last_err = anon_err or last_err
+            else:
+                si, saw_bot_or_auth, anon_err = self._try_anon_clients(video_id, url_target, audio_format)
+                if si is not None:
+                    self.clear_bad_stream(video_id)
+                    self._url_cache[key] = si
+                    return si
+                last_err = anon_err
+                if saw_bot_or_auth or anon_err is not None:
+                    si, auth_err = self._try_auth_clients(video_id, url_target, audio_format)
+                    if si is not None:
+                        self._prefer_auth_until = time.time() + PREFER_AUTH_TTL
+                        self.clear_bad_stream(video_id)
+                        self._url_cache[key] = si
+                        return si
+                    last_err = auth_err or last_err
 
+            self.mark_bad_stream(video_id)
             raise RuntimeError(f"Could not resolve stream for {video_id}: {last_err}")
 
     def prewarm_tracks(self, video_ids: list[str], mode: str = "resolve") -> dict[str, str]:
@@ -283,6 +663,8 @@ class AudioEngine:
     def _prewarm_worker(self, video_id: str, mode: str, inflight_key: str) -> None:
         try:
             si = self.resolve_stream(video_id)
+            if si.is_hls:
+                return
             if mode == "head" and self.get_head_chunk(video_id) is None and self.get_cached_file(video_id) is None:
                 hdrs = dict(si.http_headers)
                 end_b = min(HEAD_CHUNK_BYTES - 1, si.content_length - 1) if si.content_length > 0 else (HEAD_CHUNK_BYTES - 1)
@@ -506,6 +888,9 @@ class AudioEngine:
         self._prefetch_state[video_id] = "caching"
         try:
             si = self.resolve_stream(video_id)
+            if si.is_hls:
+                self._prefetch_state[video_id] = "resolved"
+                return
             safe = re.sub(r"[^a-zA-Z0-9_\-]", "", video_id)
             part_path = self.cache_dir / f"{safe}.{si.ext}.part"
             final_path = self.cache_dir / f"{safe}.{si.ext}"

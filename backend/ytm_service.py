@@ -107,6 +107,113 @@ _GENERIC_ARTIST_RE = re.compile(
     r"^(?:unknown artist|youtube|official|various artists)$|\b(?:lyrics?|tv|channel|vevo|topic|remix|karaoke|vibes?)\b",
     re.I,
 )
+_RADIO_JUNK_RE = re.compile(
+    r"\b(?:karaoke|beat(?:\s+chuan|\s+goc|\s+hat)?|instrumental|nonstop|lien\s*khuc|tuyen\s*tap|"
+    r"1\s*h(?:our)?|2\s*h(?:our)?|10\s*h(?:our)?|\d+\s*(?:hours?|gio|tieng)|"
+    r"podcast|reaction|review|interview|phong\s*van|teaser|trailer|behind\s+the\s+scenes|"
+    r"making\s+of|audiobook|shorts?|full\s+album|tap\s*\d+|ep\.?\s*\d+)\b",
+    re.I,
+)
+_RADIO_ALT_STYLE_RE = re.compile(
+    r"\b(?:speed\s*up|sped\s*up|slowed|reverb|nightcore|8d\s*audio|8d|bass\s*boosted|chipmunk)\b",
+    re.I,
+)
+_RADIO_MIN_DURATION_SEC = 75
+_RADIO_MAX_DURATION_SEC = 600
+
+
+def is_junk_radio_track(track: dict[str, Any], seed_title: str = "", seed_duration: int = 0) -> bool:
+    """Filter karaoke, mixes, podcasts, extreme durations, and unwanted speed-up/slowed edits."""
+    title = str(track.get("title") or "").strip()
+    if not title:
+        return True
+    folded_title = _fold_ascii(title)
+    folded_seed = _fold_ascii(seed_title or "")
+    if _RADIO_JUNK_RE.search(folded_title) and not _RADIO_JUNK_RE.search(folded_seed):
+        return True
+    if _RADIO_ALT_STYLE_RE.search(folded_title) and not _RADIO_ALT_STYLE_RE.search(folded_seed):
+        return True
+    dur = int(track.get("duration") or 0)
+    if dur > 0:
+        if dur < _RADIO_MIN_DURATION_SEC:
+            return True
+        max_dur = max(_RADIO_MAX_DURATION_SEC, int(seed_duration * 1.4)) if seed_duration > 540 else _RADIO_MAX_DURATION_SEC
+        if dur > max_dur:
+            return True
+    return False
+
+
+def _filter_radio_candidates(
+    candidates: list[dict[str, Any]],
+    *,
+    seed_id: str,
+    seed_title: str = "",
+    seed_artist: str = "",
+    seed_duration: int = 0,
+    exclude_ids: set[str] | None = None,
+    early_skipped_ids: set[str] | None = None,
+    bad_ids: set[str] | None = None,
+    max_per_artist: int = 2,
+    limit: int = 20,
+) -> list[dict[str, Any]]:
+    p_art = _primary_artist_name(seed_artist)
+    p_art_toks = set(re.findall(r"[a-z0-9]+|[\u3040-\u9fff\uac00-\ud7af]+", _fold_ascii(p_art))) if p_art else set()
+    seed_toks = _title_tokens(seed_title)
+    if p_art_toks and (seed_toks - p_art_toks):
+        seed_toks = seed_toks - p_art_toks
+    seed_joined = re.sub(r"[^a-z0-9\u3040-\u9fff\uac00-\ud7af]", "", _fold_ascii(seed_title))
+
+    blocked = set(exclude_ids or ())
+    blocked.add(seed_id)
+    if bad_ids:
+        blocked |= set(bad_ids)
+    skipped = set(early_skipped_ids or ())
+
+    seen_ids: set[str] = set(blocked)
+    seen_titles: list[set[str]] = [seed_toks] if seed_toks else []
+    artist_counts: dict[str, int] = {}
+    preferred: list[dict[str, Any]] = []
+    deprioritized: list[dict[str, Any]] = []
+
+    for tr in candidates:
+        if not tr:
+            continue
+        cid = str(tr.get("id") or "").strip()
+        if not cid or cid in seen_ids:
+            continue
+        if is_junk_radio_track(tr, seed_title=seed_title, seed_duration=seed_duration):
+            continue
+        ctitle = str(tr.get("title") or "")
+        if seed_toks and _same_song_title(seed_toks, seed_joined, ctitle, p_art_toks):
+            continue
+        ctoks = _title_tokens(ctitle) - p_art_toks
+        if not ctoks:
+            ctoks = _title_tokens(ctitle)
+        is_dup_title = any(
+            prev and ctoks and (len(prev & ctoks) / min(len(prev), len(ctoks))) >= 0.78
+            for prev in seen_titles
+        )
+        if is_dup_title:
+            continue
+        o_art = _fold_ascii(_primary_artist_name(tr.get("artist") or ""))
+        if o_art and max_per_artist > 0 and artist_counts.get(o_art, 0) >= max_per_artist:
+            continue
+        seen_ids.add(cid)
+        if ctoks:
+            seen_titles.append(ctoks)
+        if o_art:
+            artist_counts[o_art] = artist_counts.get(o_art, 0) + 1
+        if cid in skipped:
+            deprioritized.append(tr)
+        else:
+            preferred.append(tr)
+
+    # Prefer official YTM audio source on ties while preserving watch-playlist rank order
+    preferred.sort(key=lambda t: 0 if t.get("source") == "ytm" else 1)
+    result = preferred[:limit]
+    if len(result) < limit:
+        result.extend(deprioritized[: max(0, limit - len(result))])
+    return result
 
 
 def _fold_ascii(s: str) -> str:
@@ -716,10 +823,92 @@ class YTMService:
 
         return self._cached(f"art:{channel_id}", 300, _fetch)
 
-    def get_radio_tracks(self, video_id: str, limit: int = 20) -> list[dict[str, Any]]:
-        """Fetch Endless Playback / Radio recommendations related to a track."""
-        def _fetch():
-            wp = self._client().get_watch_playlist(videoId=video_id, limit=limit)
+    def find_playable_alternates(
+        self,
+        video_id: str,
+        title: str,
+        artist: str = "",
+        duration: int = 0,
+        exclude_ids: set[str] | None = None,
+        limit: int = 4,
+    ) -> list[dict[str, Any]]:
+        """Search YouTube Music songs for equivalent official audio uploads when a videoId is blocked."""
+        clean_title = re.sub(r"\s*[\(\[\【][^)\]\】]*[\)\]\】]", " ", title or "").strip()
+        clean_title = _NOISE_TAIL_RE.sub("", clean_title).strip() or (title or "").strip()
+        if not clean_title:
+            return []
+        p_art = _primary_artist_name(artist)
+        use_art = bool(p_art and not _GENERIC_ARTIST_RE.search(p_art))
+        query = f"{clean_title} {p_art}".strip() if use_art else clean_title
+        blocked = set(exclude_ids or ())
+        blocked.add(video_id)
+
+        seed_toks = _title_tokens(clean_title)
+        art_toks = set(re.findall(r"[a-z0-9]+|[\u3040-\u9fff\uac00-\ud7af]+", _fold_ascii(p_art))) if use_art else set()
+        if art_toks and (seed_toks - art_toks):
+            seed_toks = seed_toks - art_toks
+        seed_joined = re.sub(r"[^a-z0-9\u3040-\u9fff\uac00-\ud7af]", "", _fold_ascii(clean_title))
+
+        try:
+            raw = self.search(query, filter_type="songs", limit=10)
+        except Exception:
+            return []
+
+        scored: list[tuple[float, dict[str, Any]]] = []
+        for cand in raw or []:
+            cid = str(cand.get("id") or "").strip()
+            if not cid or cid in blocked:
+                continue
+            ctitle = str(cand.get("title") or "")
+            if is_junk_radio_track(cand, seed_title=clean_title, seed_duration=duration):
+                continue
+            if not _same_song_title(seed_toks, seed_joined, ctitle, art_toks):
+                continue
+            score = 10.0
+            if cand.get("source") == "ytm":
+                score += 4.0
+            c_art_toks = set(
+                re.findall(r"[a-z0-9]+|[\u3040-\u9fff\uac00-\ud7af]+", _fold_ascii(cand.get("artist") or ""))
+            )
+            if art_toks and c_art_toks:
+                overlap = len(art_toks & c_art_toks) / max(1, len(art_toks))
+                score += overlap * 8.0
+                if overlap == 0:
+                    score -= 6.0
+            cdur = int(cand.get("duration") or 0)
+            if duration > 0 and cdur > 0:
+                diff = abs(cdur - duration)
+                if diff <= 5:
+                    score += 8.0
+                elif diff <= 12:
+                    score += 4.0
+                elif diff <= 25:
+                    score += 0.0
+                else:
+                    continue
+            if score >= 12.0:
+                scored.append((score, cand))
+        scored.sort(key=lambda pair: pair[0], reverse=True)
+        return [c for _, c in scored[:limit]]
+
+    def get_radio_tracks(
+        self,
+        video_id: str,
+        limit: int = 20,
+        *,
+        title: str = "",
+        artist: str = "",
+        duration: int = 0,
+        exclude_ids: set[str] | None = None,
+        early_skipped_ids: set[str] | None = None,
+        bad_ids: set[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Fetch Endless Playback / Radio recommendations filtered for quality, diversity, and playability."""
+        def _fetch_raw():
+            try:
+                wp = self._client().get_watch_playlist(videoId=video_id, limit=max(limit + 12, 30), radio=True)
+            except Exception:
+                wp = self._client().get_watch_playlist(videoId=video_id, limit=max(limit + 12, 30))
             tracks = []
             for it in (wp or {}).get("tracks") or []:
                 tr = normalize_track(it)
@@ -727,7 +916,19 @@ class YTMService:
                     tracks.append(tr)
             return tracks
 
-        return self._cached(f"radio:{video_id}", 600, _fetch)
+        raw_tracks = self._cached(f"radio:{video_id}", 600, _fetch_raw)
+        return _filter_radio_candidates(
+            raw_tracks,
+            seed_id=video_id,
+            seed_title=title,
+            seed_artist=artist,
+            seed_duration=duration,
+            exclude_ids=exclude_ids,
+            early_skipped_ids=early_skipped_ids,
+            bad_ids=bad_ids,
+            max_per_artist=2,
+            limit=limit,
+        )
 
     def get_hybrid_radio(
         self,
@@ -735,133 +936,155 @@ class YTMService:
         title: str = "",
         artist: str = "",
         limit: int = 18,
+        *,
+        duration: int = 0,
+        exclude_ids: set[str] | None = None,
+        early_skipped_ids: set[str] | None = None,
+        bad_ids: set[str] | None = None,
     ) -> list[dict[str, Any]]:
-        """Build a balanced Up-Next queue for Search clicks: 3-4 other tracks by the same artist + diverse artists."""
-        key = f"hybrid_radio:{video_id}:{limit}"
+        """Build a balanced, junk-free Up-Next queue: 3-4 other tracks by the same artist + diverse artists."""
+        raw_key = f"hybrid_raw:{video_id}"
 
-        def _fetch():
+        def _fetch_raw():
             p_art = _primary_artist_name(artist)
-            has_real_artist = bool(p_art and not _GENERIC_ARTIST_RE.search(p_art))
-            p_art_toks = set(re.findall(r"[a-z0-9]+|[\u3040-\u9fff\uac00-\ud7af]+", _fold_ascii(p_art))) if has_real_artist else set()
-
-            raw_seed_toks = _title_tokens(title)
-            seed_toks = (raw_seed_toks - p_art_toks) if (raw_seed_toks - p_art_toks) else raw_seed_toks
-            seed_joined = "".join(t for t in re.findall(r"[a-z0-9]+", _fold_ascii(title)))
-            if p_art_toks:
-                art_joined = "".join(p_art_toks)
-                if seed_joined.startswith(art_joined):
-                    seed_joined = seed_joined[len(art_joined):]
-
-            wp_tracks: list[dict[str, Any]] = []
-            artist_tracks: list[dict[str, Any]] = []
+            has_real_artist = bool(len(p_art) >= 2 and not _GENERIC_ARTIST_RE.search(p_art))
 
             def _pull_wp():
                 try:
-                    wp = self._client().get_watch_playlist(videoId=video_id, limit=28)
-                    return [normalize_track(it) for it in ((wp or {}).get("tracks") or [])]
+                    wp = self._client().get_watch_playlist(videoId=video_id, limit=32, radio=True)
+                    return [t for t in (normalize_track(it) for it in ((wp or {}).get("tracks") or [])) if t]
                 except Exception:
-                    return []
+                    try:
+                        wp = self._client().get_watch_playlist(videoId=video_id, limit=32)
+                        return [t for t in (normalize_track(it) for it in ((wp or {}).get("tracks") or [])) if t]
+                    except Exception:
+                        return []
 
             def _pull_artist():
                 if not has_real_artist:
                     return []
                 try:
                     raw = self._client().search(p_art, filter="songs", limit=12)
-                    return [normalize_track(it) for it in (raw or [])]
+                    return [t for t in (normalize_track(it) for it in (raw or [])) if t]
                 except Exception:
                     return []
 
             with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
                 f_wp = pool.submit(_pull_wp)
                 f_art = pool.submit(_pull_artist)
-                wp_tracks = [t for t in f_wp.result() if t]
-                artist_tracks = [t for t in f_art.result() if t]
+                return {"wp": f_wp.result(), "art": f_art.result()}
 
-            seen_ids: set[str] = {video_id}
-            seen_titles: list[set[str]] = [seed_toks] if seed_toks else []
-            same_artist: list[dict[str, Any]] = []
-            other_artists: list[dict[str, Any]] = []
-            other_artist_counts: dict[str, int] = {}
+        raw_bundle = self._cached(raw_key, 600, _fetch_raw)
+        wp_tracks: list[dict[str, Any]] = raw_bundle.get("wp") or []
+        artist_tracks: list[dict[str, Any]] = raw_bundle.get("art") or []
 
-            def _is_dup_or_same_song(cand: dict[str, Any]) -> bool:
-                cid = cand.get("id")
-                if not cid or cid in seen_ids:
+        p_art = _primary_artist_name(artist)
+        has_real_artist = bool(len(p_art) >= 2 and not _GENERIC_ARTIST_RE.search(p_art))
+        p_art_toks = set(re.findall(r"[a-z0-9]+|[\u3040-\u9fff\uac00-\ud7af]+", _fold_ascii(p_art))) if has_real_artist else set()
+
+        raw_seed_toks = _title_tokens(title)
+        seed_toks = (raw_seed_toks - p_art_toks) if (raw_seed_toks - p_art_toks) else raw_seed_toks
+        seed_joined = re.sub(r"[^a-z0-9\u3040-\u9fff\uac00-\ud7af]", "", _fold_ascii(title))
+        if p_art_toks:
+            art_joined = "".join(sorted(p_art_toks))
+            if art_joined and seed_joined.startswith(art_joined):
+                seed_joined = seed_joined[len(art_joined):]
+
+        seen_ids: set[str] = set(exclude_ids or ())
+        seen_ids.add(video_id)
+        if bad_ids:
+            seen_ids |= set(bad_ids)
+        skipped = set(early_skipped_ids or ())
+        seen_titles: list[set[str]] = [seed_toks] if seed_toks else []
+        same_artist: list[dict[str, Any]] = []
+        other_artists: list[dict[str, Any]] = []
+        deprioritized: list[dict[str, Any]] = []
+        other_artist_counts: dict[str, int] = {}
+
+        def _is_dup_or_junk(cand: dict[str, Any]) -> bool:
+            cid = cand.get("id")
+            if not cid or cid in seen_ids:
+                return True
+            if is_junk_radio_track(cand, seed_title=title, seed_duration=duration):
+                return True
+            ctitle = cand.get("title") or ""
+            if seed_toks and _same_song_title(seed_toks, seed_joined, ctitle, p_art_toks):
+                return True
+            ctoks = _title_tokens(ctitle) - p_art_toks
+            if not ctoks:
+                ctoks = _title_tokens(ctitle)
+            for prev in seen_titles:
+                if prev and ctoks and (len(prev & ctoks) / min(len(prev), len(ctoks))) >= 0.78:
                     return True
-                ctitle = cand.get("title") or ""
-                if seed_toks and _same_song_title(seed_toks, seed_joined, ctitle, p_art_toks):
-                    return True
-                ctoks = _title_tokens(ctitle) - p_art_toks
-                if not ctoks:
-                    ctoks = _title_tokens(ctitle)
-                for prev in seen_titles:
-                    if prev and ctoks and (len(prev & ctoks) / min(len(prev), len(ctoks))) >= 0.78:
-                        return True
+            return False
+
+        def _matches_seed_artist(cand: dict[str, Any]) -> bool:
+            if not p_art_toks:
                 return False
+            c_art_toks = set(
+                re.findall(r"[a-z0-9]+|[\u3040-\u9fff\uac00-\ud7af]+", _fold_ascii(cand.get("artist") or ""))
+            )
+            return bool(p_art_toks & c_art_toks) and (
+                len(p_art_toks & c_art_toks) / len(p_art_toks) >= 0.5
+            )
 
-            def _matches_seed_artist(cand: dict[str, Any]) -> bool:
-                if not p_art_toks:
-                    return False
-                c_art_toks = set(
-                    re.findall(r"[a-z0-9]+|[\u3040-\u9fff\uac00-\ud7af]+", _fold_ascii(cand.get("artist") or ""))
-                )
-                return bool(p_art_toks & c_art_toks) and (
-                    len(p_art_toks & c_art_toks) / len(p_art_toks) >= 0.5
-                )
-
-            def _register(cand: dict[str, Any], force_same: bool = False) -> None:
-                if _is_dup_or_same_song(cand):
-                    return
-                ctoks = _title_tokens(cand.get("title") or "")
-                is_same = force_same or _matches_seed_artist(cand)
-                if is_same:
-                    if len(same_artist) >= 4:
-                        return
-                    seen_ids.add(cand["id"])
-                    if ctoks:
-                        seen_titles.append(ctoks)
-                    same_artist.append(cand)
-                else:
-                    o_art = _fold_ascii(_primary_artist_name(cand.get("artist") or ""))
-                    if o_art and other_artist_counts.get(o_art, 0) >= 2:
-                        return
-                    seen_ids.add(cand["id"])
-                    if ctoks:
-                        seen_titles.append(ctoks)
-                    if o_art:
-                        other_artist_counts[o_art] = other_artist_counts.get(o_art, 0) + 1
-                    other_artists.append(cand)
-
-            # 1. Process YTM Radio watch playlist first (best acoustic + genre fit)
-            for tr in wp_tracks:
-                _register(tr)
-
-            # 2. Top up same_artist up to 3-4 distinct songs by that artist (without flooding covers of clicked song)
-            for tr in artist_tracks:
+        def _register(cand: dict[str, Any], force_same: bool = False) -> None:
+            if _is_dup_or_junk(cand):
+                return
+            cid = cand["id"]
+            ctoks = _title_tokens(cand.get("title") or "")
+            is_same = force_same or _matches_seed_artist(cand)
+            if cid in skipped:
+                seen_ids.add(cid)
+                if ctoks:
+                    seen_titles.append(ctoks)
+                deprioritized.append(cand)
+                return
+            if is_same:
                 if len(same_artist) >= 4:
+                    return
+                seen_ids.add(cid)
+                if ctoks:
+                    seen_titles.append(ctoks)
+                same_artist.append(cand)
+            else:
+                o_art = _fold_ascii(_primary_artist_name(cand.get("artist") or ""))
+                if o_art and other_artist_counts.get(o_art, 0) >= 2:
+                    return
+                seen_ids.add(cid)
+                if ctoks:
+                    seen_titles.append(ctoks)
+                if o_art:
+                    other_artist_counts[o_art] = other_artist_counts.get(o_art, 0) + 1
+                other_artists.append(cand)
+
+        for tr in wp_tracks:
+            _register(tr)
+        for tr in artist_tracks:
+            if len(same_artist) >= 4:
+                break
+            if _matches_seed_artist(tr):
+                _register(tr, force_same=True)
+
+        hybrid: list[dict[str, Any]] = []
+        si_idx = 0
+        oi_idx = 0
+        while len(hybrid) < limit and (si_idx < len(same_artist) or oi_idx < len(other_artists)):
+            if si_idx < len(same_artist):
+                hybrid.append(same_artist[si_idx])
+                si_idx += 1
+            for _ in range(2):
+                if len(hybrid) >= limit or oi_idx >= len(other_artists):
                     break
-                if _matches_seed_artist(tr):
-                    _register(tr, force_same=True)
-
-            # 3. Interleave Hybrid order: 1 same-artist -> 2 other-artists -> 1 same-artist -> ...
-            hybrid: list[dict[str, Any]] = []
-            si = 0
-            oi = 0
-            while len(hybrid) < limit and (si < len(same_artist) or oi < len(other_artists)):
-                if si < len(same_artist):
-                    hybrid.append(same_artist[si])
-                    si += 1
-                for _ in range(2):
-                    if len(hybrid) >= limit or oi >= len(other_artists):
-                        break
-                    hybrid.append(other_artists[oi])
-                    oi += 1
-                if si >= len(same_artist) and oi < len(other_artists):
-                    while len(hybrid) < limit and oi < len(other_artists):
-                        hybrid.append(other_artists[oi])
-                        oi += 1
-            return hybrid[:limit]
-
-        return self._cached(key, 600, _fetch)
+                hybrid.append(other_artists[oi_idx])
+                oi_idx += 1
+            if si_idx >= len(same_artist) and oi_idx < len(other_artists):
+                while len(hybrid) < limit and oi_idx < len(other_artists):
+                    hybrid.append(other_artists[oi_idx])
+                    oi_idx += 1
+        if len(hybrid) < limit:
+            hybrid.extend(deprioritized[: max(0, limit - len(hybrid))])
+        return hybrid[:limit]
 
     def rate_song(self, video_id: str, rating: str = "LIKE") -> bool:
         if not self._authenticated or not self._ytm_auth:

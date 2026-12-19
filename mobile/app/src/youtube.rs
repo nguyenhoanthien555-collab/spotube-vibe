@@ -358,6 +358,87 @@ pub fn radio_next(video_id: &str, limit: usize) -> Result<Vec<Track>, Box<dyn st
     Ok(tracks)
 }
 
+pub fn find_playable_alternates(
+    video_id: &str,
+    title: &str,
+    artist: &str,
+    duration: u32,
+    bad_ids: &HashSet<String>,
+    limit: usize,
+) -> Vec<Track> {
+    let seed_key = sora_mobile_core::mood_flow::normalize_radio_title_key(title);
+    if seed_key.is_empty() {
+        return Vec::new();
+    }
+    let primary_art = artist
+        .split([',', '&', '×', '/'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    let query = if primary_art.is_empty() {
+        title.trim().to_owned()
+    } else {
+        format!("{} {}", title.trim(), primary_art)
+    };
+    let never_cancel = || false;
+    let Ok(songs) = search(&query, SearchScope::Music, &never_cancel, |_| {}) else {
+        return Vec::new();
+    };
+    let seed_tokens: HashSet<&str> = seed_key.split_whitespace().collect();
+    let art_tokens: HashSet<String> = primary_art
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| s.len() >= 2)
+        .map(str::to_owned)
+        .collect();
+
+    let mut scored: Vec<(i32, Track)> = Vec::new();
+    for song in songs {
+        let tr = song.track;
+        if tr.id == video_id || bad_ids.contains(&tr.id) || !valid_id(&tr.id) {
+            continue;
+        }
+        if sora_mobile_core::mood_flow::is_junk_radio_track(&tr, title, duration) {
+            continue;
+        }
+        let cand_key = sora_mobile_core::mood_flow::normalize_radio_title_key(&tr.title);
+        if cand_key.is_empty() {
+            continue;
+        }
+        let cand_tokens: HashSet<&str> = cand_key.split_whitespace().collect();
+        let inter = seed_tokens.intersection(&cand_tokens).count();
+        let min_len = seed_tokens.len().min(cand_tokens.len()).max(1);
+        if inter * 100 / min_len < 72 {
+            continue;
+        }
+        let mut score = 10i32;
+        if !art_tokens.is_empty() {
+            let ca = tr.artist.to_lowercase();
+            let hits = art_tokens.iter().filter(|a| ca.contains(a.as_str())).count();
+            if hits > 0 {
+                score += (hits as i32 * 4).min(8);
+            } else {
+                score -= 5;
+            }
+        }
+        if duration > 0 && tr.duration > 0 {
+            let diff = duration.abs_diff(tr.duration);
+            if diff <= 5 {
+                score += 8;
+            } else if diff <= 12 {
+                score += 4;
+            } else if diff > 25 {
+                continue;
+            }
+        }
+        if score >= 12 {
+            scored.push((score, tr));
+        }
+    }
+    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    scored.into_iter().take(limit).map(|(_, t)| t).collect()
+}
+
 pub fn personalized_home_feed(seed_ids: &[String], target_songs: usize) -> Vec<Song> {
     let mut seeds = Vec::new();
     let mut seen_seeds = HashSet::new();
