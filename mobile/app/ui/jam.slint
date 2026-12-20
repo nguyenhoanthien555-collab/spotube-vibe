@@ -192,7 +192,7 @@ component JamRolePermRow inherits HorizontalLayout {
 export component JamPage inherits Rectangle {
     in property <bool> in-room;
     in property <bool> busy;
-    in property <string> notice;
+    in-out property <string> notice;
     in property <string> identity-label;
     in-out property <string> nickname-input;
     in-out property <string> room-code-input;
@@ -235,6 +235,7 @@ export component JamPage inherits Rectangle {
     // Lobby mode: 0 = Vào bằng mã, 1 = Tạo phòng mới
     private property <int> lobby-mode: 0;
     private property <bool> show-nickname-edit: false;
+    private property <bool> show-room-settings: false;
 
     // Discord-style Role editor state
     private property <bool> role-editor-open: false;
@@ -320,13 +321,27 @@ export component JamPage inherits Rectangle {
                 border-width: 1px;
                 border-color: Theme.current.strong;
                 background: Theme.current.surface;
-                VerticalLayout {
-                    padding: 10px;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 6px;
+                    padding-top: 8px;
+                    padding-bottom: 8px;
+                    spacing: 6px;
                     Text {
+                        horizontal-stretch: 1;
                         text: root.notice;
                         color: Theme.current.text;
                         font-size: 12px;
+                        vertical-alignment: center;
                         wrap: word-wrap;
+                    }
+                    IconButton {
+                        width: 24px;
+                        height: 24px;
+                        icon: @image-url("icons/close.svg");
+                        description: "Đóng thông báo";
+                        subtle: true;
+                        activated => { root.notice = ""; }
                     }
                 }
             }
@@ -510,14 +525,7 @@ export component JamPage inherits Rectangle {
                     }
                 }
 
-                // Editorial feature hint footer
-                Text {
-                    text: "Đồng bộ < 300ms · Role kiểu Discord · Thả cảm xúc trực tiếp";
-                    color: Theme.current.muted;
-                    font-size: 11px;
-                    horizontal-alignment: center;
-                    wrap: word-wrap;
-                }
+                // Clean lobby footer (no dev jargon)
             }
 
             // ===================== ACTIVE ROOM STATE =====================
@@ -620,10 +628,31 @@ export component JamPage inherits Rectangle {
                                 vertical-alignment: center;
                             }
                         }
+                        Rectangle { horizontal-stretch: 1; }
+                        Rectangle {
+                            height: 24px;
+                            y: 1px;
+                            preferred-width: rset-txt.preferred-width + 18px;
+                            border-radius: 12px;
+                            border-width: 1px;
+                            border-color: root.show-room-settings ? Theme.current.accent : Theme.current.border;
+                            background: rset-tap.pressed ? Theme.current.active : (root.show-room-settings ? Theme.current.hover : Theme.current.canvas);
+                            rset-txt := Text {
+                                text: root.show-room-settings ? "Ẩn cài đặt" : "Cài đặt";
+                                color: root.show-room-settings ? Theme.current.accent : Theme.current.secondary;
+                                font-size: 10.5px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            rset-tap := TouchArea {
+                                clicked => { root.show-room-settings = !root.show-room-settings; }
+                            }
+                        }
                     }
 
-                    // Compact steppers: Shared Lyric Offset + Local Speaker Delay (Trễ loa)
-                    HorizontalLayout {
+                    // Collapsible steppers: Shared Lyric Offset + Local Speaker Delay (hidden by default for clean chat/queue space)
+                    if root.show-room-settings: HorizontalLayout {
                         spacing: 8px;
                         alignment: space-between;
 
@@ -736,8 +765,8 @@ export component JamPage inherits Rectangle {
                         }
                     }
 
-                    // Slim translucent Reaction Quick-Bar (no heavy black blocks)
-                    HorizontalLayout {
+                    // Slim translucent Reaction Quick-Bar (hidden on Chat tab to give messages more room)
+                    if root.active-tab != 0: HorizontalLayout {
                         spacing: 6px;
                         for emoji in ["🔥", "❤️", "✨", "😭", "🎧"]: Rectangle {
                             height: 34px;
@@ -859,7 +888,7 @@ export component JamPage inherits Rectangle {
                                     overflow: elide;
                                 }
                                 Text {
-                                    text: vpeer.deafened ? "Tắt loa" : vpeer.muted ? "Tắt mic" : vpeer.speaking ? "Đang nói" : vpeer.platform;
+                                    text: vpeer.deafened ? "Tắt loa" : vpeer.muted ? "Tắt mic" : vpeer.speaking ? "Đang nói" : (vpeer.platform == "pc" ? "PC" : "Mobile");
                                     color: vpeer.deafened || vpeer.muted ? #f87171 : vpeer.speaking ? #34d399 : Theme.current.secondary;
                                     font-size: 10.5px;
                                     font-weight: 650;
@@ -1006,21 +1035,21 @@ export component JamPage inherits Rectangle {
                     }
 
                     VerticalLayout {
-                        spacing: 4px;
+                        spacing: 5px;
                         for msg in root.jam-messages: Rectangle {
                             border-radius: 14px;
-                            border-width: msg.grouped ? 0px : 1px;
+                            border-width: 1px;
                             border-color: msg.is-self
                                 ? Theme.current.accent.with-alpha(0.32)
-                                : Theme.current.border;
+                                : msg.grouped ? Theme.current.border.with-alpha(0.45) : Theme.current.border;
                             background: msg.is-self
                                 ? Theme.current.accent.with-alpha(0.11)
-                                : msg.grouped ? transparent : Theme.current.canvas;
+                                : msg.grouped ? Theme.current.canvas.with-alpha(0.6) : Theme.current.canvas;
                             HorizontalLayout {
                                 padding-left: 10px;
                                 padding-right: 8px;
-                                padding-top: msg.grouped ? 2px : 8px;
-                                padding-bottom: msg.grouped ? 3px : 8px;
+                                padding-top: msg.grouped ? 6px : 8px;
+                                padding-bottom: msg.grouped ? 6px : 8px;
                                 spacing: 8px;
                                 if !msg.grouped: VerticalLayout {
                                     alignment: start;
@@ -1155,6 +1184,7 @@ export component JamPage inherits Rectangle {
                             label: "Gửi";
                             accent-style: true;
                             height: 40px;
+                            opacity: (!root.offline && root.chat-draft != "") ? 1.0 : 0.72;
                             enabled: !root.offline && root.chat-draft != "";
                             selected => {
                                 if root.chat-draft != "" {
@@ -1590,13 +1620,13 @@ export component JamPage inherits Rectangle {
         }
     }
 
-    // Floating Role Editor Modal Sheet (always centered on screen, never hidden below ScrollView)
+    // Floating Role Editor Modal Sheet (always centered on screen, uniform translucent backdrop)
     if root.in-room && root.can-manage-members && root.role-editor-open: Rectangle {
         x: 0px;
         y: 0px;
         width: parent.width;
         height: parent.height;
-        background: #05060ad8;
+        background: #0a0d14cc;
         TouchArea { clicked => { root.role-editor-open = false; } }
         Rectangle {
             width: min(parent.width - 28px, 380px);

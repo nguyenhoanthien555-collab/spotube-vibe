@@ -1,5 +1,22 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Đơn giản hóa Mobile (Home, Settings, Sora Jam) & kiểm chứng live trên Android 15 (`2026-12-20 16:20 (+07:00)`)
+
+- **Sora Jam Mobile** ([mobile/app/ui/jam.slint](mobile/app/ui/jam.slint), [mobile/app/src/lib.rs](mobile/app/src/lib.rs)):
+  - Gom `Lời +/-` và `Trễ loa +/-` vào nút **`Cài đặt`** (`show-room-settings`, mặc định đóng).
+  - Ẩn dãy emoji biểu cảm khi đang mở tab **Chat** để khung chat rộng và thoáng hơn khi bật bàn phím.
+  - Thanh thông báo `notice` tự động ẩn sau **`4 giây`** (`jam_notice_set_at`) và có nút **`×`** tắt ngay.
+  - Gom nhóm tin nhắn chat đều hơn (đồng bộ bo góc/viền/padding cho tin `grouped`), tăng độ rõ nút `Gửi` lúc disabled.
+  - Đồng nhất chữ **`Mobile`** (viết hoa) ở Kênh thoại giống Thành viên.
+  - Bỏ câu quảng cáo `"Đồng bộ < 300ms · Role kiểu Discord..."` ở Lobby Jam.
+  - Làm mờ đều backdrop **Role Editor** (`#0a0d14cc`).
+- **Cài đặt Mobile** ([mobile/app/ui/settings.slint](mobile/app/ui/settings.slint)): thu gọn lưới 22 theme vào **`ExpandRow` (`Chọn giao diện & hình nền (22)`)** mặc định đóng để nhìn ngay Tài khoản, Giao diện, Âm thanh & Offline.
+- **Trang chủ Mobile** ([mobile/app/ui/sora.slint](mobile/app/ui/sora.slint)): chuyển **`Mood Flow`** từ lưới 3x2 thành **1 hàng cuộn ngang khóa trục (`clip: true`)** đẩy `Khám phá cho bạn` và `Tuyển tập nổi bật` lên ngay tầm mắt đầu tiên; bỏ nút Refresh khó hiểu ở header Home.
+- **Kiểm chứng thực tế**:
+  - Rust core tests (`cargo test --manifest-path mobile/Cargo.toml --offline`): **49/49 OK**.
+  - Android `x86_64` debug APK (`cargo apk2 build`): **0 errors, 0 warnings**, align & ký sạch.
+  - Chụp và tự kiểm tra trực tiếp trên emulator Android 15 **`Yuna_API35`** (`mob_clean_01_home.png`, `mob_clean_02_settings.png`, `mob_clean_03_jam_lobby.png`, `mob_clean_04_jam_chat.png`, `mob_clean_06_jam_settings_queue.png`, `mob_clean_07_queue_reactions.png`, `mob_clean_08_role_modal.png`): boot lạnh `954ms`, tất cả layout sạch gọn, không cắt chữ hay tràn khung. *(Chưa nâng version / chưa đụng `E:\Spotube_released` chờ anh duyệt phát hành bản mới.)*
+
 ### Phát hành chính thức **Sora PC v1.11.2** & **Sora Mobile v0.8.2 (`versionCode = 12`)** (`2026-12-20 12:15 (+07:00)`)
 
 - **Sora PC `v1.11.2` (`?v=25`)**:

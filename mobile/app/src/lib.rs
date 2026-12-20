@@ -249,6 +249,7 @@ struct State {
     jam_voice_session_id: String,
     jam_voice_status: String,
     jam_radio_busy: bool,
+    jam_notice_set_at: Option<Instant>,
     nav_history: Vec<i32>,
     cached_avatar_uri: String,
     cached_avatar_img: Option<slint::Image>,
@@ -8726,6 +8727,7 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 }
                 Event::JamNotice(msg) => {
                     ui.set_jam_notice(msg.into());
+                    state.jam_notice_set_at = Some(Instant::now());
                 }
                 Event::JamSoraRefreshed(refreshed) => {
                     store_sora_session(&ui, &mut state, Some(refreshed));
@@ -8801,6 +8803,9 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     state.jam_radio_busy = false;
                     ui.set_jam_radio_busy(false);
                     ui.set_jam_notice(notice.clone().into());
+                    if !notice.is_empty() {
+                        state.jam_notice_set_at = Some(Instant::now());
+                    }
                     if added > 0 || !notice.is_empty() {
                         ui.set_status(notice.into());
                     }
@@ -9313,6 +9318,13 @@ fn drain_playback_state(
     events: &mpsc::Sender<Event>,
 ) {
     drain_voice_engine(ui, state, controls);
+    // Auto-hide Jam notice banner after 4 seconds so it never sticks permanently on screen.
+    if let Some(shown_at) = state.jam_notice_set_at
+        && shown_at.elapsed() >= Duration::from_secs(4)
+    {
+        state.jam_notice_set_at = None;
+        ui.set_jam_notice("".into());
+    }
     // Fire scheduled Jam GO timestamp with high precision (monotonic Instant).
     if let Some(go_at) = state.jam_scheduled_start_at
         && Instant::now() >= go_at

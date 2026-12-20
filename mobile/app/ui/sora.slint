@@ -644,7 +644,7 @@ export component SoraWindow inherits Window {
     // Sora Jam bindings
     in property <bool> jam-in-room;
     in property <bool> jam-busy;
-    in property <string> jam-notice;
+    in-out property <string> jam-notice;
     in property <string> jam-identity-label;
     in-out property <string> jam-nickname-input;
     in-out property <string> jam-room-code-input;
@@ -1061,18 +1061,6 @@ export component SoraWindow inherits Window {
                 jam-hdr-tap := TouchArea { clicked => { root.open-detail(15); } }
             }
 
-            if root.page == 0: VerticalLayout {
-                alignment: center;
-                IconButton {
-                    width: 34px;
-                    height: 34px;
-                    icon: @image-url("icons/update.svg");
-                    description: "Làm mới";
-                    subtle: true;
-                    activated => { root.refresh-home(); }
-                }
-            }
-
             if root.page == 4 && root.queue-rows.length > root.queue-current + 1: Chip {
                 height: 32px;
                 label: "Xóa";
@@ -1303,7 +1291,7 @@ export component SoraWindow inherits Window {
             vertical-stretch: 1;
             in-room: root.jam-in-room;
             busy: root.jam-busy;
-            notice: root.jam-notice;
+            notice <=> root.jam-notice;
             identity-label: root.jam-identity-label;
             nickname-input <=> root.jam-nickname-input;
             room-code-input <=> root.jam-room-code-input;
@@ -1393,9 +1381,9 @@ export component SoraWindow inherits Window {
 
                 property <length> mood-header-top: self.has-qp ? (self.qp-top + self.qp-h + 18px) : 50px;
                 property <length> mood-top: self.mood-header-top + 34px;
-                property <length> mood-pitch: 66px;
-                property <length> mood-h: 3 * self.mood-pitch - 8px;
-                property <length> mood-col-w: max(80px, (self.width - 8px) / 2);
+                property <length> mood-pitch: 156px;
+                property <length> mood-h: 52px;
+                property <length> mood-col-w: 148px;
 
                 property <length> shelf-header-top: self.mood-top + self.mood-h + 20px;
                 property <length> shelf-top: self.shelf-header-top + 30px;
@@ -1412,6 +1400,7 @@ export component SoraWindow inherits Window {
                 property <length> total-h: self.dl-count > 0 ? (self.dl-list-top + self.dl-count * 64px + 12px) : (self.dl-header-top + 74px);
 
                 property <length> max-home-y: max(0px, self.total-h - self.height);
+                property <length> max-mood-x: max(0px, 6 * self.mood-pitch - 8px - self.width);
                 property <length> max-shelf-x: max(0px, self.shelf-count * self.shelf-pitch - 12px - self.width);
                 property <length> max-feat-x: max(0px, self.feat-count * self.feat-pitch - 12px - self.width);
 
@@ -1420,12 +1409,15 @@ export component SoraWindow inherits Window {
 
                 property <length> raw-home-y: 0px;
                 animate raw-home-y { duration: self.drag-active ? 0ms : self.fling-dur; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+                property <length> raw-mood-x: 0px;
+                animate raw-mood-x { duration: self.drag-active ? 0ms : self.fling-dur; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
                 property <length> raw-shelf-x: 0px;
                 animate raw-shelf-x { duration: self.drag-active ? 0ms : self.fling-dur; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
                 property <length> raw-feat-x: 0px;
                 animate raw-feat-x { duration: self.drag-active ? 0ms : self.fling-dur; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
 
                 property <length> cur-home-y: clamp(self.raw-home-y, -self.max-home-y, 0px);
+                property <length> cur-mood-x: clamp(self.raw-mood-x, -self.max-mood-x, 0px);
                 property <length> cur-shelf-x: clamp(self.raw-shelf-x, -self.max-shelf-x, 0px);
                 property <length> cur-feat-x: clamp(self.raw-feat-x, -self.max-feat-x, 0px);
 
@@ -1576,6 +1568,7 @@ export component SoraWindow inherits Window {
                         y: home-viewport.mood-top;
                         width: parent.width;
                         height: home-viewport.mood-h;
+                        clip: true;
                         for mood[mi] in [
                             { id: "night_drive", title: "Chạy xe đêm", sub: "Synth · R&B đường đêm", accent: #38bdf8 },
                             { id: "deep_focus", title: "Code tập trung", sub: "Lo-fi · Nhịp đều", accent: #a855f7 },
@@ -1584,14 +1577,12 @@ export component SoraWindow inherits Window {
                             { id: "deep_sleep", title: "Ngủ sâu", sub: "Dịu nhẹ · Hẹn 30p", accent: #14b8a6 },
                             { id: "daily_mix", title: "Gu của bạn", sub: "Quen & khám phá", accent: #ec4899 },
                         ]: mood-card := Rectangle {
-                            property <int> mcol: mod(mi, 2);
-                            property <int> mrow: floor(mi / 2);
                             property <bool> is-loading: root.mood-loading-id == mood.id;
-                            x: self.mcol * (home-viewport.mood-col-w + 8px);
-                            y: self.mrow * home-viewport.mood-pitch;
+                            x: home-viewport.cur-mood-x + mi * home-viewport.mood-pitch;
+                            y: 0px;
                             width: home-viewport.mood-col-w;
-                            height: 58px;
-                            border-radius: 14px;
+                            height: 50px;
+                            border-radius: 13px;
                             border-width: self.is-loading ? 1.5px : 1px;
                             border-color: self.is-loading ? mood.accent : Theme.current.border;
                             background: Theme.current.surface;
@@ -1841,22 +1832,26 @@ export component SoraWindow inherits Window {
                     property <float> vel-x: 0.0;
                     property <float> vel-y: 0.0;
                     property <length> start-home-y: 0px;
+                    property <length> start-mood-x: 0px;
                     property <length> start-shelf-x: 0px;
                     property <length> start-feat-x: 0px;
-                    property <int> axis-lock: 0; // 0=undecided, 1=shelf-x, 2=feat-x, 3=home-y
-                    property <int> hit-band: 0;  // 0=other, 1=shelf, 2=featured
+                    property <int> axis-lock: 0; // 0=undecided, 1=shelf-x, 2=feat-x, 3=home-y, 4=mood-x
+                    property <int> hit-band: 0;  // 0=other, 1=shelf, 2=featured, 3=mood
 
                     pointer-event(event) => {
                         if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
                             let sy = home-viewport.cur-home-y;
+                            let mx = home-viewport.cur-mood-x;
                             let sx = home-viewport.cur-shelf-x;
                             let fx = home-viewport.cur-feat-x;
                             let cy = self.mouse-y - sy;
                             home-viewport.drag-active = true;
                             home-viewport.raw-home-y = sy;
+                            home-viewport.raw-mood-x = mx;
                             home-viewport.raw-shelf-x = sx;
                             home-viewport.raw-feat-x = fx;
                             self.start-home-y = sy;
+                            self.start-mood-x = mx;
                             self.start-shelf-x = sx;
                             self.start-feat-x = fx;
                             self.press-x = self.mouse-x;
@@ -1867,7 +1862,9 @@ export component SoraWindow inherits Window {
                             self.vel-x = 0.0;
                             self.vel-y = 0.0;
                             self.axis-lock = 0;
-                            if home-viewport.has-songs && cy >= home-viewport.shelf-top && cy < home-viewport.shelf-top + home-viewport.shelf-h {
+                            if cy >= home-viewport.mood-top && cy < home-viewport.mood-top + home-viewport.mood-h {
+                                self.hit-band = 3;
+                            } else if home-viewport.has-songs && cy >= home-viewport.shelf-top && cy < home-viewport.shelf-top + home-viewport.shelf-h {
                                 self.hit-band = 1;
                             } else if home-viewport.has-featured && cy >= home-viewport.feat-top && cy < home-viewport.feat-top + home-viewport.feat-h {
                                 self.hit-band = 2;
@@ -1892,7 +1889,9 @@ export component SoraWindow inherits Window {
                             self.last-t = now;
 
                             if self.axis-lock == 0 && (abs(dx) > 6px || abs(dy) > 6px) {
-                                if self.hit-band == 1 && home-viewport.max-shelf-x > 0px && abs(dx) >= abs(dy) * 0.8 {
+                                if self.hit-band == 3 && home-viewport.max-mood-x > 0px && abs(dx) >= abs(dy) * 0.8 {
+                                    self.axis-lock = 4;
+                                } else if self.hit-band == 1 && home-viewport.max-shelf-x > 0px && abs(dx) >= abs(dy) * 0.8 {
                                     self.axis-lock = 1;
                                 } else if self.hit-band == 2 && home-viewport.max-feat-x > 0px && abs(dx) >= abs(dy) * 0.8 {
                                     self.axis-lock = 2;
@@ -1900,7 +1899,9 @@ export component SoraWindow inherits Window {
                                     self.axis-lock = 3;
                                 }
                             }
-                            if self.axis-lock == 1 {
+                            if self.axis-lock == 4 {
+                                home-viewport.raw-mood-x = clamp(self.start-mood-x + dx, -home-viewport.max-mood-x, 0px);
+                            } else if self.axis-lock == 1 {
                                 home-viewport.raw-shelf-x = clamp(self.start-shelf-x + dx, -home-viewport.max-shelf-x, 0px);
                             } else if self.axis-lock == 2 {
                                 home-viewport.raw-feat-x = clamp(self.start-feat-x + dx, -home-viewport.max-feat-x, 0px);
@@ -1941,10 +1942,10 @@ export component SoraWindow inherits Window {
                                 } else if cy >= home-viewport.mood-header-top && cy < home-viewport.mood-header-top + 32px && self.mouse-x > home-viewport.width - 104px {
                                     root.open-taste-picker();
                                 } else if cy >= home-viewport.mood-top && cy < home-viewport.mood-top + home-viewport.mood-h {
-                                    let mrow = floor((cy - home-viewport.mood-top) / home-viewport.mood-pitch);
-                                    let mcol = self.mouse-x < home-viewport.mood-col-w + 4px ? 0 : 1;
-                                    let midx = mrow * 2 + mcol;
-                                    if mrow >= 0 && mrow < 3 && midx >= 0 && midx < 6 {
+                                    let rel-x = self.mouse-x - home-viewport.cur-mood-x;
+                                    let midx = floor(rel-x / home-viewport.mood-pitch);
+                                    let local-x = rel-x - midx * home-viewport.mood-pitch;
+                                    if midx >= 0 && midx < 6 && local-x < home-viewport.mood-col-w {
                                         if midx == 0 { root.start-mood-flow("night_drive"); }
                                         else if midx == 1 { root.start-mood-flow("deep_focus"); }
                                         else if midx == 2 { root.start-mood-flow("rainy_chill"); }
@@ -1978,6 +1979,12 @@ export component SoraWindow inherits Window {
                                         }
                                     }
                                 }
+                            } else if lock == 4 {
+                                let cur = home-viewport.cur-mood-x;
+                                let v = age < 90.0 && abs(self.vel-x) > 0.15 ? self.vel-x : 0.0;
+                                home-viewport.fling-dur = clamp(abs(v) * 260.0 + 180.0, 220.0, 600.0) * 1ms;
+                                home-viewport.drag-active = false;
+                                home-viewport.raw-mood-x = clamp(cur + clamp(v * 280.0, -900.0, 900.0) * 1px, -home-viewport.max-mood-x, 0px);
                             } else if lock == 1 {
                                 let cur = home-viewport.cur-shelf-x;
                                 let v = age < 90.0 && abs(self.vel-x) > 0.15 ? self.vel-x : 0.0;

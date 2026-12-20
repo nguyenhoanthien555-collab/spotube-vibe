@@ -170,6 +170,7 @@ export component SettingsPage inherits VerticalLayout {
     private property <bool> show-advanced-audio: false;
     private property <bool> show-cookie-paste: false;
     private property <bool> show-all-themes: false;
+    private property <bool> themes-expanded: false;
 
     callback open-account();
     callback connect(string);
@@ -368,13 +369,20 @@ export component SettingsPage inherits VerticalLayout {
                 if !root.account-notice.is-empty: SettingDescription { text: root.account-notice; }
             }
 
-            // Card 2: Themes & Anime Wallpapers
+            // Card 2: Themes & Anime Wallpapers (collapsed behind a clean ExpandRow by default)
             SettingCard {
                 heading: "Giao diện & Hình nền";
-                HorizontalLayout {
+                ExpandRow {
+                    label: "Chọn giao diện & hình nền (22)";
+                    summary: Theme.has-wallpaper ? "Anime Wallpaper · " + (Theme.active-anime-name != "" ? Theme.active-anime-name : Theme.active-anime-id) : Theme.current.name;
+                    expanded: root.themes-expanded;
+                    toggled => { root.themes-expanded = !root.themes-expanded; }
+                }
+
+                if root.themes-expanded: HorizontalLayout {
                     spacing: 6px;
                     SettingDescription {
-                        text: Theme.has-wallpaper ? "Anime Wallpaper · " + (Theme.active-anime-name != "" ? Theme.active-anime-name : Theme.active-anime-id) : Theme.current.name;
+                        text: Theme.has-wallpaper ? "Đang dùng hình nền anime" : "Đang dùng: " + Theme.current.name;
                         vertical-alignment: center;
                         horizontal-stretch: 1;
                     }
@@ -395,7 +403,7 @@ export component SettingsPage inherits VerticalLayout {
                 }
 
                 // Clean 2x3 wrapped category grid (zero nested horizontal swipe!)
-                VerticalLayout {
+                if root.themes-expanded: VerticalLayout {
                     spacing: 6px;
                     HorizontalLayout {
                         spacing: 6px;
@@ -426,7 +434,7 @@ export component SettingsPage inherits VerticalLayout {
                 }
 
                 // Clean 2-column theme grid (zero nested Flickable!)
-                if Theme.category == "anime" && Theme.anime-choices.length > 0: VerticalLayout {
+                if root.themes-expanded && Theme.category == "anime" && Theme.anime-choices.length > 0: VerticalLayout {
                     spacing: 8px;
                     for row-idx in floor((Theme.anime-choices.length + 1) / 2): HorizontalLayout {
                         spacing: 8px;
@@ -477,7 +485,7 @@ export component SettingsPage inherits VerticalLayout {
                     }
                 }
 
-                if Theme.category != "anime" && Theme.choices.length > 0: VerticalLayout {
+                if root.themes-expanded && Theme.category != "anime" && Theme.choices.length > 0: VerticalLayout {
                     spacing: 8px;
                     property <int> shown-count: root.show-all-themes ? Theme.choices.length : min(6, Theme.choices.length);
                     for row-idx in floor((self.shown-count + 1) / 2): HorizontalLayout {
