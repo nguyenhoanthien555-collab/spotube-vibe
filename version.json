@@ -1,7 +1,7 @@
 {
-  "version": "1.11.1",
+  "version": "1.11.2",
   "repo": "nguyenhoanthien555-collab/spotube-vibe",
   "releaseRepo": "nguyenhoanthien555-collab/Spotube_released",
   "branch": "main",
-  "changelog": "Đồng bộ Sora Jam Ready-Barrier hai pha (chờ sẵn sàng theo auto/strict/quorum/live, tránh chủ phòng phát trước còn thành viên bị tua đuổi, pre-warm Top-3 hàng đợi, ClockSync min-RTT 5 mẫu, chip trạng thái Sẵn sàng/Đang tải/Lỗi tải & nút Thử lại không làm treo phòng) và sửa triệt để lỗi bật cửa sổ Terminal đen khi fallback HLS/AAC (CREATE_NO_WINDOW + tải segment qua TLS chuẩn + -bsf:a aac_adtstoasc + fallback bản audio tương đương)."
+  "changelog": "Đơn giản hóa giao diện PC & Mobile: bỏ nút Tune (#btn-dsp) góc dưới phải thanh player bar (vẫn mở được Audio Studio trong Settings), ẩn nhãn kỹ thuật lộ liễu (Instant Engine, Revision #N, badge BUFFERING), dọn gọn thanh Now Playing lời bài hát, gom Lệch lời / Trễ loa / Đồng bộ vào nút Cài đặt phòng trong Sora Jam. Kèm optimistic lock (updateTime + retry) cho Sora Jam Mobile, chip sẵn sàng trên thành viên, làm sáng icon tai nghe cảm xúc và khử lặp bài ở Home Mobile."
 }

@@ -1,5 +1,15 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Phát hành chính thức **Sora PC v1.11.2** & **Sora Mobile v0.8.2 (`versionCode = 12`)** (`2026-12-20 12:15 (+07:00)`)
+
+- **Sora PC `v1.11.2` (`?v=25`)**:
+  - Xuất [Sora_Setup.exe](file:///E:/Spotube_released/Sora_Setup.exe): `29,668,864` bytes (`28.29 MB`), SHA-256 `e2e116b883eb021ae7486956b812d9cd9a9811162d4680b241d5ca0c3c8729ba`, kèm `version.json` & `README.md`.
+  - Bỏ nút Tune (`#btn-dsp`) góc dưới phải, ẩn nhãn kỹ thuật (`Instant Engine`, `Revision #N`, `BUFFERING`), dọn thanh Now Playing lời bài hát, gom cài đặt Jam vào nút `Cài đặt phòng`.
+- **Sora Mobile `v0.8.2` (`versionCode = 12`)**:
+  - Build ARM64 release (`NDK 30.0.16248370`, **0 Rust/Slint errors, 0 warnings**), strip & nén tối ưu.
+  - Xuất [Sora-Android-ARM64.apk](file:///E:/Spotube_released/Sora-Android-ARM64.apk): `13,959,812` bytes (`13.31 MB`), SHA-256 `132476e9753be4ddafb17097a69a43b2cdf80c77f98af163dbd825db35998e34`, cert SHA-1 `1aad3c31ea6fc6a924fa8992ce69f88fca1a3610` (khớp tuyệt đối `v0.7.0`–`v0.8.1`).
+  - Gồm optimistic lock (`currentDocument.updateTime` + retry) trong `jam_client.rs`, chip trạng thái sẵn sàng trên thành viên, làm sáng pill icon `🎧` và khử lặp bài Home `Khám phá cho bạn`.
+
 ### Đơn giản hóa giao diện PC/Mobile & Optimistic Lock cho Sora Jam Mobile (`2026-12-20 12:07 (+07:00)`)
 
 - **PC Frontend đơn giản hóa** ([frontend/index.html](frontend/index.html), [frontend/app.js](frontend/app.js), [frontend/features.js](frontend/features.js), [frontend/styles.css](frontend/styles.css)):
