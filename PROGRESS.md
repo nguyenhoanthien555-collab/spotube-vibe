@@ -1,5 +1,12 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Phát hành chính thức **Sora Mobile v0.8.3 (`versionCode = 13`)** (`2026-12-20 16:40 (+07:00)`)
+
+- **Sora Mobile `v0.8.3` (`versionCode = 13`)** (giữ nguyên PC `v1.11.2`):
+  - Build ARM64 release (`NDK 30.0.16248370`, **0 Rust/Slint errors, 0 warnings**), strip & nén tối ưu.
+  - Xuất [Sora-Android-ARM64.apk](file:///E:/Spotube_released/Sora-Android-ARM64.apk): `13,972,100` bytes (`13.32 MB`), SHA-256 `69ceb83cf89ceed1a807b211b52481c55aa615d04928b55f08427fd9d425a768`, cert SHA-1 `1aad3c31ea6fc6a924fa8992ce69f88fca1a3610` (khớp tuyệt đối `v0.7.0`–`v0.8.2`, cài đè giữ nguyên tài khoản).
+  - Cập nhật [mobile_version.json](file:///E:/Spotube_released/mobile_version.json) (UTF-8 không BOM).
+
 ### Đơn giản hóa Mobile (Home, Settings, Sora Jam) & kiểm chứng live trên Android 15 (`2026-12-20 16:20 (+07:00)`)
 
 - **Sora Jam Mobile** ([mobile/app/ui/jam.slint](mobile/app/ui/jam.slint), [mobile/app/src/lib.rs](mobile/app/src/lib.rs)):
