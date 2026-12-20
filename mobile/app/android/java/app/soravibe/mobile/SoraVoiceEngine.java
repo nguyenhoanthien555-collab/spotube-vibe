@@ -461,6 +461,10 @@ public final class SoraVoiceEngine {
         pendingPermUid = null;
         pendingPermSessionId = null;
         if (uid != null && sid != null && appCtx != null) {
+            try {
+                onNativeVoiceState(false, m, d, "permission_granted_rejoin");
+            } catch (Throwable ignored) {
+            }
             join(appCtx, uid, sid, m, d, vol);
         } else {
             try {

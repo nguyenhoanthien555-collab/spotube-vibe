@@ -41,10 +41,30 @@ app = FastAPI(title="Sora Backend")
 app.include_router(mobile_google_router)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origin_regex=r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$",
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization", "Range", "X-Requested-With"],
 )
+
+
+def _is_path_in_allowed_roots(p: Path, extra_roots: list[Path] | None = None) -> bool:
+    try:
+        resolved = p.resolve()
+    except OSError:
+        return False
+    roots: list[Path] = [DOWNLOADS_DIR, CACHE_DIR, WALLPAPER_CACHE_DIR]
+    for folder in (state_store.get().get("localFolders") or []):
+        if folder:
+            roots.append(Path(str(folder)))
+    if extra_roots:
+        roots.extend(extra_roots)
+    for root in roots:
+        try:
+            if resolved.is_relative_to(root.resolve()):
+                return True
+        except OSError:
+            continue
+    return False
 
 
 class _CacheControlMiddleware:
@@ -274,8 +294,23 @@ def api_update_apply() -> dict[str, Any]:
                 new_ytm._authenticated = True
             new_ytm._ytm_public = old_pub
             new_ytm._cache.update(old_cache)
+            old_ls = lyrics_service
             ytm_service = new_ytm
+            sora_cloud.ytm_service = new_ytm
+            mood_flow.ytm_service = new_ytm
             lyrics_service = _ls_mod.LyricsService(data_dir=DATA_DIR, ytm_service=ytm_service)
+            try:
+                if getattr(old_ls, "_disk_save_timer", None):
+                    old_ls._disk_save_timer.cancel()
+                old_ls._resolve_pool.shutdown(wait=False)
+                old_ls._prefetch_pool.shutdown(wait=False)
+            except Exception:
+                pass
+            if any(
+                f in ("backend/server.py", "backend/sora_jam.py", "backend/sora_cloud.py", "backend/audio_engine.py")
+                for f in (res.get("updatedFiles") or [])
+            ):
+                res["needsRestart"] = True
         except Exception:
             pass
     return res
@@ -318,6 +353,7 @@ def update_state(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
             "tasteGenres",
             "tasteExplore",
             "profileAvatar",
+            "themeCustom",
         }
         if any(k in body for k in _sync_keys):
             sora_cloud.note_settings_changed()
@@ -1033,6 +1069,8 @@ def api_local_stream(path: str = Query(...)):
     p = Path(path)
     if p.suffix.lower() not in AUDIO_EXTS:
         raise HTTPException(status_code=403, detail="Unsupported audio file type")
+    if not _is_path_in_allowed_roots(p):
+        raise HTTPException(status_code=403, detail="Access outside allowed media folders")
     if not p.exists() or not p.is_file():
         raise HTTPException(status_code=404, detail="Local audio file not found")
     ext = p.suffix.lstrip(".").lower()
@@ -1088,6 +1126,8 @@ def api_download_job_cancel(job_id: str) -> dict[str, Any]:
 @app.get("/api/local-cover")
 def api_local_cover(path: str = Query(...)):
     p = Path(path)
+    if not _is_path_in_allowed_roots(p):
+        raise HTTPException(status_code=403, detail="Access outside allowed media folders")
     if not p.exists() or not p.is_file():
         raise HTTPException(status_code=404, detail="File not found")
     res = extract_local_cover(p)
@@ -1762,7 +1802,7 @@ def api_theme_wallpaper(file_id: str, sz: int = Query(1600)):
         )
         if r.status_code != 200 or not r.content or "image" not in (r.headers.get("content-type") or ""):
             raise HTTPException(status_code=502, detail="Could not fetch wallpaper")
-        tmp = cached.with_suffix(".tmp")
+        tmp = cached.with_suffix(f".{os.getpid()}.{id(r)}.tmp")
         tmp.write_bytes(r.content)
         tmp.replace(cached)
         # Keep disk wallpaper cache bounded (<= 160 files)
@@ -1789,6 +1829,10 @@ def api_custom_wallpaper(path: str = Query(...)):
     p = Path(path)
     if not p.exists() or not p.is_file() or p.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
         raise HTTPException(status_code=404, detail="Wallpaper image not found")
+    saved_custom = str((state_store.get().get("themeCustom") or {}).get("customPath") or "")
+    extra = [Path(saved_custom)] if saved_custom else []
+    if not _is_path_in_allowed_roots(p, extra_roots=extra):
+        raise HTTPException(status_code=403, detail="Access outside allowed wallpaper path")
     mime = mimetypes.guess_type(str(p))[0] or "image/jpeg"
     return FileResponse(path=str(p), media_type=mime)
 

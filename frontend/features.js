@@ -10,7 +10,7 @@
      1. AUDIO PRO STUDIO MODAL (10-Band EQ, Crossfade, Normalize, Speed/Reverb)
      ======================================================================== */
   function updateDspIndicator() {
-    const btn = $("#btn-dsp");
+    const btn = $("#btn-np-dsp") || $("#btn-dsp");
     if (!btn) return;
     const on = player.dsp.isDspActive();
     btn.classList.toggle("dsp-on", on);
@@ -1249,7 +1249,7 @@
                   <div class="stat-rank-row">
                     <span class="stat-rank-num">${i + 1}</span>
                     ${a.thumbnail
-                      ? `<img class="round" src="${esc(a.thumbnail)}" alt="" onerror="this.outerHTML='<span class=&quot;stat-rank-av-fallback&quot;>${init}</span>'" />`
+                      ? `<img class="round" data-av-init="${init}" src="${esc(a.thumbnail)}" alt="" />`
                       : `<span class="stat-rank-av-fallback">${init}</span>`}
                     <div class="stat-rank-meta">
                       <div class="stat-rank-title">${esc(a.name)}</div>
@@ -1275,13 +1275,23 @@
         toast("Đã xóa nhật ký thống kê");
         renderStatsView();
       });
+      stage.querySelectorAll("img[data-av-init]").forEach((img) => {
+        img.addEventListener("error", () => {
+          const sp = document.createElement("span");
+          sp.className = "stat-rank-av-fallback";
+          sp.textContent = img.dataset.avInit || "A";
+          img.replaceWith(sp);
+        }, { once: true });
+      });
       stage.querySelectorAll(".stat-rank-row[data-st-idx]").forEach((row) => {
         const tr = s.topTracks[Number(row.dataset.stIdx)];
         row.addEventListener("click", () => playTracksList(s.topTracks, Number(row.dataset.stIdx)));
         row.addEventListener("contextmenu", (e) => openTrackContextMenu(e, tr, {}));
       });
     } catch {
-      stage.innerHTML = `<div class="empty-state">Không tải được thống kê nghe nhạc.</div>`;
+      if (appState.view === "stats") {
+        stage.innerHTML = `<div class="empty-state">Không tải được thống kê nghe nhạc.</div>`;
+      }
     }
   }
   window.__renderStatsView = renderStatsView;
@@ -1856,7 +1866,8 @@
       const mSig = jamState.members
         .map((m) => `${m.uid}:${m.roleId}:${m.online ? 1 : 0}:${m.displayName || ""}:${(m.avatar || "").length}`)
         .join(",");
-      const nextKey = `${jamState.room?.roomCode || ""}|${jamState.room?.revision || 0}|${mSig}|${jamState.me?.roleId || ""}`;
+      const rSig = Object.entries(pb.readyMap || {}).sort().map(([k, v]) => `${k}=${v}`).join(",");
+      const nextKey = `${jamState.room?.roomCode || ""}|${jamState.room?.revision || 0}|${pb.syncPhase || ""}|${rSig}|${jamState.failedTrackId || ""}|${mSig}|${jamState.me?.roleId || ""}`;
       const typingSearch = document.activeElement?.id === "jam-search-input";
       const typingChat = document.activeElement?.id === "jam-chat-input";
       if (!typingSearch && !typingChat && (jamState.lastRenderKey !== nextKey || !$("#jam-sync-badge-el"))) {
@@ -2022,7 +2033,10 @@
       clearInterval(jamState.fadeTimer);
       jamState.fadeTimer = null;
     }
-    const endVol = Math.max(0, Math.min(1, Number(targetVol ?? appState.volume ?? 0.85)));
+    const dspManaged = !!(player.dsp?.ready && player.dsp?.masterGain);
+    const endVol = dspManaged
+      ? 1
+      : Math.max(0, Math.min(1, Number(targetVol ?? appState.volume ?? 0.85)));
     if (appState.muted || endVol <= 0.01) {
       player.applyVolume();
       return;
@@ -2198,6 +2212,8 @@
             if (player.playToken === loadToken && targetDeck.readyState < 2 && jamState.inRoom) {
               jamState.failedTrackId = track.id;
               reportJamReady(epoch, "f");
+              updateJamSyncBadgeDom();
+              if (appState.view === "jam") renderJamView();
             }
           }, 7000);
           if (targetDeck.readyState >= 2) {
@@ -3297,13 +3313,34 @@
     });
 
     $("#btn-jam-retry-track")?.addEventListener("click", () => {
-      const curTr = jamState.room?.state?.playback?.track;
+      const pb = jamState.room?.state?.playback;
+      const curTr = pb?.track;
       if (!curTr) return;
+      const isPreparing = pb?.syncPhase === "preparing";
       jamState.failedTrackId = "";
+      jamState.reportedEpoch = "";
       jamState.reportedStatus = "";
       jamState.loadingTrackId = curTr.id;
       suppressJamBroadcast(3500);
-      player.loadAndPlay(0, { autoplay: !!jamState.room?.state?.playback?.isPlaying, refresh: true });
+      const qIdx = Math.max(0, appState.currentIndex);
+      player.loadAndPlay(qIdx, { autoplay: !isPreparing && !!pb?.isPlaying, refresh: true });
+      if (isPreparing && pb?.trackEpoch) {
+        reportJamReady(pb.trackEpoch, "b");
+        const dk = player.active;
+        const tok = player.playToken;
+        if (dk) {
+          dk.addEventListener("canplay", () => {
+            if (player.playToken === tok) reportJamReady(pb.trackEpoch, "r");
+          }, { once: true });
+          dk.addEventListener("error", () => {
+            if (player.playToken === tok) {
+              jamState.failedTrackId = curTr.id;
+              reportJamReady(pb.trackEpoch, "f");
+              if (appState.view === "jam") renderJamView();
+            }
+          }, { once: true });
+        }
+      }
       renderJamView();
     });
 
@@ -3395,6 +3432,8 @@
     srInp?.addEventListener("input", () => {
       jamState.searchQuery = srInp.value;
       clearTimeout(jamState.searchTimer);
+      jamState.searchSeq = (jamState.searchSeq || 0) + 1;
+      const mySeq = jamState.searchSeq;
       const q = srInp.value.trim();
       if (!q) {
         jamState.searchResults = [];
@@ -3405,8 +3444,40 @@
       jamState.searchTimer = setTimeout(async () => {
         try {
           const res = await api(`/api/search?q=${encodeURIComponent(q)}&filter=songs`);
+          if (mySeq !== jamState.searchSeq || appState.view !== "jam") return;
           jamState.searchResults = (res.items || []).filter((x) => x && x.id);
-          if (appState.view === "jam") renderJamView();
+          const box = $("#jam-search-results");
+          if (box) {
+            box.innerHTML = jamState.searchResults.slice(0, 6).map((r, i) => `
+              <div class="jam-sr-row">
+                <img src="${esc(r.thumbnail || ytFallbackThumb(r))}" alt="" onerror="this.style.visibility='hidden'" />
+                <div class="jam-sr-meta">
+                  <div class="jam-sr-title">${esc(r.title)}</div>
+                  <div class="jam-sr-sub">${esc(r.artist)}</div>
+                </div>
+                <button class="chip-btn" data-add-sr="${i}">+ Thêm</button>
+              </div>`).join("");
+            box.style.display = jamState.searchResults.length ? "flex" : "none";
+            box.querySelectorAll("[data-add-sr]").forEach((btn) => {
+              btn.addEventListener("click", async () => {
+                const item = jamState.searchResults[Number(btn.dataset.addSr)];
+                if (!item) return;
+                try {
+                  const data = await api("/api/jam/queue/add", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ track: item }),
+                  });
+                  jamState.searchResults = [];
+                  jamState.searchQuery = "";
+                  applyJamSnapshot(data);
+                  toast(`Đã thêm "${item.title}" vào hàng đợi phòng`);
+                } catch { toast("Không thêm được bài hát vào phòng"); }
+              });
+            });
+          } else {
+            renderJamView();
+          }
         } catch {}
       }, 320);
     });
@@ -3704,6 +3775,7 @@
   window.__closeAllPopups = () => {
     hideContextMenu();
     closeDspModal();
+    $("#app-modal")?.classList.remove("jam-roles-modal");
     closeAppModal();
     $("#sora-cloud-modal")?.remove();
     const tp = $("#theme-popover");

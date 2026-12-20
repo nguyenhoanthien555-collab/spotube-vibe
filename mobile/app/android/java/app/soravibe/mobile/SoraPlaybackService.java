@@ -462,7 +462,7 @@ public final class SoraPlaybackService extends Service {
     }
 
     private Notification buildNotification() {
-        Intent contentIntent = new Intent(this, android.app.NativeActivity.class)
+        Intent contentIntent = new Intent(this, SoraMainActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP
                         | Intent.FLAG_ACTIVITY_CLEAR_TOP
                         | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
@@ -485,8 +485,8 @@ public final class SoraPlaybackService extends Service {
 
         Notification.Builder builder = new Notification.Builder(this, CHANNEL_ID)
                 .setSmallIcon(currentPlaying
-                        ? android.R.drawable.ic_media_play
-                        : android.R.drawable.ic_media_pause)
+                        ? android.R.drawable.ic_media_pause
+                        : android.R.drawable.ic_media_play)
                 .setContentTitle(currentTitle)
                 .setContentText(currentArtist)
                 .setContentIntent(contentPi)

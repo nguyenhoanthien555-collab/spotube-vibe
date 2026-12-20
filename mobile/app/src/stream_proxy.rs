@@ -248,6 +248,11 @@ pub fn prefetch_next_track(
         .name("sora-next-prefetch".into())
         .spawn(move || {
             let Ok(resolved) = crate::stream_resolver::resolve(&video_id, false) else {
+                if let Ok(mut last) = LAST_PREFETCH_ID.lock()
+                    && *last == video_id
+                {
+                    last.clear();
+                }
                 return;
             };
             let total_len = resolved.content_length;

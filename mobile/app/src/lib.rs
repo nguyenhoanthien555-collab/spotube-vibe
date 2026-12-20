@@ -90,7 +90,8 @@ fn anime_thumb_url(id: &str, sz: u32) -> String {
 
 fn parse_hex_color(hex: &str) -> slint::Color {
     let clean = hex.trim().trim_start_matches('#');
-    if clean.len() >= 6
+    if clean.is_ascii()
+        && clean.len() >= 6
         && let (Ok(r), Ok(g), Ok(b)) = (
             u8::from_str_radix(&clean[0..2], 16),
             u8::from_str_radix(&clean[2..4], 16),
@@ -1554,14 +1555,32 @@ fn drain_voice_engine(
     for ev in events {
         if ev.status == "permission_requested" {
             state.jam_in_voice = false;
-            state.jam_voice_connecting = false;
+            state.jam_voice_connecting = true;
             state.jam_voice_speaking = false;
             state.jam_voice_ducked = false;
             state.jam_voice_status = "Cần cấp quyền Micro để nói chuyện".into();
             apply_jam_voice_ducking(state, controls);
-            ui.set_status("Hãy cấp quyền Micro rồi bấm Vào thoại".into());
+            ui.set_status("Hãy cấp quyền Micro để vào kênh thoại".into());
+            dirty = true;
+            continue;
+        }
+        if ev.status == "permission_granted_rejoin" {
             if let Some(tx) = &state.jam_tx {
-                let _ = tx.send(JamCmd::LeaveVoice);
+                let (role_name, role_color) = current_jam_role_info(state);
+                let sid = if state.jam_voice_session_id.is_empty() {
+                    let s = jam::generate_session_id();
+                    state.jam_voice_session_id = s.clone();
+                    s
+                } else {
+                    state.jam_voice_session_id.clone()
+                };
+                let _ = tx.send(JamCmd::JoinVoice {
+                    session_id: sid,
+                    muted: state.jam_voice_muted,
+                    deafened: state.jam_voice_deafened,
+                    role_name,
+                    role_color,
+                });
             }
             dirty = true;
             continue;
@@ -2762,7 +2781,6 @@ fn spawn_jam_worker(data_dir: PathBuf, events: mpsc::Sender<Event>) -> mpsc::Sen
                             resolved_track_id,
                         } => {
                             if let (Some(ident), Some(code)) = (identity.as_ref(), room_code.as_deref()) {
-                                let cached_slice = (!cached_members.is_empty()).then_some(cached_members.as_slice());
                                 if let Ok(room) = jam_client::report_sync_ready(
                                     &cfg,
                                     ident,
@@ -2771,7 +2789,7 @@ fn spawn_jam_worker(data_dir: PathBuf, events: mpsc::Sender<Event>) -> mpsc::Sen
                                     &status,
                                     &resolved_track_id,
                                     &mut clock,
-                                    cached_slice,
+                                    None,
                                 ) {
                                     update_sync_flags(
                                         &room,
@@ -3310,8 +3328,12 @@ fn apply_jam_room_sync(
         return;
     }
 
-    // Clear any stale hold-pause once the room is already playing.
-    if !state.jam_hold_paused_epoch.is_empty() && pb.is_playing {
+    // Clear any stale scheduled start or hold-pause once no longer preparing/future-scheduled.
+    if !pb.is_playing {
+        state.jam_scheduled_start_at = None;
+        state.jam_scheduled_epoch.clear();
+    }
+    if !state.jam_hold_paused_epoch.is_empty() && pb.sync_phase != "preparing" {
         state.jam_hold_paused_epoch.clear();
         let vol = f32::from(state.settings.volume) / 100.0;
         let _ = controls.send(Command::SetVolume(vol));
@@ -8764,6 +8786,9 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     state.jam_lyric_offset_ms = 0;
                     state.jam_prebuffered_id.clear();
                     reset_jam_sync_transient(&mut state);
+                    let restore_vol = f32::from(state.settings.volume) / 100.0;
+                    let _ = controls.send(Command::SetVolume(restore_vol));
+                    state.jam_notice_set_at = Some(Instant::now());
                     state.jam_last_speed_factor = 1.0;
                     state.jam_suppress_broadcast_until = None;
                     state.jam_last_pll_at = None;
@@ -8786,6 +8811,9 @@ pub fn run(data_directory: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                     state.jam_lyric_offset_ms = 0;
                     state.jam_prebuffered_id.clear();
                     reset_jam_sync_transient(&mut state);
+                    let restore_vol = f32::from(state.settings.volume) / 100.0;
+                    let _ = controls.send(Command::SetVolume(restore_vol));
+                    state.jam_notice_set_at = Some(Instant::now());
                     state.jam_last_speed_factor = 1.0;
                     state.jam_suppress_broadcast_until = None;
                     state.jam_last_pll_at = None;
@@ -9325,16 +9353,26 @@ fn drain_playback_state(
         state.jam_notice_set_at = None;
         ui.set_jam_notice("".into());
     }
-    // Fire scheduled Jam GO timestamp with high precision (monotonic Instant).
+    // Fire scheduled Jam GO timestamp with high precision (monotonic Instant), verifying room/epoch/track first.
     if let Some(go_at) = state.jam_scheduled_start_at
         && Instant::now() >= go_at
     {
+        let sched_ep = state.jam_scheduled_epoch.clone();
         state.jam_scheduled_start_at = None;
         state.jam_hold_paused_epoch.clear();
         let vol = f32::from(state.settings.volume) / 100.0;
-        suppress_jam_broadcast(state, 2000);
         let _ = controls.send(Command::SetVolume(vol));
-        if state.loaded {
+        let valid_go = state.jam_room.as_ref().is_some_and(|r| {
+            let pb = &r.state.playback;
+            pb.is_playing
+                && pb.track_epoch == sched_ep
+                && state
+                    .queue
+                    .current()
+                    .is_some_and(|c| pb.track.as_ref().is_some_and(|t| t.id == c.id))
+        });
+        if valid_go && state.loaded && !state.opening {
+            suppress_jam_broadcast(state, 2000);
             state.last_elapsed_ms = 0;
             state.pending_seek_ms = 0;
             let _ = controls.send(Command::Seek(0));

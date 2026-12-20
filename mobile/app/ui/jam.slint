@@ -584,8 +584,10 @@ export component JamPage inherits Rectangle {
                             Chip {
                                 label: "Rời phòng";
                                 height: 34px;
-                                enabled: !root.busy;
-                                selected => { root.leave-room(); }
+                                selected => {
+                                    root.role-editor-open = false;
+                                    root.leave-room();
+                                }
                             }
                         }
                     }
@@ -630,10 +632,10 @@ export component JamPage inherits Rectangle {
                         }
                         Rectangle { horizontal-stretch: 1; }
                         Rectangle {
-                            height: 24px;
-                            y: 1px;
-                            preferred-width: rset-txt.preferred-width + 18px;
-                            border-radius: 12px;
+                            height: 30px;
+                            y: -2px;
+                            preferred-width: rset-txt.preferred-width + 20px;
+                            border-radius: 15px;
                             border-width: 1px;
                             border-color: root.show-room-settings ? Theme.current.accent : Theme.current.border;
                             background: rset-tap.pressed ? Theme.current.active : (root.show-room-settings ? Theme.current.hover : Theme.current.canvas);
@@ -1184,7 +1186,7 @@ export component JamPage inherits Rectangle {
                             label: "Gửi";
                             accent-style: true;
                             height: 40px;
-                            opacity: (!root.offline && root.chat-draft != "") ? 1.0 : 0.72;
+                            opacity: (!root.offline && root.chat-draft != "") ? 1.0 : 0.48;
                             enabled: !root.offline && root.chat-draft != "";
                             selected => {
                                 if root.chat-draft != "" {

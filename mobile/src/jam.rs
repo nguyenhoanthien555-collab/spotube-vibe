@@ -43,7 +43,7 @@ pub const MAX_STATE_JSON_BYTES: usize = 220_000;
 
 pub const DRIFT_IGNORE_MS: u64 = 40;
 pub const DRIFT_NUDGE_MAX_MS: u64 = 900;
-pub const DRIFT_SEEK_LEAD_MS: u64 = 120;
+pub const DRIFT_SEEK_LEAD_MS: u64 = 100;
 pub const DRIFT_NUDGE_MIN: f64 = 0.015;
 pub const DRIFT_NUDGE_MAX: f64 = 0.06;
 pub const CLOCK_RESYNC_INTERVAL_MS: i64 = 5 * 60 * 1000;
@@ -113,7 +113,11 @@ pub fn generate_room_code() -> String {
 }
 
 pub fn normalize_room_code(code: &str) -> String {
-    code.trim().to_ascii_uppercase()
+    code.trim()
+        .to_ascii_uppercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect()
 }
 
 pub fn is_valid_room_code(code: &str) -> bool {
@@ -1475,11 +1479,11 @@ mod tests {
         // Tier 3: > 900ms hard seek with +120ms lead
         assert_eq!(
             compute_drift_action(12_000, 10_000),
-            DriftAction::Seek(12_120)
+            DriftAction::Seek(12_100)
         );
         assert_eq!(
             compute_drift_action(10_000, 12_000),
-            DriftAction::Seek(10_120)
+            DriftAction::Seek(10_100)
         );
     }
 

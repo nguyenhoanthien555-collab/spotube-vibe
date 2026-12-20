@@ -1368,7 +1368,8 @@ export component SoraWindow inherits Window {
                 property <bool> has-qp: root.home-songs.length >= 4 && !root.offline;
                 property <int> qp-rows: self.has-qp ? (root.home-songs.length >= 6 ? 3 : 2) : 0;
                 property <int> qp-count: self.qp-rows * 2;
-                property <int> shelf-count: min(14, root.home-songs.length);
+                property <int> shelf-offset: self.has-qp && root.home-songs.length > self.qp-count ? self.qp-count : 0;
+                property <int> shelf-count: min(14, max(0, root.home-songs.length - self.shelf-offset));
                 property <int> feat-count: min(10, root.featured-collections.length);
                 property <int> dl-count: min(root.downloaded.length, 5);
 
@@ -1590,7 +1591,7 @@ export component SoraWindow inherits Window {
 
                             Rectangle {
                                 x: 0px;
-                                y: 12px;
+                                y: 8px;
                                 width: 3.5px;
                                 height: 34px;
                                 border-radius: 2px;
@@ -1655,7 +1656,7 @@ export component SoraWindow inherits Window {
                             height: parent.height;
 
                             for index in home-viewport.shelf-count: Rectangle {
-                                property <SongRow> song: root.home-songs[index];
+                                property <SongRow> song: root.home-songs[home-viewport.shelf-offset + index];
                                 x: index * home-viewport.shelf-pitch;
                                 y: 2px;
                                 width: 152px;
@@ -1908,7 +1909,10 @@ export component SoraWindow inherits Window {
                             } else if self.axis-lock == 3 {
                                 home-viewport.raw-home-y = clamp(self.start-home-y + dy, -home-viewport.max-home-y, 0px);
                             }
-                        } else if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left) || event.kind == PointerEventKind.cancel {
+                        } else if event.kind == PointerEventKind.cancel {
+                            home-viewport.drag-active = false;
+                            self.axis-lock = 0;
+                        } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
                             let lock = self.axis-lock;
                             let cy = self.mouse-y - home-viewport.cur-home-y;
                             let age = root.now-ms() - self.last-t;
@@ -1958,7 +1962,7 @@ export component SoraWindow inherits Window {
                                     let idx = floor(rel-x / home-viewport.shelf-pitch);
                                     let local-x = rel-x - idx * home-viewport.shelf-pitch;
                                     if idx >= 0 && idx < home-viewport.shelf-count && local-x < 152px {
-                                        root.play-catalog(idx);
+                                        root.play-catalog(home-viewport.shelf-offset + idx);
                                     }
                                 } else if home-viewport.has-featured && cy >= home-viewport.feat-top && cy < home-viewport.feat-top + home-viewport.feat-h {
                                     let rel-x = self.mouse-x - home-viewport.cur-feat-x;

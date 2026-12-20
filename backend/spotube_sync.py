@@ -23,9 +23,13 @@ def save_ytmusic_cookies(cookie_str: str) -> None:
 
 
 def clear_ytmusic_cookies() -> None:
-    """Sign out by removing persisted YouTube Music session cookies."""
+    """Sign out by recording an explicit signed-out marker so legacy Spotube doesn't auto-relogin."""
     try:
-        LOCAL_SESSION_FILE.unlink(missing_ok=True)
+        LOCAL_SESSION_FILE.parent.mkdir(parents=True, exist_ok=True)
+        LOCAL_SESSION_FILE.write_text(
+            json.dumps({"signedOut": True, "savedAt": int(time.time())}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
     except Exception:
         pass
 
@@ -35,8 +39,11 @@ def extract_ytmusic_cookies() -> str | None:
     if LOCAL_SESSION_FILE.exists():
         try:
             obj = json.loads(LOCAL_SESSION_FILE.read_text(encoding="utf-8"))
-            if isinstance(obj, dict) and obj.get("cookies"):
-                return str(obj["cookies"])
+            if isinstance(obj, dict):
+                if obj.get("signedOut"):
+                    return None
+                if obj.get("cookies"):
+                    return str(obj["cookies"])
         except Exception:
             pass
 

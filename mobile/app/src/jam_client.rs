@@ -794,6 +794,7 @@ pub fn join_room(
     let doc_url = room_doc_url(cfg, &room_code);
     let mut latest_room = room;
     let mut current_doc = room_doc;
+    let mut joined_ok = false;
     for attempt in 0..3 {
         let ut = current_doc["updateTime"].as_str().map(str::to_owned);
         let mut state_copy = latest_room.state.clone();
@@ -823,6 +824,7 @@ pub fn join_room(
             latest_room.revision = next_rev;
             latest_room.updated_at_ms = now_server;
             latest_room.state = state_copy;
+            joined_ok = true;
             break;
         }
         if attempt == 2 || (reply.status != 409 && reply.status != 412 && reply.status != 400) {
@@ -837,6 +839,9 @@ pub fn join_room(
         }
     }
 
+    if !joined_ok {
+        return Err("Không thể đăng ký phiên tham gia phòng Sora Jam do xung đột đồng thời.".into());
+    }
     latest_room.members = list_members(cfg, &identity.id_token, &room_code)?;
     Ok(latest_room)
 }
@@ -1237,7 +1242,11 @@ pub fn begin_track_prepare(
         room.state.playback.prepare_deadline_ms = 0;
         room.state.playback.ready_map.clear();
     } else {
-        room.state.playback.sync_phase = "idle".into();
+        room.state.playback.sync_phase = if room.state.playback.track.is_some() {
+            "paused".into()
+        } else {
+            "idle".into()
+        };
         room.state.playback.is_playing = false;
         room.state.playback.anchor_server_ms = now_srv;
         room.state.playback.prepare_deadline_ms = 0;

@@ -117,7 +117,15 @@ def _parse_m3u8_media_segments(base_url: str, playlist_text: str) -> tuple[list[
                 break
         if best_url:
             return [], best_url
-    segs = [urljoin(base_url, ln) for ln in lines if not ln.startswith("#")]
+    segs: list[str] = []
+    for ln in lines:
+        if ln.startswith("#EXT-X-MAP:"):
+            m = re.search(r'URI="([^"]+)"', ln)
+            if m and m.group(1):
+                segs.insert(0, urljoin(base_url, m.group(1)))
+            continue
+        if not ln.startswith("#"):
+            segs.append(urljoin(base_url, ln))
     return segs, None
 
 
@@ -129,7 +137,7 @@ def _parse_cookie_header_pairs(cookie_header: str) -> list[tuple[str, str]]:
             continue
         k, v = part.split("=", 1)
         k, v = k.strip(), v.strip()
-        if k and v and "\t" not in k and "\n" not in k and "\n" not in v:
+        if k and v and "\t" not in k and "\t" not in v and "\r" not in k and "\r" not in v and "\n" not in k and "\n" not in v:
             pairs.append((k, v))
     return pairs
 
@@ -538,6 +546,11 @@ class AudioEngine:
                 yield chunk
         finally:
             stop_event.set()
+            if proc.stdout is not None:
+                try:
+                    proc.stdout.close()
+                except OSError:
+                    pass
             if proc.poll() is None:
                 proc.terminate()
                 try:
@@ -749,13 +762,15 @@ class AudioEngine:
                 if saw_bot_or_auth or anon_err is not None:
                     si, auth_err = self._try_auth_clients(video_id, url_target, audio_format)
                     if si is not None:
-                        self._prefer_auth_until = time.time() + PREFER_AUTH_TTL
+                        if not audio_format:
+                            self._prefer_auth_until = time.time() + PREFER_AUTH_TTL
                         self.clear_bad_stream(video_id)
                         self._url_cache[key] = si
                         return si
                     last_err = auth_err or last_err
 
-            self.mark_bad_stream(video_id)
+            if not audio_format:
+                self.mark_bad_stream(video_id)
             raise RuntimeError(f"Could not resolve stream for {video_id}: {last_err}")
 
     def prewarm_tracks(self, video_ids: list[str], mode: str = "resolve") -> dict[str, str]:
@@ -1255,8 +1270,15 @@ class AudioEngine:
             urls.append(f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg")
         for u in urls:
             try:
-                r = self._http.get(u, timeout=(4, 8))
-                if r.status_code == 200 and len(r.content) > 1024:
+                from urllib.parse import urlparse as _up
+                host = (_up(u).hostname or "").lower()
+                if not u.startswith("https://") or not any(
+                    host == d or host.endswith("." + d)
+                    for d in ("ytimg.com", "googleusercontent.com", "ggpht.com", "youtube.com")
+                ):
+                    continue
+                r = self._http.get(u, timeout=(4, 8), allow_redirects=False)
+                if r.status_code == 200 and 1024 < len(r.content) <= 5 * 1024 * 1024:
                     cover_bytes = r.content
                     ct = (r.headers.get("content-type") or "").lower()
                     if "png" in ct or cover_bytes[:4] == b"\x89PNG":
@@ -1313,7 +1335,8 @@ class AudioEngine:
         if cached and cached.suffix.lower() in (".m4a", ".mp4", ".mp3"):
             dest = target_dir / f"{clean_name}{cached.suffix}"
             if not dest.exists():
-                dest.write_bytes(cached.read_bytes())
+                import shutil as _sh
+                _sh.copy2(cached, dest)
             self._embed_tags_and_cover(dest, title, artist, album=album, thumbnail_url=thumbnail, video_id=video_id)
             return dest
 

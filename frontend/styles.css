@@ -4516,7 +4516,7 @@ html[data-tone="light"] .chip-btn.danger-subtle { color: #dc2626; }
   font-size: 11.5px;
 }
 .jam-settings-toggle.active {
-  border-color: var(--accent-soft, var(--border-strong));
+  border-color: var(--border-strong);
   color: var(--text-primary);
   background: var(--bg-elevated);
 }
@@ -5256,7 +5256,8 @@ input:focus-visible,
   outline: 2px solid var(--accent-ready);
   outline-offset: 2px;
 }
-#btn-dsp.dsp-on {
+#btn-dsp.dsp-on,
+#btn-np-dsp.dsp-on {
   color: var(--accent-ready);
   background: rgba(34, 197, 94, 0.12);
 }

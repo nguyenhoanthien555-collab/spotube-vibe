@@ -202,7 +202,8 @@
       this.error = "";
       this.errorKind = "";
       this.myUid = String(myUid || "");
-      this.sessionId = makeSessionId();
+      const mySid = makeSessionId();
+      this.sessionId = mySid;
       this._emit();
 
       let permState = "";
@@ -210,6 +211,7 @@
         const p = await navigator.permissions?.query({ name: "microphone" });
         permState = String(p?.state || "");
       } catch {}
+      if (this.sessionId !== mySid || !this.connecting) return;
 
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
@@ -221,6 +223,10 @@
           },
           video: false,
         });
+        if (this.sessionId !== mySid || !this.connecting) {
+          stream.getTracks().forEach((t) => { try { t.stop(); } catch {} });
+          return;
+        }
         this._localStream = stream;
         this._applyMicTrackEnabled();
 
@@ -243,6 +249,15 @@
             deafened: this.deafened,
           }),
         });
+        if (this.sessionId !== mySid || !this.connecting) {
+          this._teardownMedia();
+          fetch("/api/jam/voice/leave", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({}),
+          }).catch(() => {});
+          return;
+        }
 
         this.inVoice = true;
         this.connecting = false;
@@ -276,6 +291,7 @@
     async leave(opts = {}) {
       const { skipRemote = false } = opts || {};
       const wasIn = this.inVoice || this.connecting;
+      this.sessionId = makeSessionId();
       this.inVoice = false;
       this.connecting = false;
       this._stopTimers();
@@ -549,12 +565,13 @@
             } catch {}
           }
         } else {
-          // Answerer waits for remote offer matching peer session
+          // Answerer waits for remote offer matching peer session (or newer SDP after ICE failure)
+          const offerSig = incoming && incoming.kind === "offer" && incoming.sdp
+            ? `${incoming.sessionId}:${incoming.sdp.length}:${incoming.sdp.slice(-48)}`
+            : "";
           if (
-            incoming &&
-            incoming.kind === "offer" &&
-            incoming.sdp &&
-            entry.handledOfferSession !== incoming.sessionId
+            offerSig &&
+            entry.handledOfferSession !== offerSig
           ) {
             entry.negotiating = true;
             try {
@@ -567,7 +584,7 @@
               await waitIceComplete(entry.pc);
               const fullSdp = entry.pc.localDescription?.sdp || answer.sdp;
               await this._sendSignal(uid, incoming.sessionId, "answer", fullSdp);
-              entry.handledOfferSession = incoming.sessionId;
+              entry.handledOfferSession = offerSig;
             } catch {} finally {
               entry.negotiating = false;
             }
@@ -623,6 +640,7 @@
         this.remotePeers.forEach((p) => {
           if (p && p.uid && p.uid !== this.myUid && p.speaking) {
             nextSpeaking.add(p.uid);
+            anyRemoteSpeaking = true;
           }
         });
 

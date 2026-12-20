@@ -16,7 +16,8 @@ const esc = (s) =>
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 
 function toast(msg, ms = 1800) {
   const root = $("#toast-root");
@@ -53,24 +54,36 @@ function setImgWithFallback(imgEl, track, onReady) {
     imgEl.src = "";
     return;
   }
+  const fbTok = String(Date.now()) + Math.random().toString(36).slice(2, 6);
+  imgEl.dataset.fbTok = fbTok;
+  if (imgEl._fbTimer) {
+    clearTimeout(imgEl._fbTimer);
+    imgEl._fbTimer = null;
+  }
   let settled = false;
   const useFallback = () => {
-    if (settled) return;
+    if (settled || imgEl.dataset.fbTok !== fbTok) return;
     settled = true;
     if (fallback && imgEl.src !== fallback) {
       imgEl.src = fallback;
     }
   };
   imgEl.onload = () => {
+    if (imgEl.dataset.fbTok !== fbTok) return;
     settled = true;
+    if (imgEl._fbTimer) {
+      clearTimeout(imgEl._fbTimer);
+      imgEl._fbTimer = null;
+    }
     if (onReady) onReady(imgEl.src);
   };
   imgEl.onerror = useFallback;
   imgEl.src = primary;
   // If yt3.googleusercontent.com stalls >2.2s on ISP, switch automatically to fast i.ytimg.com!
   if (fallback && primary !== fallback) {
-    setTimeout(() => {
-      if (!settled && (!imgEl.complete || imgEl.naturalWidth === 0)) useFallback();
+    imgEl._fbTimer = setTimeout(() => {
+      imgEl._fbTimer = null;
+      if (!settled && imgEl.dataset.fbTok === fbTok && (!imgEl.complete || imgEl.naturalWidth === 0)) useFallback();
     }, 2200);
   }
 }
@@ -951,7 +964,9 @@ class DualDeckEngine {
       window.__jamOnLocalPlayback?.("play", (deck.currentTime || 0) * 1000);
     } else {
       this.isPlayingIntent = false;
+      this.dsp.cancelCrossfade?.(this.activeIdx);
       deck.pause();
+      if (this.standby && !this.standby.paused) this.standby.pause();
       window.__flushListeningStats?.(false);
       window.__jamOnLocalPlayback?.("pause", (deck.currentTime || 0) * 1000);
     }
@@ -1091,9 +1106,15 @@ class DualDeckEngine {
         2200,
       );
       const pos = this.active.currentTime || 0;
+      const retryTok = this.playToken;
       this.active.src = streamUrlFor(track, useRefresh);
       this.active.load();
-      if (pos > 1) this.active.currentTime = pos;
+      if (pos > 1) {
+        this.active.addEventListener("loadedmetadata", () => {
+          if (this.playToken !== retryTok) return;
+          try { this.active.currentTime = pos; } catch {}
+        }, { once: true });
+      }
       this.active.play().catch((err) => {
         if (err?.name !== "AbortError") {
           this.isLoading = false;
@@ -1196,6 +1217,8 @@ class DualDeckEngine {
 }
 
 const player = new DualDeckEngine();
+window.player = player;
+window.appState = appState;
 
 // Poll prefetch statuses smoothly every 1.8s so standby deck preloads as soon as cache finishes
 let prefetchPollInFlight = false;
@@ -1830,7 +1853,12 @@ function renderNowPlayingView() {
       npImg.classList.toggle("yt-crop", /i\.ytimg\.com\/vi\/.*\/hqdefault\.jpg/i.test(src || ""));
     });
   }
-  $("#btn-np-dsp")?.addEventListener("click", () => window.__openDspModal?.());
+  // Call updateDspIndicator whenever Now Playing renders so #btn-np-dsp reflects live DSP state
+  const btnNpDsp = $("#btn-np-dsp");
+  if (btnNpDsp) {
+    window.__updateDspIndicator?.();
+    btnNpDsp.addEventListener("click", () => window.__openDspModal?.());
+  }
   $("#np-cover-box")?.addEventListener("contextmenu", (e) => {
     window.__openTrackContextMenu?.(e, tr, { inNowPlaying: true });
   });
@@ -2484,7 +2512,7 @@ async function renderLocalTracksView() {
     <div class="view-header">
       <div>
         <h1 class="view-title">Local Tracks</h1>
-        <p class="view-subtitle">${tracks.length} bài hát từ ${(data.folders || []).join(", ") || "chưa chọn thư mục"}</p>
+        <p class="view-subtitle">${tracks.length} bài hát từ ${esc((data.folders || []).join(", ")) || "chưa chọn thư mục"}</p>
       </div>
       <button class="secondary-btn" id="btn-add-folder">+ Thêm thư mục nhạc</button>
     </div>
@@ -2887,7 +2915,13 @@ function openSoraCloudModal() {
     <div style="text-align:right;margin-top:8px"><button class="secondary-btn" id="btn-close-cloud-modal">Đóng</button></div>
   </div>`;
   document.body.appendChild(overlay);
-  const close = () => overlay.remove();
+  const close = () => {
+    if (appState._cloudPollTimer) {
+      clearTimeout(appState._cloudPollTimer);
+      appState._cloudPollTimer = null;
+    }
+    overlay.remove();
+  };
   overlay.addEventListener("click", (e) => { if (e.target === overlay) close(); });
   overlay.querySelector("#btn-close-cloud-modal")?.addEventListener("click", close);
   wireSoraCloudControls(overlay, (kind) => {
@@ -3919,7 +3953,6 @@ function bindEvents() {
   });
 
   $("#btn-download").addEventListener("click", () => triggerDownload(appState.queue[appState.currentIndex]));
-  $("#btn-dsp")?.addEventListener("click", () => window.__openDspModal?.());
   $("#btn-lyrics-view").addEventListener("click", () => navigate(appState.view === "nowplaying" ? "home" : "nowplaying"));
   $("#mini-cover-wrap").addEventListener("click", () => navigate("nowplaying"));
   $("#mini-meta-trigger")?.addEventListener("click", () => navigate("nowplaying"));
@@ -3932,23 +3965,37 @@ function bindEvents() {
   });
   $("#btn-close-queue").addEventListener("click", () => {
     $("#queue-drawer").classList.remove("open");
-    $("#btn-queue").classList.remove("active", false);
+    $("#btn-queue").classList.remove("active");
   });
   $("#btn-reroll-radio")?.addEventListener("click", () => ensureEndlessRadio(true, { replaceUpcoming: true }));
   $("#btn-load-radio").addEventListener("click", () => ensureEndlessRadio(true));
 
-  // Scrubber seeking (click + drag)
+  // Scrubber seeking (click + drag; only broadcast seek on mouseup so Jam isn't spammed)
   const trackEl = $("#progress-track");
   let draggingSeek = false;
-  const seekAtEvent = (e) => {
+  let lastDragSec = null;
+  const seekAtEvent = (e, broadcast = true) => {
     const rect = trackEl.getBoundingClientRect();
     const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     const dur = player.active.duration;
-    if (isFinite(dur) && dur > 0) player.seekTo(ratio * dur);
+    if (isFinite(dur) && dur > 0) {
+      lastDragSec = ratio * dur;
+      if (broadcast) {
+        player.seekTo(lastDragSec);
+      } else {
+        player.active.currentTime = Math.max(0, Math.min(dur - 0.05, lastDragSec));
+        const fill = $("#progress-fill");
+        if (fill) fill.style.width = `${ratio * 100}%`;
+      }
+    }
   };
-  trackEl.addEventListener("mousedown", (e) => { draggingSeek = true; seekAtEvent(e); });
-  window.addEventListener("mousemove", (e) => { if (draggingSeek) seekAtEvent(e); });
-  window.addEventListener("mouseup", () => { draggingSeek = false; });
+  trackEl.addEventListener("mousedown", (e) => { draggingSeek = true; seekAtEvent(e, false); });
+  window.addEventListener("mousemove", (e) => { if (draggingSeek) seekAtEvent(e, false); });
+  window.addEventListener("mouseup", () => {
+    if (draggingSeek && lastDragSec != null) player.seekTo(lastDragSec);
+    draggingSeek = false;
+    lastDragSec = null;
+  });
 
   // Volume
   const volSlider = $("#volume-slider");
@@ -3978,7 +4025,7 @@ function bindEvents() {
       navigate("search");
       return;
     }
-    if (tag === "INPUT" || tag === "TEXTAREA") return;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || document.activeElement?.isContentEditable) return;
     if (e.key === "Escape") {
       window.__closeAllPopups?.();
       return;

@@ -513,6 +513,9 @@ class SoraCloudService:
                     self._cache["likedTracks"] = list(raw.get("likedTracks") or [])
                     self._cache["savedAlbums"] = list(raw.get("savedAlbums") or [])
                     self._cache["savedArtists"] = list(raw.get("savedArtists") or [])
+                    self._cache["homePicks"] = list(raw.get("homePicks") or [])
+                    self._cache["homeFeatured"] = list(raw.get("homeFeatured") or [])
+                    self._cache["homeUpdatedAt"] = int(raw.get("homeUpdatedAt") or 0)
             except Exception:
                 pass
 

@@ -1251,7 +1251,11 @@ class SoraJamService:
                         "platform": "pc",
                     }
             except Exception:
-                # Fall through to anonymous guest so Jam never breaks
+                # Avoid silently downgrading an active Cloud-owned Jam room to anonymous guest on transient error.
+                with self._lock:
+                    in_room = bool(self._active_room_code)
+                if in_room:
+                    raise
                 pass
 
         guest = self._ensure_anonymous_guest()
@@ -1351,6 +1355,8 @@ class SoraJamService:
                 self._clock.rtt_ms = best_rtt
                 self._clock.last_sync_ms = best_ts
                 self._clock.precise = best_precise
+                if hasattr(self._clock, "_samples"):
+                    self._clock._samples.clear()
         with self._lock:
             return {
                 "clockOffsetMs": self._clock.offset_ms,
@@ -1374,23 +1380,33 @@ class SoraJamService:
             raise RuntimeError(_translate_firebase_error(resp.status_code, resp.text))
         return resp.json() if resp.text else None
 
-    def _fs_list(self, path: str, id_token: str) -> list[dict[str, Any]]:
+    def _fs_list(self, path: str, id_token: str, max_pages: int = 5) -> list[dict[str, Any]]:
         url = f"{self.firestore_base}/{path}"
-        send_ms = _now_ms()
-        resp = self._http.get(
-            url,
-            params={"pageSize": 100},
-            headers={"Authorization": f"Bearer {id_token}"},
-            timeout=(8, 12),
-        )
-        self._record_date_header(send_ms, _now_ms(), resp)
-        if resp.status_code == 404:
-            return []
-        if not (200 <= resp.status_code < 300):
-            raise RuntimeError(_translate_firebase_error(resp.status_code, resp.text))
-        data = resp.json() if resp.text else {}
-        docs = data.get("documents") or []
-        return [d for d in docs if isinstance(d, dict)]
+        out: list[dict[str, Any]] = []
+        page_token = ""
+        for _ in range(max_pages):
+            params: dict[str, Any] = {"pageSize": 100}
+            if page_token:
+                params["pageToken"] = page_token
+            send_ms = _now_ms()
+            resp = self._http.get(
+                url,
+                params=params,
+                headers={"Authorization": f"Bearer {id_token}"},
+                timeout=(8, 12),
+            )
+            self._record_date_header(send_ms, _now_ms(), resp)
+            if resp.status_code == 404:
+                break
+            if not (200 <= resp.status_code < 300):
+                raise RuntimeError(_translate_firebase_error(resp.status_code, resp.text))
+            data = resp.json() if resp.text else {}
+            docs = data.get("documents") or []
+            out.extend(d for d in docs if isinstance(d, dict))
+            page_token = str(data.get("nextPageToken") or "")
+            if not page_token:
+                break
+        return out
 
     def _fs_patch(
         self,
@@ -1578,7 +1594,9 @@ class SoraJamService:
                 raise PermissionError("Tài khoản của bạn đã tham gia phòng trên thiết bị khác.")
 
             state_copy = copy.deepcopy(room["state"])
-            mutator(room, members, me_doc, state_copy)
+            mut_res = mutator(room, members, me_doc, state_copy)
+            if mut_res is False:
+                return self._build_snapshot(room, members, ident)
 
             srv_now = self._server_now_ms()
             room["state"] = _ensure_state_shape(state_copy)
@@ -1697,6 +1715,7 @@ class SoraJamService:
                 pass
             raise RuntimeError(_translate_firebase_error(m_code, m_err))
 
+        self._clear_local_room_state()
         with self._lock:
             self._active_room_code = room_code
             self._client_session_id = session_id
@@ -1819,6 +1838,7 @@ class SoraJamService:
 
         raw_members = self._fs_list(f"jam_rooms/{code}/members", ident["idToken"])
         members = [decode_member_doc(d) for d in raw_members]
+        self._clear_local_room_state()
         with self._lock:
             self._active_room_code = code
             self._client_session_id = session_id
@@ -2181,13 +2201,21 @@ class SoraJamService:
                 pb["anchorServerMs"] = srv_now
                 pb["playbackRate"] = round(max(0.5, min(2.0, float(playback_rate))), 3)
             elif act == "sync":
+                prev_tid = (pb.get("track") or {}).get("id")
+                track_changed_sync = False
                 if track is not None:
                     clean = sanitize_jam_track(track)
                     if clean is not None:
+                        track_changed_sync = clean.get("id") != prev_tid
                         pb["track"] = clean
                 if is_playing is not None:
                     pb["isPlaying"] = bool(is_playing)
                     pb["syncPhase"] = "playing" if is_playing else "paused"
+                    pb["prepareDeadlineMs"] = 0
+                    pb["readyMap"] = {}
+                elif track_changed_sync:
+                    pb["prepareDeadlineMs"] = 0
+                    pb["readyMap"] = {}
                 if position_ms is not None:
                     base_pos = max(0, int(position_ms))
                     pb["anchorPositionMs"] = base_pos + write_lag_ms if pb.get("isPlaying") else base_pos
@@ -2210,16 +2238,18 @@ class SoraJamService:
             raise ValueError("Trạng thái ready không hợp lệ.")
         clean_res_id = str(resolved_track_id or "").strip()[:120]
 
-        def _apply(room: dict[str, Any], members: list[dict[str, Any]], me: dict[str, Any], st: dict[str, Any]) -> None:
+        def _apply(room: dict[str, Any], members: list[dict[str, Any]], me: dict[str, Any], st: dict[str, Any]) -> bool | None:
             pb = dict(st.get("playback") or default_playback())
             if pb.get("syncPhase") != "preparing" or (ep and pb.get("trackEpoch") != ep):
-                return
+                return False
             srv_now = self._server_now_ms()
             rmap = dict(pb.get("readyMap") or {})
+            changed = rmap.get(me["uid"]) != st_code
             rmap[me["uid"]] = st_code
             pb["readyMap"] = rmap
             if clean_res_id and not pb.get("resolvedTrackId") and me["uid"] == room.get("hostUid"):
                 pb["resolvedTrackId"] = clean_res_id
+                changed = True
             summary = evaluate_sync_barrier(pb, members, srv_now)
             if summary["shouldCommitGo"]:
                 lead = SYNC_GO_LEAD_LARGE_MS if summary["activeCount"] >= 6 else SYNC_GO_LEAD_SMALL_MS
@@ -2227,7 +2257,11 @@ class SoraJamService:
                 pb["isPlaying"] = True
                 pb["prepareDeadlineMs"] = 0
                 pb["anchorServerMs"] = srv_now + lead
+                changed = True
+            if not changed:
+                return False
             st["playback"] = pb
+            return True
 
         return self._mutate_room(_apply)
 
@@ -2235,24 +2269,25 @@ class SoraJamService:
         """Force transition preparing -> playing with future startAtServerMs."""
         ep = str(epoch or "").strip()[:40]
 
-        def _apply(room: dict[str, Any], members: list[dict[str, Any]], me: dict[str, Any], st: dict[str, Any]) -> None:
+        def _apply(room: dict[str, Any], members: list[dict[str, Any]], me: dict[str, Any], st: dict[str, Any]) -> bool | None:
             pb = dict(st.get("playback") or default_playback())
             if pb.get("syncPhase") != "preparing":
-                return
+                return False
             if ep and pb.get("trackEpoch") != ep:
-                return
+                return False
             srv_now = self._server_now_ms()
             summary = evaluate_sync_barrier(pb, members, srv_now)
             if not summary["shouldCommitGo"] and not member_has_permission(
                 st, room["hostUid"], me["uid"], me["roleId"], "canControlPlayback"
             ):
-                return
+                return False
             lead = SYNC_GO_LEAD_LARGE_MS if summary["activeCount"] >= 6 else SYNC_GO_LEAD_SMALL_MS
             pb["syncPhase"] = "playing"
             pb["isPlaying"] = True
             pb["prepareDeadlineMs"] = 0
             pb["anchorServerMs"] = srv_now + lead
             st["playback"] = pb
+            return True
 
         return self._mutate_room(_apply)
 
@@ -2583,6 +2618,8 @@ class SoraJamService:
         def _apply(room: dict[str, Any], members: list[dict[str, Any]], me: dict[str, Any], st: dict[str, Any]) -> None:
             if not member_has_permission(st, room["hostUid"], me["uid"], me["roleId"], "canManageMembers"):
                 raise PermissionError("Role của bạn chưa có quyền mời thành viên rời phòng.")
+            if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", tuid):
+                raise ValueError("Mã thành viên không hợp lệ.")
             if tuid == room["hostUid"]:
                 raise ValueError("Không thể mời Chủ phòng rời phòng.")
             if tuid == me["uid"]:
@@ -2591,13 +2628,18 @@ class SoraJamService:
             if tuid not in kicked:
                 kicked.append(tuid)
             st["kickedUids"] = kicked[-MAX_KICKED_UIDS:]
+            if isinstance(st.get("memberSessions"), dict):
+                st["memberSessions"].pop(tuid, None)
+            if isinstance(st.get("memberAvatars"), dict):
+                st["memberAvatars"].pop(tuid, None)
 
         snap = self._mutate_room(_apply)
         if snap["room"]["hostUid"] == ident["uid"]:
-            try:
-                self._fs_delete(f"jam_rooms/{room_code}/members/{tuid}", ident["idToken"])
-            except Exception:
-                pass
+            for sub in ("members", "voice_peers"):
+                try:
+                    self._fs_delete(f"jam_rooms/{room_code}/{sub}/{tuid}", ident["idToken"])
+                except Exception:
+                    pass
             self._invalidate_members_cache()
             return self.get_state()
         return snap
@@ -2825,6 +2867,10 @@ class SoraJamService:
             ["muted", "deafened", "speaking", "lastSeenMs"],
         )
         if code == 404:
+            with self._lock:
+                still_in = self._in_voice and self._voice_session_id == sid and self._active_room_code == room_code
+            if not still_in:
+                return {"ok": False, "left": True}
             return self.join_voice(sid, muted=m, deafened=d)
         if not (200 <= code < 300):
             raise RuntimeError(_translate_firebase_error(code, err))

@@ -173,6 +173,11 @@ def apply_update() -> dict[str, Any]:
                                     "restarting": True,
                                 }
                 except Exception:
+                    try:
+                        if setup_exe.exists():
+                            setup_exe.unlink(missing_ok=True)
+                    except Exception:
+                        pass
                     pass
 
     # 2. Fallback to source archive zip update from the first reachable repo (e.g. public spotube-vibe)
@@ -200,6 +205,11 @@ def apply_update() -> dict[str, Any]:
                         f.write(chunk)
 
         with zipfile.ZipFile(tmp_zip, "r") as zf:
+            stage_root = stage_dir.resolve()
+            for info in zf.infolist():
+                target = (stage_dir / info.filename).resolve()
+                if not target.is_relative_to(stage_root):
+                    raise ValueError(f"Unsafe path in update zip: {info.filename}")
             zf.extractall(stage_dir)
 
         subdirs = [p for p in stage_dir.iterdir() if p.is_dir()]
