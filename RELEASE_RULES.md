@@ -13,25 +13,22 @@ Tài liệu này quy định **chốt chặn bắt buộc** giữa **repo code n
 
 ---
 
-## 2. Nguyên Tắc Bất Biến (Strict Approval Gate)
+## 2. Nguyên Tắc Phát Hành Tự Động (Cập nhật theo chỉ thị 2026-12-20)
 
-> [!CAUTION]
-> **KHÔNG CÓ SỰ ĐỒNG Ý CỦA ANH (CHỦ DỰ ÁN) → KHÔNG PHÁT HÀNH, KHÔNG NÂNG VERSION.**
+> [!IMPORTANT]
+> **MỖI LẦN SỬA/UPDATE ĐÃ KIỂM CHỨNG → LUÔN LUÔN TĂNG VERSION & ĐẨY RELEASE ĐỂ TEST AUTO-UPDATE.**
 
-1. **Khi anh CHƯA duyệt**:
-   - **TUYỆT ĐỐI KHÔNG** đẩy (`git push`), commit bản build mới, hay đồng bộ tệp sang nhánh phát hành (`main` hoặc bất kỳ nhánh nào) của repo `Spotube_released` (`E:\Spotube_released`).
-   - **TUYỆT ĐỐI KHÔNG** tăng số `"version"` trong [version.json](file:///E:/Spotube/version.json), không tăng `appVersion` trong [app.js](file:///E:/Spotube/frontend/app.js), và không tạo Git tag phiên bản mới (`vX.Y.Z`) — để tránh app trên máy người dùng khác tự động báo có bản cập nhật khi bản mới chưa được nghiệm thu.
-   - Mọi chỉnh sửa tính năng, sửa lỗi, tối ưu UI chỉ được thực hiện và kiểm thử trong **repo code nguồn (`E:\Spotube`)**.
-
-2. **Thẩm định trước khi xin anh duyệt**:
-   - Trước khi báo cáo để anh duyệt phát hành, phải chạy đủ kiểm thử backend, chế độ Rust (`.fast/lib/*.pyd`) & Python fallback (`FAST_ANYTHING_DISABLE=1`), và tự mở xem ảnh chụp màn hình giao diện thật trên PyWebView.
-   - Trình bày tóm tắt thay đổi + ảnh/bằng chứng kiểm chứng rõ ràng và **dừng chờ anh duyệt**.
+1. Sau khi hoàn tất chỉnh sửa và kiểm thử pass (unit test / syntax / Rust fallback / live check khi cần), Agent **BẮT BUỘC**:
+   - Tăng số `"version"` trong [version.json](file:///E:/Spotube/version.json), đồng bộ `appVersion` trong [app.js](file:///E:/Spotube/frontend/app.js), tăng `?v=<N>` trong [index.html](file:///E:/Spotube/frontend/index.html) & [main.py](file:///E:/Spotube/main.py) (và `versionName`/`versionCode` nếu sửa Mobile).
+   - Đồng bộ sang `E:\Spotube\`, build lại `Sora_Setup.exe` (hoặc APK ARM64 nếu sửa Mobile) sang `E:\Spotube_released`.
+   - Commit + tag + push lên **cả** repo nguồn (`spotube-vibe`) **lẫn** repo release (`Spotube_released`).
+2. Chỉ bỏ qua bước nâng version / đẩy release khi anh nói rõ *"chưa nâng version"* hoặc *"chỉ sửa cục bộ chưa phát hành"*.
 
 ---
 
-## 3. Quy Trình Thực Hiện CHỈ KHI Anh Đã Duyệt Release
+## 3. Quy Trình Thực Hiện Sau Mỗi Lần Update
 
-Chỉ sau khi anh xác nhận đồng ý rõ ràng (ví dụ: *"ok duyệt"*, *"lên version đi em"*, *"đẩy sang repo release"*), Agent mới được phép thực hiện lần lượt các bước sau:
+Thực hiện lần lượt các bước sau:
 
 1. **Nâng Version & Đồng bộ Metadata (chỉ làm tại bước này)**:
    - Tăng số phiên bản SemVer trong [version.json](file:///E:/Spotube/version.json) (ví dụ `1.6.2` → `1.6.3` hoặc `1.7.0`) và cập nhật `"changelog"` tiếng Việt rõ ràng.
@@ -50,7 +47,7 @@ Chỉ sau khi anh xác nhận đồng ý rõ ràng (ví dụ: *"ok duyệt"*, *"
 
 ---
 
-## 4. Tóm tắt nhanh trạng thái được phép
+## 4. Tóm tắt nhanh trạng thái mặc định
 
-- **Đang dev / chưa duyệt**: Chỉnh sửa & test tại `E:\Spotube` | Version **GIỮ NGUYÊN** | `E:\Spotube_released` **KHÔNG ĐỘNG TỚI**.
-- **Anh đã duyệt**: **Nâng version** → **Build `Spotube_Setup.exe` & Test** → **Push source (`spotube-vibe`) & Push release (`Spotube_released`)**.
+- **Mỗi lần sửa/update xong (mặc định)**: **Kiểm thử pass** → **Tăng version & `?v=`** → **Đồng bộ `E:\Spotube\`** → **Build `Sora_Setup.exe` (hoặc APK)** → **Push source (`spotube-vibe` + tag) & Push release (`Spotube_released`)**.
+- **Khi anh dặn *"chưa nâng version"***: Chỉ sửa & test cục bộ, giữ nguyên version và `E:\Spotube_released`.

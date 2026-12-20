@@ -1,5 +1,10 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Phát hành chính thức **Sora PC v1.11.4 (`?v=27`)** (`2026-12-20 21:38 (+07:00)`)
+
+- Đóng gói và đẩy [Sora_Setup.exe](file:///E:/Spotube_released/Sora_Setup.exe) + `version.json` (`1.11.4`) + `README.md` sang `E:\Spotube_released` (`nguyenhoanthien555-collab/Spotube_released`) — gồm bản vá tìm kiếm ẩn danh (`55043d1`) không ghi rác vào lịch sử YouTube cá nhân và debounce tìm kiếm `350ms`.
+- Cập nhật quy tắc lâu dài trong [AGENTS.md](AGENTS.md) và [RELEASE_RULES.md](RELEASE_RULES.md): **sau mỗi lần update đã kiểm chứng, luôn luôn tự động tăng version, build và đẩy release để test Auto-Update ngay**.
+
 ### Sửa lỗi tìm kiếm Sora ghi rác từng ký tự vào lịch sử YouTube cá nhân (`2026-12-20 21:24 (+07:00)`)
 
 - **Nguyên nhân**: [backend/ytm_service.py](backend/ytm_service.py) gọi `self._client().search(...)` (có cookie `ytmusic_session.json` của người dùng) cho `search()`, `search_youtube()` và tìm kiếm bài liên quan của Radio. Do ô tìm kiếm PC gửi request theo kiểu live-as-you-type (`200ms`), mỗi ký tự gõ (`l`, `lối`, `lối nh`, `lối nhl`, `lối nhlo`, `lối nhlor`, `lối nhỏ`...) đều bị Google lưu vào lịch sử tìm kiếm YouTube thật. *(Mobile `youtube.rs` dùng `post_music` ẩn danh nên không tự ghi.)*

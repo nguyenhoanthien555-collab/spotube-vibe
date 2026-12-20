@@ -2,19 +2,19 @@
 
 Tài liệu này áp dụng bắt buộc cho mọi phiên làm việc và agent khi chỉnh sửa hoặc phát hành phiên bản mới tại `E:\Spotube`.
 
-> **CHỐT CHẶN PHÁT HÀNH BẮT BUỘC ([RELEASE_RULES.md](file:///E:/Spotube/RELEASE_RULES.md))**:
-> - **Khi anh (chủ dự án) CHƯA duyệt**: Tuyệt đối **không** đẩy (`git push`) hay đồng bộ bản build sang repo release (`E:\Spotube_released` / `Spotube_released`), và **không** được nâng `"version"` trong `version.json` / `appVersion` / tag.
-> - Chỉ khi **anh đã duyệt rõ ràng** mới được phép nâng version, build `Spotube_Setup.exe`, và đẩy sang nhánh phát hành để kích hoạt Auto-Update cho người dùng.
+> **QUY TẮC PHÁT HÀNH BẮT BUỘC (CẬP NHẬT 2026-12-20 — [RELEASE_RULES.md](file:///E:/Spotube/RELEASE_RULES.md))**:
+> - **Sau MỌI lần cập nhật/sửa lỗi đã kiểm chứng xong**, **BẮT BUỘC** tự động tăng `"version"` trong `version.json` / `appVersion` / `?v=<N>`, build lại `Sora_Setup.exe` (hoặc APK ARM64 nếu sửa Mobile), đồng bộ sang `E:\Spotube\` và đẩy lên cả repo nguồn (`spotube-vibe`) lẫn repo release (`Spotube_released` / `E:\Spotube_released`) để app tự nhận Auto-Update ngay khi người dùng bấm **Kiểm tra** để test.
+> - Chỉ dừng lại trước khi đẩy release nếu anh chủ động dặn *"chưa nâng version"* / *"chưa phát hành"*.
 
 ---
 
-## 1. Bắt buộc tăng phiên bản CHỈ KHI đã được duyệt phát hành (Release Checklist)
+## 1. Bắt buộc tăng phiên bản & phát hành sau mỗi lần update (Release Checklist)
 
-Chỉ sau khi anh đã kiểm tra và duyệt phát hành chính thức sang GitHub để hệ thống Self-Updater (`backend/updater.py`) đồng bộ sang máy người dùng khác (xem chi tiết tại [RELEASE_RULES.md](file:///E:/Spotube/RELEASE_RULES.md)), **BẮT BUỘC** thực hiện đủ 5 bước sau theo đúng thứ tự:
+Sau mỗi đợt chỉnh sửa/sửa lỗi đã kiểm thử pass, để hệ thống Self-Updater (`backend/updater.py`) luôn nhận bản mới ngay khi anh kiểm tra (xem chi tiết tại [RELEASE_RULES.md](file:///E:/Spotube/RELEASE_RULES.md)), **BẮT BUỘC** thực hiện đủ 5 bước sau theo đúng thứ tự:
 
 1. **Tăng số phiên bản SemVer trong [version.json](file:///E:/Spotube/version.json)**:
    - Updater đọc `releaseRepo` (`nguyenhoanthien555-collab/Spotube_released`) từ `https://raw.githubusercontent.com/nguyenhoanthien555-collab/Spotube_released/main/version.json` (vì repo dev `spotube-vibe` là Private).
-   - Khi phát hành bản mới, cần build lại `Spotube_Setup.exe` bằng `python scripts/build_release_exe.py` sang `E:\Spotube_released` và push cả `spotube-vibe` lẫn `Spotube_released`.
+   - Khi phát hành bản mới, cần build lại `Sora_Setup.exe` bằng `python scripts/build_release_exe.py` sang `E:\Spotube_released` và push cả `spotube-vibe` lẫn `Spotube_released`.
    - Nếu không tăng `"version"` (ví dụ `1.6.0` → `1.6.1`), app phía người dùng khác sẽ **không phát hiện có bản cập nhật**.
    - Viết `"changelog"` ngắn gọn, rõ ràng bằng tiếng Việt mô tả các điểm mới.
 2. **Đồng bộ phiên bản & cache-bust ở Frontend / Launcher**:

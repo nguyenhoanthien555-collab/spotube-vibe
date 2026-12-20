@@ -1,7 +1,7 @@
 {
-  "version": "1.11.3",
+  "version": "1.11.4",
   "repo": "nguyenhoanthien555-collab/spotube-vibe",
   "releaseRepo": "nguyenhoanthien555-collab/Spotube_released",
   "branch": "main",
-  "changelog": "Sửa triệt để lỗi PC không phát được bài rồi tự skip: tự mở kết nối TCP mới (Connection: close) khi dính 403/10054 từ googlevideo.com (10/10 bài phát/tải mượt thay vì 5/10 got=0), chặn ghép lệch format/độ dài khi resume giữa chừng, cô lập HTTP session đa thread, thăm dò song song format nhanh hơn, nới timeout nạp lạnh ban đầu lên 25s (stall giữa bài 10s), và bổ sung toàn bộ bản vá audit P0/P1/P2 (Voice Auto-Duck, WebRTC race, XSS, CORS/SSRF, Sora Jam & Cloud)."
+  "changelog": "Dùng client YouTube Music ẩn danh cho toàn bộ tìm kiếm (bài hát, video YouTube và bài liên quan của Radio) để không ghi rác từng ký tự đang gõ vào lịch sử tìm kiếm YouTube cá nhân; tăng nhẹ debounce ô tìm kiếm PC lên 350ms."
 }
