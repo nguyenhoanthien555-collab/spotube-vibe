@@ -264,6 +264,7 @@ class AudioEngine:
         self._locks_guard = threading.Lock()
         self._video_locks: dict[str, threading.Lock] = {}
         self._tls = threading.local()
+        self._owner_thread_id = threading.get_ident()
         self._stats_lock = threading.Lock()
         self._stats_cache: tuple[float, dict[str, Any]] | None = None
         self._prefetch_state: dict[str, str] = {}  # video_id -> "queued"|"caching"|"ready"|"error"
@@ -281,6 +282,25 @@ class AudioEngine:
         self._cache_meta: dict[str, dict[str, Any]] = self._load_cache_index()
         self._jobs_lock = threading.RLock()
         self._dl_jobs: dict[str, dict[str, Any]] = {}
+
+    def _get_http(self) -> requests.Session:
+        """Return a thread-safe requests.Session (preserving self._http on the owning thread for test patches)."""
+        if threading.get_ident() == self._owner_thread_id:
+            return self._http
+        sess = getattr(self._tls, "http_session", None)
+        if sess is None:
+            sess = requests.Session()
+            adapter = requests.adapters.HTTPAdapter(pool_connections=10, pool_maxsize=20)
+            sess.mount("https://", adapter)
+            sess.mount("http://", adapter)
+            self._tls.http_session = sess
+        return sess
+
+    def _log_stream(self, msg: str) -> None:
+        try:
+            print(f"[{time.strftime('%H:%M:%S')}] STREAM: {msg}", flush=True)
+        except Exception:
+            pass
 
     def mark_bad_stream(self, video_id: str) -> None:
         if not video_id:
@@ -360,7 +380,7 @@ class AudioEngine:
         if si.is_hls or "m3u8" in si.protocol.lower():
             hdrs["Range"] = "bytes=0-8191"
             try:
-                resp = self._http.get(si.url, headers=hdrs, timeout=(4, 6))
+                resp = self._get_http().get(si.url, headers=hdrs, timeout=(3.5, 4.5))
                 ok = resp.status_code in (200, 206) and b"#EXTM3U" in resp.content[:256]
                 resp.close()
                 return ok
@@ -368,29 +388,41 @@ class AudioEngine:
                 return False
 
         def _range_ok(start_b: int, end_b: int) -> tuple[bool, int]:
-            h = dict(hdrs)
-            h["Range"] = f"bytes={start_b}-{end_b}"
-            try:
-                r = self._http.get(si.url, headers=h, timeout=(4, 6))
-                code = r.status_code
-                total = 0
-                if code == 206:
-                    cr = r.headers.get("Content-Range", "")
-                    if "/" in cr:
+            for attempt in range(3):
+                h = dict(hdrs)
+                h["Range"] = f"bytes={start_b}-{end_b}"
+                if attempt >= 1:
+                    h["Connection"] = "close"
+                try:
+                    r = self._get_http().get(si.url, headers=h, timeout=(3.5, 4.5))
+                    code = r.status_code
+                    total = 0
+                    if code == 206:
+                        cr = r.headers.get("Content-Range", "")
+                        if "/" in cr:
+                            try:
+                                total = int(cr.split("/")[-1])
+                            except ValueError:
+                                pass
+                    elif code == 200 and start_b == 0:
                         try:
-                            total = int(cr.split("/")[-1])
+                            total = int(r.headers.get("Content-Length") or 0)
                         except ValueError:
                             pass
-                elif code == 200 and start_b == 0:
-                    try:
-                        total = int(r.headers.get("Content-Length") or 0)
-                    except ValueError:
-                        pass
-                has_bytes = bool(r.content[:16])
-                r.close()
-                return (code == 206 or (start_b == 0 and code == 200)) and has_bytes, total
-            except requests.RequestException:
-                return False, 0
+                    has_bytes = bool(r.content[:16])
+                    r.close()
+                    if (code == 206 or (start_b == 0 and code == 200)) and has_bytes:
+                        return True, total
+                    if code in (403, 410, 429) and attempt < 2:
+                        time.sleep(0.08 * (attempt + 1))
+                        continue
+                    return False, total
+                except requests.RequestException:
+                    if attempt < 2:
+                        time.sleep(0.08 * (attempt + 1))
+                        continue
+                    return False, 0
+            return False, 0
 
         if si.content_length > GVS_WALL_PROBE_OFFSET:
             ok, total = _range_ok(GVS_WALL_PROBE_OFFSET, min(GVS_WALL_PROBE_OFFSET + 1023, si.content_length - 1))
@@ -446,7 +478,7 @@ class AudioEngine:
     def _fetch_hls_segments(self, url: str, headers: dict[str, str], _depth: int = 0) -> list[str]:
         if _depth > 2:
             return []
-        resp = self._http.get(url, headers=headers, timeout=(6, 10))
+        resp = self._get_http().get(url, headers=headers, timeout=(6, 10))
         try:
             if resp.status_code not in (200, 206):
                 raise OSError(f"HLS playlist HTTP {resp.status_code}")
@@ -504,11 +536,15 @@ class AudioEngine:
                     if stop_event.is_set() or proc.poll() is not None:
                         break
                     data = b""
-                    for attempt in range(2):
+                    for attempt in range(4):
                         if stop_event.is_set():
                             break
+                        req_hdrs = dict(hdrs)
+                        if attempt >= 1:
+                            # Fresh TCP socket clears sticky IP/edge 403s on pooled keep-alive connections
+                            req_hdrs["Connection"] = "close"
                         try:
-                            r = self._http.get(seg_url, headers=hdrs, stream=True, timeout=(6, 12))
+                            r = self._get_http().get(seg_url, headers=req_hdrs, stream=True, timeout=(6, 12))
                             try:
                                 if r.status_code in (200, 206):
                                     for chunk in r.iter_content(chunk_size=65536):
@@ -519,11 +555,16 @@ class AudioEngine:
                                             data = b"ok"
                                     proc.stdin.flush()
                                     break
+                                if r.status_code in (403, 410, 429) and attempt < 3:
+                                    time.sleep(0.12 * (attempt + 1))
+                                    continue
+                                break
                             finally:
                                 r.close()
                         except (requests.RequestException, OSError):
-                            if attempt == 1:
+                            if attempt == 3:
                                 return
+                            time.sleep(0.12 * (attempt + 1))
                     if not data:
                         break
             except (BrokenPipeError, OSError, ValueError):
@@ -691,6 +732,7 @@ class AudioEngine:
                         )
                         candidates.extend(hls_fmts[:2])
                     seen_urls: set[str] = set()
+                    direct_streams: list[StreamInfo] = []
                     hls_fallback: StreamInfo | None = None
                     for cand in candidates:
                         cu = cand.get("url")
@@ -707,8 +749,31 @@ class AudioEngine:
                             if detect_ffmpeg() and hls_fallback is None:
                                 hls_fallback = si
                             continue
-                        if self._probe_stream_url(si):
-                            return si, None
+                        direct_streams.append(si)
+
+                    if direct_streams:
+                        # Fast path: probe highest-priority direct candidate first (1 HTTP round-trip when unblocked)
+                        if self._probe_stream_url(direct_streams[0]):
+                            return direct_streams[0], None
+                        rest = direct_streams[1:]
+                        if len(rest) == 1:
+                            if self._probe_stream_url(rest[0]):
+                                return rest[0], None
+                        elif len(rest) > 1:
+                            with concurrent.futures.ThreadPoolExecutor(
+                                max_workers=min(5, len(rest)), thread_name_prefix="probe"
+                            ) as pool:
+                                futures = [pool.submit(self._probe_stream_url, s) for s in rest]
+                                results = []
+                                for s, fut in zip(rest, futures):
+                                    try:
+                                        ok = fut.result()
+                                    except Exception:
+                                        ok = False
+                                    results.append((s, ok))
+                            for s, ok in results:
+                                if ok:
+                                    return s, None
                     if hls_fallback is not None and self._probe_stream_url(hls_fallback):
                         return hls_fallback, None
                 except Exception as exc:
@@ -809,13 +874,13 @@ class AudioEngine:
                 hdrs = dict(si.http_headers)
                 end_b = min(HEAD_CHUNK_BYTES - 1, si.content_length - 1) if si.content_length > 0 else (HEAD_CHUNK_BYTES - 1)
                 hdrs["Range"] = f"bytes=0-{end_b}"
-                resp = self._http.get(si.url, headers=hdrs, timeout=(5, 10))
+                resp = self._get_http().get(si.url, headers=hdrs, timeout=(5, 10))
                 if resp.status_code in (403, 410):
                     resp.close()
                     si = self.resolve_stream(video_id, force_refresh=True)
                     hdrs = dict(si.http_headers)
                     hdrs["Range"] = f"bytes=0-{end_b}"
-                    resp = self._http.get(si.url, headers=hdrs, timeout=(5, 10))
+                    resp = self._get_http().get(si.url, headers=hdrs, timeout=(5, 10))
                 if resp.status_code in (200, 206):
                     total_len = si.content_length
                     cr = resp.headers.get("Content-Range", "")
@@ -836,6 +901,28 @@ class AudioEngine:
             with self._head_lock:
                 self._prewarm_inflight.discard(inflight_key)
 
+    def _resolve_matching_for_resume(self, orig_si: StreamInfo, expected_total: int) -> StreamInfo | None:
+        """Refresh a direct stream URL for mid-stream resume only if container & length match exactly."""
+        try:
+            new_si = self.resolve_stream(orig_si.video_id, force_refresh=True, audio_format=orig_si.audio_format)
+        except Exception as exc:
+            self._log_stream(f"resume resolve failed id={orig_si.video_id} err={type(exc).__name__}: {str(exc)[:120]}")
+            return None
+        if new_si.is_hls:
+            self._log_stream(f"resume rejected HLS mismatch id={orig_si.video_id} orig_ext={orig_si.ext}")
+            return None
+        if new_si.ext != orig_si.ext:
+            self._log_stream(
+                f"resume rejected ext mismatch id={orig_si.video_id} orig={orig_si.ext} new={new_si.ext}"
+            )
+            return None
+        if expected_total > 0 and new_si.content_length > 0 and new_si.content_length != expected_total:
+            self._log_stream(
+                f"resume rejected length mismatch id={orig_si.video_id} orig={expected_total} new={new_si.content_length}"
+            )
+            return None
+        return new_si
+
     def iter_range_windows(
         self,
         si: StreamInfo,
@@ -848,20 +935,56 @@ class AudioEngine:
         orig_si = si
         offset = start
         target_end = end if end is not None else (si.content_length - 1 if si.content_length > 0 else None)
+        expected_total = orig_si.content_length
+        bytes_yielded = 0
+        stream_retries = 0
+        max_stream_retries = 3
 
         # Serve from RAM head chunk immediately if range starts inside [0..len(head))
         head = self.get_head_chunk(si.video_id, si.audio_format) if use_head else None
         if head is not None and offset < len(head[0]):
             head_bytes, head_total, _ = head
+            if head_total > 0 and expected_total <= 0:
+                expected_total = head_total
             if target_end is None and head_total > 0:
                 target_end = head_total - 1
             slice_end = len(head_bytes) if target_end is None else min(len(head_bytes), target_end + 1)
             if slice_end > offset:
                 yield head_bytes[offset:slice_end]
+                bytes_yielded += slice_end - offset
                 offset = slice_end
                 if target_end is not None and offset > target_end:
                     return
 
+        def _refresh_si() -> StreamInfo | None:
+            nonlocal stream_retries, expected_total, target_end
+            stream_retries += 1
+            if stream_retries > max_stream_retries:
+                self._log_stream(f"range retry cap reached id={orig_si.video_id} offset={offset}")
+                return None
+            if offset == 0 and bytes_yielded == 0:
+                try:
+                    new_si = self.resolve_stream(
+                        orig_si.video_id, force_refresh=True, audio_format=orig_si.audio_format
+                    )
+                except Exception as exc:
+                    self._log_stream(f"initial refresh failed id={orig_si.video_id} err={type(exc).__name__}")
+                    return None
+                if new_si.is_hls:
+                    orig_si.is_hls = True
+                    return None
+                orig_si.ext = new_si.ext
+                orig_si.mime = new_si.mime
+                orig_si.abr = new_si.abr
+                orig_si.client_used = new_si.client_used
+                orig_si.content_length = new_si.content_length
+                expected_total = new_si.content_length
+                if end is None:
+                    target_end = new_si.content_length - 1 if new_si.content_length > 0 else None
+                return new_si
+            return self._resolve_matching_for_resume(orig_si, expected_total)
+
+        http = self._get_http()
         while target_end is None or offset <= target_end:
             win_end = offset + window_size - 1
             if target_end is not None:
@@ -869,18 +992,34 @@ class AudioEngine:
             hdrs = dict(si.http_headers)
             hdrs["Range"] = f"bytes={offset}-{win_end}"
             resp = None
-            for attempt in range(2):
+            should_abort = False
+            for attempt in range(3):
+                if attempt >= 1:
+                    hdrs["Connection"] = "close"
                 try:
-                    resp = self._http.get(si.url, headers=hdrs, stream=True, timeout=(6, 15))
-                    if resp.status_code in (403, 410) and attempt == 0:
+                    resp = http.get(si.url, headers=hdrs, stream=True, timeout=(6, 15))
+                    if resp.status_code in (403, 410):
+                        code = resp.status_code
                         resp.close()
                         resp = None
-                        si = self.resolve_stream(si.video_id, force_refresh=True, audio_format=si.audio_format)
-                        hdrs = dict(si.http_headers)
-                        hdrs["Range"] = f"bytes={offset}-{win_end}"
-                        continue
+                        if attempt == 0:
+                            # Fast path: retry SAME URL on a fresh TCP socket before expensive re-resolve
+                            time.sleep(0.08)
+                            continue
+                        if attempt == 1:
+                            new_si = _refresh_si()
+                            if new_si is None:
+                                should_abort = True
+                                break
+                            si = new_si
+                            hdrs = dict(si.http_headers)
+                            hdrs["Range"] = f"bytes={offset}-{win_end}"
+                            hdrs["Connection"] = "close"
+                            continue
+                        self._log_stream(f"upstream HTTP {code} id={orig_si.video_id} offset={offset}")
+                        should_abort = True
                     break
-                except requests.RequestException:
+                except (requests.RequestException, OSError) as exc:
                     if resp is not None:
                         try:
                             resp.close()
@@ -888,17 +1027,38 @@ class AudioEngine:
                             pass
                         resp = None
                     if attempt == 0:
-                        si = self.resolve_stream(si.video_id, force_refresh=True, audio_format=si.audio_format)
+                        time.sleep(0.08)
+                        continue
+                    if attempt == 1:
+                        time.sleep(0.15 * (stream_retries + 1))
+                        new_si = _refresh_si()
+                        if new_si is None:
+                            self._log_stream(
+                                f"range drop abort id={orig_si.video_id} offset={offset} err={type(exc).__name__}"
+                            )
+                            should_abort = True
+                            break
+                        si = new_si
                         hdrs = dict(si.http_headers)
                         hdrs["Range"] = f"bytes={offset}-{win_end}"
+                        hdrs["Connection"] = "close"
                     else:
-                        return
-            if resp is None:
+                        self._log_stream(
+                            f"range request failed id={orig_si.video_id} offset={offset} err={type(exc).__name__}"
+                        )
+                        should_abort = True
+            if should_abort or resp is None:
                 break
             if resp.status_code == 416:
                 resp.close()
                 break
             if resp.status_code not in (200, 206):
+                self._log_stream(f"unexpected HTTP {resp.status_code} id={orig_si.video_id} offset={offset}")
+                resp.close()
+                break
+            # Never splice a full-file HTTP 200 body into a non-zero offset stream
+            if resp.status_code == 200 and offset > 0:
+                self._log_stream(f"rejected HTTP 200 at offset={offset} id={orig_si.video_id}")
                 resp.close()
                 break
             cr = resp.headers.get("Content-Range", "")
@@ -906,6 +1066,14 @@ class AudioEngine:
                 try:
                     parsed_total = int(cr.split("/")[-1])
                     if parsed_total > 0:
+                        if expected_total > 0 and offset > 0 and parsed_total != expected_total:
+                            self._log_stream(
+                                f"Content-Range total changed id={orig_si.video_id} expected={expected_total} got={parsed_total}"
+                            )
+                            resp.close()
+                            break
+                        if expected_total <= 0:
+                            expected_total = parsed_total
                         if si.content_length <= 0:
                             si.content_length = parsed_total
                         if orig_si.content_length <= 0:
@@ -925,20 +1093,25 @@ class AudioEngine:
                     if not chunk:
                         continue
                     got += len(chunk)
+                    bytes_yielded += len(chunk)
                     if first_capture is not None and len(first_capture) < HEAD_CHUNK_BYTES:
                         first_capture.extend(chunk)
                     yield chunk
-            except (requests.RequestException, OSError):
+            except (requests.RequestException, OSError) as exc:
                 stream_broken = True
+                self._log_stream(
+                    f"mid-stream break id={orig_si.video_id} offset={offset + got} got={got} err={type(exc).__name__}"
+                )
             finally:
                 resp.close()
             if stream_broken and got > 0:
                 offset += got
-                try:
-                    si = self.resolve_stream(si.video_id, force_refresh=True, audio_format=si.audio_format)
+                time.sleep(0.15 * (stream_retries + 1))
+                new_si = _refresh_si()
+                if new_si is not None:
+                    si = new_si
                     continue
-                except Exception:
-                    break
+                break
             if first_capture and len(first_capture) >= 16384:
                 self._put_head_chunk(
                     si.video_id,
@@ -990,13 +1163,34 @@ class AudioEngine:
         """Download full audio at wire speed (20-40 MB/s) via HTTP Range chunks to avoid YouTube single-GET throttling."""
         total_written = 0
         offset = 0
+        expected_total = si.content_length
         max_len = si.content_length if si.content_length > 0 else (30 * 1024 * 1024)
+        http = self._get_http()
         with open(dest_part, "wb") as f:
             while offset < max_len:
                 end = min(offset + chunk_size - 1, max_len - 1)
                 hdrs = dict(si.http_headers)
                 hdrs["Range"] = f"bytes={offset}-{end}"
-                resp = self._http.get(si.url, headers=hdrs, timeout=(8, 15))
+                resp = None
+                for dl_attempt in range(3):
+                    if dl_attempt >= 1:
+                        hdrs["Connection"] = "close"
+                    try:
+                        resp = http.get(si.url, headers=hdrs, timeout=(8, 15))
+                        if resp.status_code in (403, 410) and dl_attempt < 2:
+                            resp.close()
+                            resp = None
+                            time.sleep(0.1 * (dl_attempt + 1))
+                            continue
+                        break
+                    except requests.RequestException:
+                        if resp is not None:
+                            resp.close()
+                            resp = None
+                        if dl_attempt == 2:
+                            raise
+                        time.sleep(0.1 * (dl_attempt + 1))
+                assert resp is not None
                 if resp.status_code in (403, 410) and offset == 0:
                     resp.close()
                     raise PermissionError(f"HTTP {resp.status_code}")
@@ -1007,12 +1201,19 @@ class AudioEngine:
                     code = resp.status_code
                     resp.close()
                     raise RuntimeError(f"Upstream HTTP {code}")
+                if resp.status_code == 200 and offset > 0:
+                    resp.close()
+                    raise OSError(f"Upstream returned HTTP 200 at offset {offset}")
                 data = resp.content
                 cr = resp.headers.get("Content-Range", "")
                 if "/" in cr:
                     try:
                         parsed_total = int(cr.split("/")[-1])
                         if parsed_total > 0:
+                            if expected_total > 0 and offset > 0 and parsed_total != expected_total:
+                                resp.close()
+                                raise OSError("Upstream Content-Range total changed during download")
+                            expected_total = parsed_total
                             max_len = parsed_total
                     except ValueError:
                         pass
@@ -1036,6 +1237,7 @@ class AudioEngine:
             self._prefetch_state[video_id] = "ready"
             return
         self._prefetch_state[video_id] = "caching"
+        part_path: Path | None = None
         try:
             si = self.resolve_stream(video_id)
             if si.is_hls:
@@ -1050,8 +1252,14 @@ class AudioEngine:
 
             try:
                 written = self._download_chunked_range(si, part_path)
-            except PermissionError:
+            except (PermissionError, requests.RequestException, OSError):
+                part_path.unlink(missing_ok=True)
                 si = self.resolve_stream(video_id, force_refresh=True)
+                if si.is_hls:
+                    self._prefetch_state[video_id] = "resolved"
+                    return
+                part_path = self.cache_dir / f"{safe}.{si.ext}.part"
+                final_path = self.cache_dir / f"{safe}.{si.ext}"
                 written = self._download_chunked_range(si, part_path)
 
             if part_path.exists() and written > 16384:
@@ -1063,6 +1271,8 @@ class AudioEngine:
                 part_path.unlink(missing_ok=True)
                 self._prefetch_state[video_id] = "error"
         except Exception:
+            if part_path is not None:
+                part_path.unlink(missing_ok=True)
             self._prefetch_state[video_id] = "error"
 
     def _load_cache_index(self) -> dict[str, dict[str, Any]]:
@@ -1277,7 +1487,7 @@ class AudioEngine:
                     for d in ("ytimg.com", "googleusercontent.com", "ggpht.com", "youtube.com")
                 ):
                     continue
-                r = self._http.get(u, timeout=(4, 8), allow_redirects=False)
+                r = self._get_http().get(u, timeout=(4, 8), allow_redirects=False)
                 if r.status_code == 200 and 1024 < len(r.content) <= 5 * 1024 * 1024:
                     cover_bytes = r.content
                     ct = (r.headers.get("content-type") or "").lower()

@@ -167,8 +167,12 @@ class PCPlaybackStabilityTests(unittest.TestCase):
                     resolved_at=time.time(),
                     client_used="test",
                 )
+                class _HttpStub:
+                    def get(self, *args, **kwargs):
+                        return _RespStub()
+
                 with patch.object(test_engine, "resolve_stream", return_value=ok_si), patch.object(
-                    test_engine._http, "get", return_value=_RespStub()
+                    test_engine, "_get_http", return_value=_HttpStub()
                 ), patch.object(test_engine, "prefetch_tracks", return_value={}):
                     ok_resp = client.get("/api/stream/MdzF0rFOC9Y", headers={"Range": "bytes=0-5"})
                     self.assertEqual(ok_resp.status_code, 206)

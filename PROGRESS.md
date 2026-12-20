@@ -1,5 +1,23 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Khắc phục triệt để lỗi PC không phát được bài / tự skip (`2026-12-20 19:32 (+07:00)`)
+
+- **Nguyên nhân gốc đo trực tiếp từ `E:\Spotube\data\sora.log` & kiểm tra live trên mạng hiện tại**:
+  1. **Pooled `keep-alive` socket dính `403` liên tiếp trên `googlevideo.com`**: trên mạng egress WARP/VPN (`ip=104.28.237.74`), `requests.Session` tái sử dụng socket bị dính `403` hàng loạt (`403, 403, 403, 200`), trong khi gửi `Connection: close` (socket TCP mới) đạt **`6/6` `200 OK`**. Điều này làm `_probe_stream_url()` loại nhầm format trực tiếp (`251/140/250/249/18`) ép rơi sang HLS chậm (8–16s) và làm `iter_hls_audio()` trả `got=0` trên **5/10 bài**.
+  2. **Ghép nhầm format / độ dài khi resume giữa chừng**: `iter_range_windows()` gọi `resolve_stream(force_refresh=True)` khi đứt `10054` / `403` nhưng không kiểm tra `ext`, `is_hls`, `content_length` khớp luồng gốc → hỏng container hoặc `RuntimeError: Response content shorter than Content-Length` → `<audio>` lỗi & tự skip.
+  3. **Watchdog frontend cắt sớm luồng đang nạp**: `DualDeckEngine.watchdogTick()` cắt luồng sau `8.2s` ngay cả khi đang resolve lạnh (`readyState < 2`), không reset `lastTimeCheck`, làm hủy luồng HLS/uncached hợp lệ và tự skip.
+  4. **Lỗ hổng nhỏ trong `server.py` & `audio_engine.py`**: dùng chung 1 `requests.Session` trên nhiều thread; `open_range()`/`iter_hls_audio()` fail trả thẳng `502` mà không thử refresh/alternate; `_download_chunked_range()` chấp nhận `HTTP 200` khi `offset > 0`; suffix range `bytes=-N` khi `total_len == 0` gửi `206` không có `Content-Range`; `prefetch_tracks([video_id])` thay vì `[effective_id]`.
+- **Thay đổi đã thực hiện**:
+  - [backend/audio_engine.py](backend/audio_engine.py): thêm `_get_http()` cô lập `requests.Session` theo thread (giữ `self._http` trên owner thread); retry kèm `Connection: close` trên `_probe_stream_url`, `iter_hls_audio` (4 lần cho mỗi segment), `iter_range_windows` (thử lại cùng URL trước khi re-resolve tốn thời gian), `_download_chunked_range`; thêm `_resolve_matching_for_resume()` cấm ghép lệch `ext`/`content_length`/HLS; từ chối `HTTP 200` tại `offset > 0`; chặn vòng lặp retry vô hạn (`max_stream_retries = 3`); thăm dò song song các format direct/muxed trong `_try_auth_clients()`; dọn `.part` lỗi trong `_prefetch_worker()`; thêm log 1 dòng `STREAM:`.
+  - [backend/server.py](backend/server.py): thử 1 lần `force_refresh=True` và `_try_alternates()` khi `open_range()` hoặc HLS lỗi; sửa suffix range khi chưa rõ độ dài về `200`; sửa `prefetch_tracks([effective_id])`; ghi log lỗi 1 dòng để dễ chẩn đoán.
+  - [frontend/app.js](frontend/app.js): phân biệt lúc nạp đầu (`25s`) với stall giữa bài (`10s`) trong `watchdogTick()`; reset `lastTimeCheck`/`loadStartedAt` khi đổi bài hoặc retry; cho phép retry giữ `currentTime` khi đứt luồng giữa bài.
+  - [tests/test_audio_stream.py](tests/test_audio_stream.py) & [tests/test_pc_playback_stability.py](tests/test_pc_playback_stability.py): thêm 6 test hồi quy (khóa mismatch format/length/HLS, retry cap, HTTP 200 ở offset > 0, cô lập session đa thread, `Connection: close` recovery, refresh `open_range`, suffix range, `prefetch_tracks([effective_id])`).
+- **Kiểm chứng thực tế**:
+  - `node --check frontend\app.js`: OK.
+  - Python unit tests: **44/44 OK** (Rust fast path & `FAST_ANYTHING_DISABLE=1`).
+  - Live probe 10 bài thật trong hàng đợi/nhật ký (`SPTUEeGW50E`, `5tSchTXKh0s`, `apqe_u3VJQ4`, `CHw1b_1LVBA`, `Se2WEh2pPjc`, `zepHPnUDROE`, `yET2SBRuNm0`, `B3wR-ZVe0Rw`, `z5Jc7KiTLbs`, `-Qmd0_jO5fM`): **`10/10` phát/tải qua mốc `1 MB` / HLS** (**8/10** direct HTTPS `webm`/`m4a` chỉ ~5–6s + **2/10** HLS `524 KB` OK; trước sửa bị **5/10 `got=0`**).
+  - Đã đồng bộ sang `E:\Spotube\` (giữ nguyên `data/`, `.venv/`, `E:\Spotube_released`; chưa nâng version chờ anh duyệt phát hành).
+
 ### Audit toàn dự án (3 agent song song) & sửa hàng loạt lỗi P0/P1/P2 (`2026-12-20 18:27 (+07:00)`)
 
 - **PC Frontend** ([frontend/app.js](frontend/app.js), [frontend/features.js](frontend/features.js), [frontend/jam_voice.js](frontend/jam_voice.js), [frontend/styles.css](frontend/styles.css)):

@@ -748,6 +748,7 @@ class DualDeckEngine {
     this.handledErrorKey = "";
     this.lastTimeCheck = 0;
     this.stallTicks = 0;
+    this.loadStartedAt = 0;
     this.advancingForToken = -1;
     this.crossfadeInFlightForToken = -1;
 
@@ -841,7 +842,9 @@ class DualDeckEngine {
     this.retryCount = 0;
     this.usedRefreshRetry = false;
     this.handledErrorKey = "";
+    this.lastTimeCheck = 0;
     this.stallTicks = 0;
+    this.loadStartedAt = performance.now();
     this.advancingForToken = -1;
     this.crossfadeInFlightForToken = -1;
     this.isPlayingIntent = autoplay;
@@ -1065,17 +1068,29 @@ class DualDeckEngine {
       return;
     }
 
-    // 2. Stall recovery guard (if frozen for > 8 seconds while trying to play)
+    // 2. Stall recovery guard:
+    //    - Initial cold resolve (especially uncached / HLS fallback) can take 8-16s; allow up to 25s before aborting!
+    //    - Mid-playback stall (audio already started / readyState >= 2) recovers after ~10s.
     if (!d.paused) {
       if (Math.abs(d.currentTime - this.lastTimeCheck) < 0.01) {
-        this.stallTicks++;
-        if (this.stallTicks >= 55) { // ~8.2s stalled
+        const isInitialLoad = (this.isLoading || d.readyState < 2) && d.currentTime < 0.05;
+        if (isInitialLoad) {
           this.stallTicks = 0;
-          this.handleStreamError();
+          if (this.loadStartedAt > 0 && performance.now() - this.loadStartedAt >= 25000) {
+            this.loadStartedAt = performance.now();
+            this.handleStreamError();
+          }
+        } else {
+          this.stallTicks++;
+          if (this.stallTicks >= 67) { // ~10s stalled mid-track
+            this.stallTicks = 0;
+            this.handleStreamError();
+          }
         }
       } else {
         this.stallTicks = 0;
         this.lastTimeCheck = d.currentTime;
+        this.loadStartedAt = performance.now();
       }
     }
   }
@@ -1096,16 +1111,23 @@ class DualDeckEngine {
     }
 
     const isCached = appState.prefetchStatuses[track.id] === "ready";
-    if (track.source !== "local" && (this.retryCount === 0 || (this.retryCount === 1 && !this.usedRefreshRetry))) {
-      const useRefresh = !isCached || this.retryCount >= 1;
+    const pos = this.active.currentTime || 0;
+    const allowRetry =
+      track.source !== "local" &&
+      (this.retryCount === 0 || (this.retryCount === 1 && (!this.usedRefreshRetry || pos > 1)));
+    if (allowRetry) {
+      const useRefresh = !isCached || this.retryCount >= 1 || pos > 1;
       this.retryCount++;
       this.usedRefreshRetry = useRefresh;
       this.stallTicks = 0;
+      this.lastTimeCheck = pos;
+      this.loadStartedAt = performance.now();
+      this.isLoading = true;
+      updateTransportUI();
       toast(
         useRefresh ? `Đang làm mới luồng phát: ${track.title}...` : `Đang thử phát lại từ cache: ${track.title}...`,
         2200,
       );
-      const pos = this.active.currentTime || 0;
       const retryTok = this.playToken;
       this.active.src = streamUrlFor(track, useRefresh);
       this.active.load();

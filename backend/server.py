@@ -5,6 +5,7 @@ import json
 import mimetypes
 import os
 import re
+import time
 from pathlib import Path
 from typing import Any, Literal
 
@@ -899,6 +900,12 @@ def api_stream(
     except Exception as exc:
         last_exc = exc
 
+    def _log_stream(msg: str) -> None:
+        try:
+            print(f"[{time.strftime('%H:%M:%S')}] STREAM: {msg}", flush=True)
+        except Exception:
+            pass
+
     def _try_alternates(exclude_id: str, exc_so_far: Exception | None):
         if not title.strip():
             return None, None, exc_so_far
@@ -919,69 +926,79 @@ def api_stream(
                 continue
         return None, None, exc_so_far
 
-    if si is None:
-        si, fallback_id, last_exc = _try_alternates(video_id, last_exc)
-
-    if si is None:
-        raise HTTPException(status_code=502, detail=str(last_exc or "Không phát được luồng âm thanh"))
-
-    if si.is_hls:
-        hls_failed: Exception | None = None
+    def _serve_hls(hls_si: Any, fb_id: str | None) -> tuple[StreamingResponse | None, Exception | None]:
         try:
-            hls_iter = audio_engine.iter_hls_audio(si)
+            hls_iter = audio_engine.iter_hls_audio(hls_si)
             first_hls = next(hls_iter, None)
             if first_hls:
                 out_headers_hls = {
                     "X-Sora-Cache": "MISS",
-                    "X-Sora-Client": si.client_used,
+                    "X-Sora-Client": hls_si.client_used,
                     "X-Sora-Proto": "hls",
-                    "X-Sora-Bitrate": str(int(si.abr)),
+                    "X-Sora-Bitrate": str(int(hls_si.abr)),
                 }
-                if fallback_id:
-                    out_headers_hls["X-Sora-Fallback-Id"] = fallback_id
+                if fb_id:
+                    out_headers_hls["X-Sora-Fallback-Id"] = fb_id
 
                 def _hls_body():
                     yield first_hls
                     yield from hls_iter
 
-                return StreamingResponse(_hls_body(), status_code=200, media_type="audio/mp4", headers=out_headers_hls)
-            hls_failed = OSError("Nguồn HLS không trả dữ liệu âm thanh")
+                return (
+                    StreamingResponse(_hls_body(), status_code=200, media_type="audio/mp4", headers=out_headers_hls),
+                    None,
+                )
+            return None, OSError("Nguồn HLS không trả dữ liệu âm thanh")
         except (OSError, requests.RequestException) as exc:
-            hls_failed = exc
+            return None, exc
 
-        if not fallback_id:
-            alt_si, alt_id, alt_exc = _try_alternates(video_id, hls_failed)
-            if alt_si is not None and not alt_si.is_hls:
-                si = alt_si
-                fallback_id = alt_id
-            elif alt_si is not None and alt_si.is_hls:
-                try:
-                    alt_iter = audio_engine.iter_hls_audio(alt_si)
-                    alt_first = next(alt_iter, None)
-                    if alt_first:
-                        def _alt_hls_body():
-                            yield alt_first
-                            yield from alt_iter
+    if si is None:
+        si, fallback_id, last_exc = _try_alternates(video_id, last_exc)
 
-                        return StreamingResponse(
-                            _alt_hls_body(),
-                            status_code=200,
-                            media_type="audio/mp4",
-                            headers={
-                                "X-Sora-Cache": "MISS",
-                                "X-Sora-Client": alt_si.client_used,
-                                "X-Sora-Proto": "hls",
-                                "X-Sora-Bitrate": str(int(alt_si.abr)),
-                                "X-Sora-Fallback-Id": alt_id or "",
-                            },
-                        )
-                except (OSError, requests.RequestException) as exc2:
-                    alt_exc = exc2
-                raise HTTPException(status_code=502, detail=str(alt_exc or hls_failed))
+    if si is None:
+        _log_stream(f"502 resolve failed id={video_id} err={last_exc}")
+        raise HTTPException(status_code=502, detail=str(last_exc or "Không phát được luồng âm thanh"))
+
+    tried_refresh = bool(refresh)
+    if si.is_hls:
+        hls_resp, hls_failed = _serve_hls(si, fallback_id)
+        if hls_resp is not None:
+            return hls_resp
+        _log_stream(f"HLS failed id={fallback_id or video_id} client={si.client_used} err={hls_failed}")
+
+        if not fallback_id and not tried_refresh:
+            tried_refresh = True
+            try:
+                ref_si = audio_engine.resolve_stream(video_id, force_refresh=True, audio_format=audio_format)
+                if ref_si.is_hls:
+                    hls_resp, hls_failed = _serve_hls(ref_si, None)
+                    if hls_resp is not None:
+                        return hls_resp
+                else:
+                    si = ref_si
+                    hls_failed = None
+            except Exception as ref_exc:
+                hls_failed = ref_exc
+
+        if hls_failed is not None:
+            if not fallback_id:
+                alt_si, alt_id, alt_exc = _try_alternates(video_id, hls_failed)
+                if alt_si is not None and not alt_si.is_hls:
+                    si = alt_si
+                    fallback_id = alt_id
+                    _log_stream(f"fallback HLS->direct id={video_id} alt={alt_id} client={alt_si.client_used}")
+                elif alt_si is not None and alt_si.is_hls:
+                    alt_hls_resp, alt_hls_err = _serve_hls(alt_si, alt_id)
+                    if alt_hls_resp is not None:
+                        _log_stream(f"fallback HLS->HLS id={video_id} alt={alt_id} client={alt_si.client_used}")
+                        return alt_hls_resp
+                    _log_stream(f"502 alt HLS failed id={video_id} alt={alt_id} err={alt_hls_err}")
+                    raise HTTPException(status_code=502, detail=str(alt_hls_err or hls_failed))
+                else:
+                    _log_stream(f"502 no alt after HLS fail id={video_id} err={alt_exc or hls_failed}")
+                    raise HTTPException(status_code=502, detail=str(alt_exc or hls_failed))
             else:
-                raise HTTPException(status_code=502, detail=str(alt_exc or hls_failed))
-        else:
-            raise HTTPException(status_code=502, detail=str(hls_failed))
+                raise HTTPException(status_code=502, detail=str(hls_failed))
 
     effective_id = fallback_id or video_id
     head = None if refresh else audio_engine.get_head_chunk(effective_id, audio_format=audio_format)
@@ -990,6 +1007,7 @@ def api_stream(
     start = 0
     end: int | None = None
     is_partial = False
+    is_suffix_range = False
 
     if range_header and range_header.startswith("bytes="):
         is_partial = True
@@ -1014,6 +1032,10 @@ def api_stream(
                 if total_len > 0:
                     start = max(0, total_len - suffix)
                     end = total_len - 1
+                else:
+                    # Unknown total length: serve full 200 instead of broken 206 without Content-Range
+                    is_partial = False
+                    is_suffix_range = True
             else:
                 raise HTTPException(status_code=400, detail="Invalid Range header")
         except ValueError:
@@ -1025,13 +1047,70 @@ def api_stream(
         if start >= total_len:
             raise HTTPException(status_code=416, detail="Requested Range Not Satisfiable")
 
+    chunks = None
+    open_exc: Exception | None = None
     try:
         chunks = audio_engine.open_range(si, start, end, use_head=not refresh)
-    except (OSError, requests.RequestException):
+    except (OSError, requests.RequestException) as exc:
+        open_exc = exc
+
+    if chunks is None and not fallback_id and not tried_refresh:
+        tried_refresh = True
+        _log_stream(f"open_range failed id={video_id} client={si.client_used} start={start} err={open_exc} -> refreshing")
+        try:
+            ref_si = audio_engine.resolve_stream(video_id, force_refresh=True, audio_format=audio_format)
+            if ref_si.is_hls:
+                hls_resp, hls_err = _serve_hls(ref_si, None)
+                if hls_resp is not None:
+                    return hls_resp
+                open_exc = hls_err or open_exc
+            else:
+                si = ref_si
+                head = None
+                total_len = si.content_length
+                if total_len > 0 and (end is None or end >= total_len):
+                    end = total_len - 1
+                if total_len > 0 and start >= total_len:
+                    raise HTTPException(status_code=416, detail="Requested Range Not Satisfiable")
+                chunks = audio_engine.open_range(si, start, end, use_head=False)
+        except HTTPException:
+            raise
+        except Exception as ref_exc:
+            open_exc = ref_exc
+
+    if chunks is None and not fallback_id:
+        alt_si, alt_id, alt_exc = _try_alternates(video_id, open_exc)
+        if alt_si is not None:
+            if alt_si.is_hls:
+                alt_hls_resp, alt_hls_err = _serve_hls(alt_si, alt_id)
+                if alt_hls_resp is not None:
+                    _log_stream(f"fallback range->HLS id={video_id} alt={alt_id} client={alt_si.client_used}")
+                    return alt_hls_resp
+                open_exc = alt_hls_err or alt_exc or open_exc
+            else:
+                try:
+                    alt_total = alt_si.content_length
+                    alt_end = end
+                    if alt_total > 0 and (alt_end is None or alt_end >= alt_total):
+                        alt_end = alt_total - 1
+                    if not (alt_total > 0 and start >= alt_total):
+                        chunks = audio_engine.open_range(alt_si, start, alt_end, use_head=False)
+                        si = alt_si
+                        fallback_id = alt_id
+                        effective_id = alt_id or video_id
+                        head = None
+                        total_len = alt_si.content_length
+                        end = alt_end
+                        _log_stream(f"fallback range->alt id={video_id} alt={alt_id} client={alt_si.client_used}")
+                except (OSError, requests.RequestException) as alt_open_exc:
+                    open_exc = alt_open_exc
+
+    if chunks is None:
+        _log_stream(f"502 stream read failed id={video_id} start={start} err={open_exc}")
         raise HTTPException(status_code=502, detail="Không đọc được luồng âm thanh từ nguồn nhạc")
 
     if not audio_format:
-        audio_engine.prefetch_tracks([video_id])
+        audio_engine.prefetch_tracks([effective_id])
 
     resolved_total = head[1] if (head and head[1] > 0) else si.content_length
     if resolved_total > 0:
@@ -1047,14 +1126,14 @@ def api_stream(
     }
     if fallback_id:
         out_headers["X-Sora-Fallback-Id"] = fallback_id
-    status_code = 206 if is_partial else 200
+    status_code = 206 if (is_partial and not is_suffix_range) else 200
     if total_len > 0 and end is not None and end >= start:
         out_headers["Content-Length"] = str(end - start + 1)
-        if is_partial:
+        if status_code == 206:
             out_headers["Content-Range"] = f"bytes {start}-{end}/{total_len}"
-    elif is_partial:
-        # Upstream unknown total_len fallback: probe first Range window directly
-        status_code = 206
+    elif status_code == 206:
+        # Unknown total_len cannot form a valid Content-Range header; return 200 stream cleanly
+        status_code = 200
 
     return StreamingResponse(
         chunks,
