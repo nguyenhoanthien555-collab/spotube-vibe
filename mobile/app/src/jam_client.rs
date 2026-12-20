@@ -1245,6 +1245,67 @@ pub fn begin_track_prepare(
     }
 }
 
+fn mutate_room_state_cas(
+    cfg: &JamConfig,
+    id_token: &str,
+    raw_room_code: &str,
+    clock: &mut ClockSync,
+    cached_members: Option<&[JamMember]>,
+    mut mutate: impl FnMut(&mut JamRoom, i64) -> bool,
+) -> Result<JamRoom, String> {
+    let room_code = validate_room_code(raw_room_code)?;
+    let doc_url = room_doc_url(cfg, &room_code);
+    for attempt in 0..3 {
+        let (doc_opt, read_time, send_ms, recv_ms) =
+            batch_get_doc(cfg, id_token, &format!("jam_rooms/{room_code}"))?;
+        if let Some(rt) = read_time {
+            clock.update_from_rfc3339(send_ms, recv_ms, &rt);
+        }
+        let Some(doc) = doc_opt else {
+            return Err("Phòng Jam đã đóng hoặc không tồn tại.".into());
+        };
+        let update_time = doc
+            .get("updateTime")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned);
+        let members = match cached_members {
+            Some(cached) if !cached.is_empty() => cached.to_vec(),
+            _ => list_members(cfg, id_token, &room_code)?,
+        };
+        let mut room = decode_room_doc(&doc, members)?;
+        let now_srv = clock.server_now_ms(local_now_ms()).max(0);
+        if !mutate(&mut room, now_srv) {
+            return Ok(room);
+        }
+        let next_rev = room.revision.saturating_add(1).max(1);
+        let state_json = room.state.to_state_json()?;
+        let body = json!({
+            "fields": {
+                "revision": { "integerValue": next_rev.to_string() },
+                "updatedAtMs": { "integerValue": now_srv.to_string() },
+                "stateJson": { "stringValue": state_json },
+            }
+        });
+        let reply = patch_fields_if_update_time(
+            &doc_url,
+            id_token,
+            &["revision", "updatedAtMs", "stateJson"],
+            update_time.as_deref(),
+            &body,
+        )?;
+        if (200..300).contains(&reply.status) {
+            room.revision = next_rev;
+            room.updated_at_ms = now_srv;
+            return Ok(room);
+        }
+        if attempt == 2 || (reply.status != 409 && reply.status != 412 && reply.status != 400) {
+            return Err(parse_firebase_error(reply.status, &reply.body));
+        }
+        std::thread::sleep(Duration::from_millis(80 * (attempt as u64 + 1)));
+    }
+    Err("Không cập nhật được trạng thái phòng Jam do xung đột ghi.".into())
+}
+
 pub fn report_sync_ready(
     cfg: &JamConfig,
     identity: &JamIdentity,
@@ -1260,46 +1321,48 @@ pub fn report_sync_ready(
         "f" => "f",
         _ => "b",
     };
-    let mut room = fetch_room_state_fast(cfg, &identity.id_token, raw_room_code, clock, cached_members)?;
-    if room.state.playback.sync_phase != "preparing" || (!epoch.is_empty() && room.state.playback.track_epoch != epoch) {
-        return Ok(room);
-    }
-    let now_srv = clock.server_now_ms(local_now_ms()).max(0);
-    let prev = room.state.playback.ready_map.get(&identity.uid).map(String::as_str);
-    let mut changed = prev != Some(clean_status);
-    room.state.playback.ready_map.insert(identity.uid.clone(), clean_status.to_owned());
-    let clean_res = resolved_track_id.trim();
-    if !clean_res.is_empty() && room.state.playback.resolved_track_id.is_empty() {
-        room.state.playback.resolved_track_id = clean_res.to_owned();
-        changed = true;
-    }
-    let summary = sora_mobile_core::jam::evaluate_sync_barrier(
-        &room.state.playback,
-        &room.members,
-        now_srv,
-        &room.host_uid,
-    );
-    if summary.should_commit_go {
-        room.state.playback.sync_phase = "playing".into();
-        room.state.playback.is_playing = true;
-        room.state.playback.anchor_position_ms = 0;
-        room.state.playback.anchor_server_ms = now_srv.saturating_add(summary.lead_ms);
-        room.state.playback.playback_rate = 1.0;
-        room.state.playback.prepare_deadline_ms = 0;
-        changed = true;
-    }
-    if changed {
-        room.revision = update_room_state(
-            cfg,
-            &identity.id_token,
-            &room.room_code,
-            room.revision,
-            now_srv,
-            &room.state,
-        )?;
-        room.updated_at_ms = now_srv;
-    }
-    Ok(room)
+    let clean_res = resolved_track_id.trim().to_owned();
+    let uid = identity.uid.clone();
+    mutate_room_state_cas(
+        cfg,
+        &identity.id_token,
+        raw_room_code,
+        clock,
+        cached_members,
+        |room, now_srv| {
+            if room.state.playback.sync_phase != "preparing"
+                || (!epoch.is_empty() && room.state.playback.track_epoch != epoch)
+            {
+                return false;
+            }
+            let prev = room.state.playback.ready_map.get(&uid).map(String::as_str);
+            let mut changed = prev != Some(clean_status);
+            room.state
+                .playback
+                .ready_map
+                .insert(uid.clone(), clean_status.to_owned());
+            if !clean_res.is_empty() && room.state.playback.resolved_track_id.is_empty() {
+                room.state.playback.resolved_track_id = clean_res.clone();
+                changed = true;
+            }
+            let summary = sora_mobile_core::jam::evaluate_sync_barrier(
+                &room.state.playback,
+                &room.members,
+                now_srv,
+                &room.host_uid,
+            );
+            if summary.should_commit_go {
+                room.state.playback.sync_phase = "playing".into();
+                room.state.playback.is_playing = true;
+                room.state.playback.anchor_position_ms = 0;
+                room.state.playback.anchor_server_ms = now_srv.saturating_add(summary.lead_ms);
+                room.state.playback.playback_rate = 1.0;
+                room.state.playback.prepare_deadline_ms = 0;
+                changed = true;
+            }
+            changed
+        },
+    )
 }
 
 pub fn commit_sync_go(
@@ -1310,36 +1373,36 @@ pub fn commit_sync_go(
     clock: &mut ClockSync,
     cached_members: Option<&[JamMember]>,
 ) -> Result<JamRoom, String> {
-    let mut room = fetch_room_state_fast(cfg, &identity.id_token, raw_room_code, clock, cached_members)?;
-    if room.state.playback.sync_phase != "preparing" || (!epoch.is_empty() && room.state.playback.track_epoch != epoch) {
-        return Ok(room);
-    }
-    let now_srv = clock.server_now_ms(local_now_ms()).max(0);
-    let summary = sora_mobile_core::jam::evaluate_sync_barrier(
-        &room.state.playback,
-        &room.members,
-        now_srv,
-        &room.host_uid,
-    );
-    if !summary.should_commit_go {
-        return Ok(room);
-    }
-    room.state.playback.sync_phase = "playing".into();
-    room.state.playback.is_playing = true;
-    room.state.playback.anchor_position_ms = 0;
-    room.state.playback.anchor_server_ms = now_srv.saturating_add(summary.lead_ms);
-    room.state.playback.playback_rate = 1.0;
-    room.state.playback.prepare_deadline_ms = 0;
-    room.revision = update_room_state(
+    mutate_room_state_cas(
         cfg,
         &identity.id_token,
-        &room.room_code,
-        room.revision,
-        now_srv,
-        &room.state,
-    )?;
-    room.updated_at_ms = now_srv;
-    Ok(room)
+        raw_room_code,
+        clock,
+        cached_members,
+        |room, now_srv| {
+            if room.state.playback.sync_phase != "preparing"
+                || (!epoch.is_empty() && room.state.playback.track_epoch != epoch)
+            {
+                return false;
+            }
+            let summary = sora_mobile_core::jam::evaluate_sync_barrier(
+                &room.state.playback,
+                &room.members,
+                now_srv,
+                &room.host_uid,
+            );
+            if !summary.should_commit_go {
+                return false;
+            }
+            room.state.playback.sync_phase = "playing".into();
+            room.state.playback.is_playing = true;
+            room.state.playback.anchor_position_ms = 0;
+            room.state.playback.anchor_server_ms = now_srv.saturating_add(summary.lead_ms);
+            room.state.playback.playback_rate = 1.0;
+            room.state.playback.prepare_deadline_ms = 0;
+            true
+        },
+    )
 }
 
 use sora_mobile_core::jam::{

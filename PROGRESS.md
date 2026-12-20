@@ -1,5 +1,18 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Đơn giản hóa giao diện PC/Mobile & Optimistic Lock cho Sora Jam Mobile (`2026-12-20 12:07 (+07:00)`)
+
+- **PC Frontend đơn giản hóa** ([frontend/index.html](frontend/index.html), [frontend/app.js](frontend/app.js), [frontend/features.js](frontend/features.js), [frontend/styles.css](frontend/styles.css)):
+  - **Bỏ nút Tune (`#btn-dsp`)** ở góc dưới phải thanh player bar (vẫn giữ nút mở Audio Studio trong Settings).
+  - **Ẩn nhãn kỹ thuật lộ liễu**: ẩn `#prefetch-pill` (`Instant Engine` / `Prefetching next...`), bỏ `• Revision #N` ở header phòng Jam, bỏ badge `BUFFERING`/`READY`/`QUEUED` trên chip bài tiếp theo (`Tiếp: <title>`), bỏ dãy `-0.5s -0.1s +0.0s +0.1s +0.5s` ở thanh Now Playing (chỉnh lệch lời vẫn gọn trong nút `⋯`).
+  - **Làm thoáng Sora Jam**: gom `Lệch lời`, `Trễ loa` và selector `Đồng bộ` vào ngăn **`Cài đặt phòng`** (mặc định đóng, bấm mới mở).
+- **Mobile cải thiện độ bền & giao diện nhỏ** ([mobile/app/src/jam_client.rs](mobile/app/src/jam_client.rs), [mobile/app/ui/jam.slint](mobile/app/ui/jam.slint), [mobile/app/src/lib.rs](mobile/app/src/lib.rs)):
+  - Bổ sung `mutate_room_state_cas()` (**optimistic lock `currentDocument.updateTime` + retry 3 lần**) cho `report_sync_ready()` và `commit_sync_go()` để nhiều thành viên báo sẵn sàng đồng thời không ghi đè mất dữ liệu.
+  - Thêm chip trạng thái sẵn sàng gọn nhẹ (`ready-label` / `ready-kind`: `Sẵn sàng`, `Đang tải…`, `Lỗi tải`) trên mỗi dòng thành viên khi `sync_phase == "preparing"`.
+  - Làm nổi nhẹ nền/màu pill biểu cảm Jam để icon tai nghe thứ 5 (`🎧`) dễ nhìn hơn trên nền tối.
+  - Khử lặp bài giữa lưới đầu và dải `Khám phá cho bạn` ở Home Mobile khi có đủ item khác nhau.
+- **Kiểm chứng**: `node --check` OK; Python unit tests **38/38 OK**; Playwright Chrome chụp kiểm chứng 3 ảnh (`pc_clean_nowplaying.png`, `pc_clean_jam_collapsed.png`, `pc_clean_jam_expanded.png`) `ok: true`, `0` lỗi console/page; đã đồng bộ 4 file frontend sang `E:\Spotube\`. *(Chưa nâng version / chưa đụng `E:\Spotube_released` chờ anh duyệt phát hành bản mới.)*
+
 ### Phát hành chính thức **Sora PC v1.11.1** & **Sora Mobile v0.8.1 (`versionCode = 11`)** (`2026-12-20 01:23 (+07:00)`)
 
 - **Sora PC `v1.11.1` (`?v=24`)**:

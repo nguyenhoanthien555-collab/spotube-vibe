@@ -1578,10 +1578,11 @@ function updateTransportUI() {
 
 function updatePrefetchPill(state, text) {
   const pill = $("#prefetch-pill");
+  if (!pill) return;
   pill.classList.remove("ready", "caching");
-  if (state === "ready") pill.classList.add("ready");
-  else if (state === "caching") pill.classList.add("caching");
-  $("#prefetch-pill-text").textContent = text;
+  pill.style.display = "none";
+  const lbl = $("#prefetch-pill-text");
+  if (lbl) lbl.textContent = text || "";
 }
 
 function updateLikeButton() {
@@ -1763,14 +1764,6 @@ function renderNowPlayingView() {
           <button class="seg-btn ${appState.lyricsMode === "synced" ? "active" : ""}" data-lmode="synced">Synced</button>
           <button class="seg-btn ${appState.lyricsMode === "plain" ? "active" : ""}" data-lmode="plain">Plain</button>
         </div>
-        ${hasSynced && appState.lyricsMode === "synced" ? `
-          <div class="np-live-offset-bar" title="Chỉnh lệch nhịp lời hát trực tiếp (lưu riêng cho bài này)">
-            <button class="np-off-btn" data-off="-0.5">-0.5s</button>
-            <button class="np-off-btn" data-off="-0.1">-0.1s</button>
-            <button class="np-off-val ${Math.abs(off) >= 0.05 ? "active" : ""}" id="np-live-offset-val" data-off="0" title="Bấm để đặt về 0.0s">${off >= 0 ? "+" : ""}${off.toFixed(1)}s</button>
-            <button class="np-off-btn" data-off="0.1">+0.1s</button>
-            <button class="np-off-btn" data-off="0.5">+0.5s</button>
-          </div>` : ""}
         <div class="np-corner-tools">
           <button class="icon-btn subtle np-tool-btn" id="btn-np-dsp" title="Audio Studio &amp; EQ">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
@@ -1907,11 +1900,8 @@ function updateNowPlayingNextChip() {
     return;
   }
   const nxt = appState.queue[nextIdx];
-  const st = nxt.source === "local" ? "ready" : (appState.prefetchStatuses[nxt.id] || "idle");
-  const badgeText = st === "ready" ? "Ready" : st === "caching" || st === "queued" ? "Buffering" : "Queued";
-  const badgeCls = st === "ready" ? "ready" : st === "caching" || st === "queued" ? "caching" : "idle";
   chip.style.display = "inline-flex";
-  chip.innerHTML = `<span class="badge-mini ${badgeCls}">${badgeText}</span><span>Next:</span><span class="np-next-title">${esc(nxt.title)}</span>`;
+  chip.innerHTML = `<span class="np-next-lbl">Tiếp:</span><span class="np-next-title">${esc(nxt.title)}</span>`;
 }
 
 function cleanLyricsSearchQuery(rawTitle, rawArtist) {

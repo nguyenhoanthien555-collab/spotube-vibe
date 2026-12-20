@@ -1648,6 +1648,7 @@
     prewarmQueueSig: "",
     lockedTicks: 0,
     fadeTimer: null,
+    settingsOpen: false,
   };
 
   function jamCan(perm) {
@@ -2989,7 +2990,7 @@
             </button>
             <div class="jam-room-title-box">
               <h2>${esc(room.name)}</h2>
-              <span class="setting-desc">${jamState.members.length} thành viên • Revision #${Number(room.revision || 1)}</span>
+              <span class="setting-desc">${jamState.members.length} thành viên</span>
             </div>
           </div>
           <div class="jam-room-head-right">
@@ -3045,6 +3046,15 @@
               ` : ""}
 
               <div class="jam-deck-tools">
+                <div class="jam-rx-bar">
+                  ${JAM_REACTIONS.map((em) => `<button class="jam-rx-btn" data-jrx="${em}" title="Thả cảm xúc ${em}">${em}</button>`).join("")}
+                </div>
+                <button class="chip-btn jam-settings-toggle ${jamState.settingsOpen ? "active" : ""}" id="btn-jam-settings-toggle" title="Cài đặt phòng: lệch lời, trễ loa, chế độ đồng bộ">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                  <span>Cài đặt phòng</span>
+                </button>
+              </div>
+              <div id="jam-settings-drawer" class="jam-settings-drawer" style="display:${jamState.settingsOpen ? "flex" : "none"}">
                 <div class="jam-steppers-group">
                   <div class="jam-offset-stepper" title="Chỉnh lệch nhịp lời hát đồng bộ (-2.0s .. +2.0s)">
                     <span class="jam-tool-lbl">Lệch lời</span>
@@ -3066,9 +3076,6 @@
                       <option value="live" ${pb.syncMode === "live" ? "selected" : ""}>Phát ngay (Live)</option>
                     </select>
                   ` : ""}
-                </div>
-                <div class="jam-rx-bar">
-                  ${JAM_REACTIONS.map((em) => `<button class="jam-rx-btn" data-jrx="${em}" title="Thả cảm xúc ${em}">${em}</button>`).join("")}
                 </div>
               </div>
             </div>
@@ -3265,6 +3272,14 @@
     };
     $("#btn-jam-aoff-minus")?.addEventListener("click", () => stepAudioOffset(-25));
     $("#btn-jam-aoff-plus")?.addEventListener("click", () => stepAudioOffset(25));
+
+    $("#btn-jam-settings-toggle")?.addEventListener("click", () => {
+      jamState.settingsOpen = !jamState.settingsOpen;
+      const drawer = $("#jam-settings-drawer");
+      const btn = $("#btn-jam-settings-toggle");
+      if (drawer) drawer.style.display = jamState.settingsOpen ? "flex" : "none";
+      btn?.classList.toggle("active", jamState.settingsOpen);
+    });
 
     $("#jam-sync-mode-sel")?.addEventListener("change", async (e) => {
       const mode = e.target.value;

@@ -473,7 +473,19 @@ impl State {
                 push_col(col);
             }
         }
-        self.featured_collections = cols;
+        // Deduplicate featured shelf against top 6 quick-pick titles so Home doesn't repeat cards.
+        let top_titles: HashSet<String> = self
+            .combined_home
+            .iter()
+            .take(6)
+            .map(|s| s.track.title.trim().to_lowercase())
+            .collect();
+        let filtered: Vec<Collection> = cols
+            .iter()
+            .filter(|c| !top_titles.contains(&c.title.trim().to_lowercase()))
+            .cloned()
+            .collect();
+        self.featured_collections = if filtered.len() >= 2 { filtered } else { cols };
     }
 
     fn home(&self) -> &[Song] {
@@ -1347,6 +1359,15 @@ fn render_jam_ui(ui: &SoraWindow, state: &State) {
                 .next()
                 .map(|c| c.to_uppercase().to_string())
                 .unwrap_or_else(|| "U".to_owned());
+            let (ready_label, ready_kind) = if room.state.playback.sync_phase == "preparing" {
+                match room.state.playback.ready_map.get(&m.uid).map(String::as_str) {
+                    Some("r") => ("Sẵn sàng", 1),
+                    Some("f") => ("Lỗi tải", 3),
+                    _ => ("Đang tải…", 2),
+                }
+            } else {
+                ("", 0)
+            };
             JamMemberRow {
                 uid: m.uid.as_str().into(),
                 initial: initial.into(),
@@ -1357,6 +1378,8 @@ fn render_jam_ui(ui: &SoraWindow, state: &State) {
                 platform: m.platform.as_str().into(),
                 is_host: m.uid == room.host_uid,
                 is_self: m.uid == state.jam_self_uid,
+                ready_label: ready_label.into(),
+                ready_kind,
             }
         })
         .collect();

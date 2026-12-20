@@ -24,6 +24,8 @@ export struct JamMemberRow {
     platform: string,
     is-host: bool,
     is-self: bool,
+    ready-label: string,
+    ready-kind: int,
 }
 
 export struct JamRoleRow {
@@ -743,9 +745,10 @@ export component JamPage inherits Rectangle {
                             border-radius: 17px;
                             border-width: 1px;
                             border-color: Theme.current.border;
-                            background: rx-tap.pressed ? Theme.current.active : Theme.current.hover;
+                            background: rx-tap.pressed ? Theme.current.active : #ffffff18;
                             Text {
                                 text: emoji;
+                                color: #f8fafc;
                                 font-size: 16px;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
@@ -1394,6 +1397,28 @@ export component JamPage inherits Rectangle {
                                             color: Theme.current.secondary;
                                             font-size: 9.5px;
                                             font-weight: 650;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    if mem.ready-kind > 0: Rectangle {
+                                        height: 18px;
+                                        preferred-width: mrdy-txt.preferred-width + 10px;
+                                        border-radius: 9px;
+                                        border-width: 1px;
+                                        border-color: mem.ready-kind == 1 ? #22c55e66
+                                            : mem.ready-kind == 3 ? #ef444473
+                                            : #f59e0b66;
+                                        background: mem.ready-kind == 1 ? #22c55e1f
+                                            : mem.ready-kind == 3 ? #ef444424
+                                            : #f59e0b1f;
+                                        mrdy-txt := Text {
+                                            text: mem.ready-label;
+                                            color: mem.ready-kind == 1 ? #22c55e
+                                                : mem.ready-kind == 3 ? #ef4444
+                                                : #f59e0b;
+                                            font-size: 9.5px;
+                                            font-weight: 700;
                                             horizontal-alignment: center;
                                             vertical-alignment: center;
                                         }
