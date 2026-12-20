@@ -2336,7 +2336,7 @@ function renderSearchView() {
   inp.addEventListener("input", () => {
     appState.searchQuery = inp.value;
     clearTimeout(searchDebounce);
-    searchDebounce = setTimeout(runSearch, 200);
+    searchDebounce = setTimeout(runSearch, 350);
   });
   inp.addEventListener("keydown", (e) => {
     if (e.key === "Enter") { clearTimeout(searchDebounce); runSearch(); }

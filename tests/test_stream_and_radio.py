@@ -137,6 +137,32 @@ class StreamAndRadioTests(unittest.TestCase):
         self.assertIsNone(nested2)
         self.assertEqual(segs2, ["https://example.com/root/low/seg0.ts", "https://cdn.example.com/seg1.ts"])
 
+    def test_search_uses_public_client_never_auth_history(self):
+        from unittest.mock import MagicMock
+
+        ytm = YTMService()
+        auth_mock = MagicMock()
+        auth_mock.search.side_effect = AssertionError("search must never touch authenticated YouTube client")
+        pub_mock = MagicMock()
+        pub_mock.search.return_value = [
+            {"videoId": "abcDEF12345", "title": "Lối Nhỏ", "artists": [{"name": "Đen"}], "duration_seconds": 252}
+        ]
+        ytm._ytm_auth = auth_mock
+        ytm._authenticated = True
+        ytm._ytm_public = pub_mock
+
+        res_songs = ytm.search("lối nh", filter_type="songs", limit=5)
+        self.assertEqual(len(res_songs), 1)
+        auth_mock.search.assert_not_called()
+        pub_mock.search.assert_called_once_with("lối nh", filter="songs", limit=5)
+
+        pub_mock.search.reset_mock()
+        with patch.object(ytm._search_http, "post", side_effect=RuntimeError("skip web")):
+            res_yt = ytm.search_youtube("lối nhỏ", limit=5)
+        self.assertEqual(len(res_yt), 1)
+        auth_mock.search.assert_not_called()
+        pub_mock.search.assert_called_once_with("lối nhỏ", filter="videos", limit=5)
+
 
 if __name__ == "__main__":
     unittest.main()

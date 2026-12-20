@@ -1,5 +1,17 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Sửa lỗi tìm kiếm Sora ghi rác từng ký tự vào lịch sử YouTube cá nhân (`2026-12-20 21:24 (+07:00)`)
+
+- **Nguyên nhân**: [backend/ytm_service.py](backend/ytm_service.py) gọi `self._client().search(...)` (có cookie `ytmusic_session.json` của người dùng) cho `search()`, `search_youtube()` và tìm kiếm bài liên quan của Radio. Do ô tìm kiếm PC gửi request theo kiểu live-as-you-type (`200ms`), mỗi ký tự gõ (`l`, `lối`, `lối nh`, `lối nhl`, `lối nhlo`, `lối nhlor`, `lối nhỏ`...) đều bị Google lưu vào lịch sử tìm kiếm YouTube thật. *(Mobile `youtube.rs` dùng `post_music` ẩn danh nên không tự ghi.)*
+- **Đã sửa**:
+  - Chuyển cả 3 điểm gọi `.search(...)` trong [backend/ytm_service.py](backend/ytm_service.py) (`search()`, `search_youtube()`, `get_related_tracks()`/`_pull_artist()`) sang `self._ytm_public.search(...)` (ẩn danh, không đụng lịch sử tìm kiếm tài khoản; giữ nguyên `self._client()` cho Home, Library, Playlist, Liked Songs).
+  - Tăng nhẹ debounce ô tìm kiếm PC trong [frontend/app.js](frontend/app.js) từ `200ms` → `350ms`.
+  - Thêm test hồi quy `test_search_uses_public_client_never_auth_history` trong [tests/test_stream_and_radio.py](tests/test_stream_and_radio.py).
+- **Kiểm chứng**:
+  - `node --check frontend\app.js`: OK.
+  - Python unit tests: **45/45 OK** (`4.431s`).
+  - Đã đồng bộ sang `E:\Spotube\` (giữ nguyên `data/`, `.venv/`, `E:\Spotube_released`; chưa nâng `v1.11.4`).
+
 ### Phát hành chính thức **Sora PC v1.11.3 (`?v=26`)** (`2026-12-20 20:23 (+07:00)`)
 
 - Đóng gói và đẩy [Sora_Setup.exe](file:///E:/Spotube_released/Sora_Setup.exe) + `version.json` (`1.11.3`) + `README.md` sang `E:\Spotube_released` (`nguyenhoanthien555-collab/Spotube_released`) theo yêu cầu test trực tiếp qua Auto-Update từ anh.

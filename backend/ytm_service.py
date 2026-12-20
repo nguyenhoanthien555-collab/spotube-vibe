@@ -467,7 +467,9 @@ class YTMService:
 
         def _fetch():
             ft = filter_type if filter_type in ("songs", "videos", "albums", "artists", "playlists") else "songs"
-            raw = self._client().search(q, filter=ft, limit=limit)
+            # Always use the unauthenticated client for search so live-as-you-type queries
+            # and background alternate lookups never pollute the user's YouTube search history.
+            raw = self._ytm_public.search(q, filter=ft, limit=limit)
             out: list[dict[str, Any]] = []
             for it in raw or []:
                 if ft in ("songs", "videos"):
@@ -623,7 +625,8 @@ class YTMService:
 
         def _query_ytm_videos() -> list[dict[str, Any]]:
             items: list[dict[str, Any]] = []
-            raw_vids = self._client().search(q, filter="videos", limit=limit)
+            # Unauthenticated search keeps the user's personal YouTube history clean.
+            raw_vids = self._ytm_public.search(q, filter="videos", limit=limit)
             for it in raw_vids or []:
                 tr = normalize_track(it)
                 if tr:
@@ -964,7 +967,7 @@ class YTMService:
                 if not has_real_artist:
                     return []
                 try:
-                    raw = self._client().search(p_art, filter="songs", limit=12)
+                    raw = self._ytm_public.search(p_art, filter="songs", limit=12)
                     return [t for t in (normalize_track(it) for it in (raw or [])) if t]
                 except Exception:
                     return []
