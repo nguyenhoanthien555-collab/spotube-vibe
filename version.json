@@ -1,7 +1,7 @@
 {
-  "version": "1.11.2",
+  "version": "1.11.3",
   "repo": "nguyenhoanthien555-collab/spotube-vibe",
   "releaseRepo": "nguyenhoanthien555-collab/Spotube_released",
   "branch": "main",
-  "changelog": "Đơn giản hóa giao diện PC & Mobile: bỏ nút Tune (#btn-dsp) góc dưới phải thanh player bar (vẫn mở được Audio Studio trong Settings), ẩn nhãn kỹ thuật lộ liễu (Instant Engine, Revision #N, badge BUFFERING), dọn gọn thanh Now Playing lời bài hát, gom Lệch lời / Trễ loa / Đồng bộ vào nút Cài đặt phòng trong Sora Jam. Kèm optimistic lock (updateTime + retry) cho Sora Jam Mobile, chip sẵn sàng trên thành viên, làm sáng icon tai nghe cảm xúc và khử lặp bài ở Home Mobile."
+  "changelog": "Sửa triệt để lỗi PC không phát được bài rồi tự skip: tự mở kết nối TCP mới (Connection: close) khi dính 403/10054 từ googlevideo.com (10/10 bài phát/tải mượt thay vì 5/10 got=0), chặn ghép lệch format/độ dài khi resume giữa chừng, cô lập HTTP session đa thread, thăm dò song song format nhanh hơn, nới timeout nạp lạnh ban đầu lên 25s (stall giữa bài 10s), và bổ sung toàn bộ bản vá audit P0/P1/P2 (Voice Auto-Duck, WebRTC race, XSS, CORS/SSRF, Sora Jam & Cloud)."
 }

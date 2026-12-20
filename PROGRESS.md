@@ -1,5 +1,10 @@
 # Sora — Trạng Thái Dự Án & Nhật Ký Hoàn Thành
 
+### Phát hành chính thức **Sora PC v1.11.3 (`?v=26`)** (`2026-12-20 20:23 (+07:00)`)
+
+- Đóng gói và đẩy [Sora_Setup.exe](file:///E:/Spotube_released/Sora_Setup.exe) + `version.json` (`1.11.3`) + `README.md` sang `E:\Spotube_released` (`nguyenhoanthien555-collab/Spotube_released`) theo yêu cầu test trực tiếp qua Auto-Update từ anh.
+- Bao gồm toàn bộ bản vá phát nhạc PC (khắc phục sticky `403` / `10054` bằng socket mới `Connection: close`, khóa mismatch format/độ dài khi resume, cô lập session đa thread, thăm dò song song, watchdog nạp lạnh `25s` / stall `10s`) và toàn bộ bản vá audit P0/P1/P2 (`541ae36`).
+
 ### Khắc phục triệt để lỗi PC không phát được bài / tự skip (`2026-12-20 19:32 (+07:00)`)
 
 - **Nguyên nhân gốc đo trực tiếp từ `E:\Spotube\data\sora.log` & kiểm tra live trên mạng hiện tại**:
